@@ -31,9 +31,9 @@ export function ImmersiveBackdrop({ phase }: ImmersiveBackdropProps) {
   const triplet = resolveCoverTriplet(coverUrl, hostRef.current, dark);
   void paletteTick;
 
-  const orb1Alpha = dark ? 0.28 : 0.23;
-  const orb2Alpha = dark ? 0.22 : 0.18;
-  const orb3Alpha = dark ? 0.17 : 0.15;
+  const orb1Alpha = dark ? 0.18 : 0.15;
+  const orb2Alpha = dark ? 0.14 : 0.12;
+  const orb3Alpha = dark ? 0.1 : 0.09;
 
   const vars = {
     "--imm-orb-1": rgba(triplet.b, orb1Alpha),
