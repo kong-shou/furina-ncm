@@ -4,43 +4,12 @@
   z-index: 0;
   overflow: hidden;
   pointer-events: none;
-  background: var(--bg-canvas, #0d2038);
-  opacity: 1;
-  transform: scale(1);
-  transition:
-    opacity 420ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 460ms cubic-bezier(0.22, 1, 0.36, 1);
+  /* Transparent host so native OceanBackdrop WebGL2 water & Flat theme canvas shine directly through */
+  background: transparent;
+  will-change: clip-path, opacity;
 }
 
-.backdrop[data-phase="exiting"] {
-  opacity: 0;
-  transform: scale(1.02);
-  transition:
-    opacity 320ms cubic-bezier(0.4, 0, 1, 1),
-    transform 320ms cubic-bezier(0.4, 0, 1, 1);
-}
-
-/* Base layer: strictly 100% opaque theme backdrop across all 4 theme pairs (no bleed-through) */
-.base {
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(155deg, #f3f9ff 0%, var(--bg-canvas, #d5e9f8) 54%, #eaf4fc 100%);
-  transition: background 520ms ease;
-}
-
-.backdrop[data-theme="deep"] .base {
-  background: linear-gradient(155deg, #0b182c 0%, var(--bg-canvas, #0d2038) 54%, #081322 100%);
-}
-
-.backdrop[data-style="ocean"][data-theme="shallows"] .base {
-  background: linear-gradient(155deg, #eaf5fe 0%, var(--bg-canvas, #d5e9f8) 52%, #e1f0fc 100%);
-}
-
-.backdrop[data-style="ocean"][data-theme="deep"] .base {
-  background: linear-gradient(155deg, #0a1930 0%, var(--bg-canvas, #0d2038) 52%, #071224 100%);
-}
-
-/* Soft radial-gradient orbs: pure gradient falloff (zero filter: blur / zero backdrop-filter) */
+/* Soft radial-gradient orbs: restrained album-palette atmosphere (zero filter: blur / zero backdrop-filter) */
 .orb {
   position: absolute;
   border-radius: 50%;
@@ -89,19 +58,19 @@
   animation: orbDriftAccent 17s ease-in-out infinite alternate;
 }
 
-/* Subtle readability veil: keeps lyrics crisp on right and grounds bottom edge */
+/* Light readability veil: preserves native Ocean water / Flat canvas while keeping lyrics crisp */
 .veil {
   position: absolute;
   inset: 0;
   background:
-    linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.16) 52%, rgba(255, 255, 255, 0.24) 100%),
-    linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, transparent 18%, transparent 80%, rgba(228, 241, 254, 0.28) 100%);
+    linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.08) 54%, rgba(255, 255, 255, 0.16) 100%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, transparent 18%, transparent 80%, rgba(228, 241, 254, 0.2) 100%);
 }
 
 .backdrop[data-theme="deep"] .veil {
   background:
-    linear-gradient(90deg, transparent 0%, rgba(6, 14, 28, 0.18) 52%, rgba(6, 14, 28, 0.34) 100%),
-    linear-gradient(180deg, rgba(6, 14, 28, 0.26) 0%, transparent 18%, transparent 78%, rgba(5, 12, 24, 0.42) 100%);
+    linear-gradient(90deg, transparent 0%, rgba(6, 14, 28, 0.12) 54%, rgba(6, 14, 28, 0.26) 100%),
+    linear-gradient(180deg, rgba(6, 14, 28, 0.16) 0%, transparent 18%, transparent 78%, rgba(5, 12, 24, 0.3) 100%);
 }
 
 /* Flat anime subtle diagonal Fontaine stripe texture */

@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { DEMO_LIKED_TRACKS } from "./demo";
 import { isTauri } from "./env";
-import type { PlaylistSummary, Track } from "./models";
+import { findLikedPlaylist, type PlaylistSummary, type Track } from "./models";
 import type { AuthStatus } from "../stores/library";
 import { usePlayerStore } from "../stores/player";
 
@@ -22,10 +22,47 @@ export interface LaunchHeartModeParams {
 
 export interface LaunchHeartModeResult {
   ok: boolean;
-  source: "intelligence" | "liked_fallback" | "demo" | "auth_required" | "empty";
+  source: "intelligence" | "liked_fallback" | "demo" | "auth_required" | "empty" | "stale";
   count: number;
   message: string;
   sourceNote: string | null;
+  errorDetail?: string | null;
+}
+
+/** Monotonic generation counter guarding rapid Heart Mode clicks / fast track switches. */
+let heartLaunchSeq = 0;
+
+/** Extract real error code / message from Tauri invoke rejection without swallowing details. */
+export function formatHeartModeError(err: unknown): string {
+  if (typeof err === "string") {
+    const trimmed = err.trim();
+    return trimmed || "未知错误";
+  }
+  if (err instanceof Error) {
+    const code = (err as { code?: unknown }).code;
+    const msg = err.message?.trim() || "未知错误";
+    return code !== undefined && code !== null && String(code).trim() !== ""
+      ? `code ${String(code)} · ${msg}`
+      : msg;
+  }
+  if (err && typeof err === "object") {
+    const obj = err as Record<string, unknown>;
+    const code = obj.code ?? obj.status;
+    const msg = String(obj.message ?? obj.msg ?? obj.error ?? "").trim();
+    const parts: string[] = [];
+    if (code !== undefined && code !== null && String(code).trim() !== "") {
+      parts.push(`code ${String(code)}`);
+    }
+    if (msg) parts.push(msg);
+    if (parts.length > 0) return parts.join(" · ");
+    try {
+      const json = JSON.stringify(obj);
+      if (json && json !== "{}") return json;
+    } catch {
+      // ignore circular
+    }
+  }
+  return "未知错误";
 }
 
 /**
@@ -47,16 +84,24 @@ export async function launchHeartMode(
     };
   }
 
+  const reqSeq = (heartLaunchSeq += 1);
   const player = usePlayerStore.getState();
   const cur = player.currentTrack;
+  const initialTrackId = cur.id;
+  const isStale = () => {
+    if (reqSeq !== heartLaunchSeq) return true;
+    const latestId = usePlayerStore.getState().currentTrack.id;
+    return initialTrackId > 0 && latestId > 0 && latestId !== initialTrackId;
+  };
 
   if (isTauri()) {
-    const likedPlaylist = playlists.find((p) => /喜欢/.test(p.name));
+    const likedPlaylist = findLikedPlaylist(playlists);
     const seedTrack =
       cur.id > 0
         ? cur
         : (likedTracks[0] ?? fallbackSeedTracks[0] ?? null);
     const seedTrackId = seedTrack?.id ?? 0;
+    let intelligenceError: string | null = null;
 
     if (seedTrackId > 0 && likedPlaylist) {
       try {
@@ -64,10 +109,19 @@ export async function launchHeartMode(
           currentTrackId: seedTrackId,
           playlistId: likedPlaylist.id,
         });
-        if (list.length > 0) {
+        if (isStale()) {
+          return {
+            ok: false,
+            source: "stale",
+            count: 0,
+            message: "",
+            sourceNote: null,
+          };
+        }
+        if (Array.isArray(list) && list.length > 0) {
           const seedLabel = seedTrack?.title ? `《${seedTrack.title}》` : "当前红心种子";
           const sourceNote = `来源：网易云心动智能推荐（种子 ${seedLabel} · 「${likedPlaylist.name}」+ 相似推荐，共 ${list.length} 首）`;
-          await player.playHeart(list, seedTrackId, sourceNote);
+          await usePlayerStore.getState().playHeart(list, seedTrackId, sourceNote);
           return {
             ok: true,
             source: "intelligence",
@@ -76,30 +130,79 @@ export async function launchHeartMode(
             sourceNote,
           };
         }
-      } catch {
-        // Fallback smoothly to local/synced liked playlist below.
+        intelligenceError = "官方心动推荐接口返回空列表";
+        console.warn("[FurinaNCM][HeartMode] intelligence_list returned empty list", {
+          currentTrackId: seedTrackId,
+          playlistId: likedPlaylist.id,
+          playlistName: likedPlaylist.name,
+          specialType: likedPlaylist.special_type,
+        });
+      } catch (err) {
+        if (isStale()) {
+          return {
+            ok: false,
+            source: "stale",
+            count: 0,
+            message: "",
+            sourceNote: null,
+          };
+        }
+        intelligenceError = formatHeartModeError(err);
+        console.warn("[FurinaNCM][HeartMode] intelligence_list failed:", err, {
+          currentTrackId: seedTrackId,
+          playlistId: likedPlaylist.id,
+          playlistName: likedPlaylist.name,
+          specialType: likedPlaylist.special_type,
+        });
       }
+    } else {
+      intelligenceError = !likedPlaylist
+        ? "未找到「我喜欢的音乐」歌单（special_type=5）"
+        : "缺少有效的种子曲目";
+      console.warn("[FurinaNCM][HeartMode] skipped intelligence_list:", intelligenceError, {
+        playlistCount: playlists.length,
+        seedTrackId,
+      });
+    }
+
+    if (isStale()) {
+      return {
+        ok: false,
+        source: "stale",
+        count: 0,
+        message: "",
+        sourceNote: null,
+      };
     }
 
     if (likedTracks.length > 0) {
       const targetId = seedTrackId > 0 ? seedTrackId : likedTracks[0]!.id;
-      const sourceNote = `来源：「我喜欢的音乐」红心歌单（共 ${likedTracks.length} 首 · 官方智能推荐暂不可用时自动回退）`;
-      await player.playHeart(likedTracks, targetId, sourceNote);
+      const reasonSuffix = intelligenceError
+        ? ` · 官方智能推荐未就绪：${intelligenceError}`
+        : " · 官方智能推荐暂不可用时自动回退";
+      const sourceNote = `来源：「我喜欢的音乐」红心歌单（共 ${likedTracks.length} 首${reasonSuffix}）`;
+      await usePlayerStore.getState().playHeart(likedTracks, targetId, sourceNote);
       return {
         ok: true,
         source: "liked_fallback",
         count: likedTracks.length,
         message: sourceNote,
         sourceNote,
+        errorDetail: intelligenceError,
       };
     }
 
+    const emptyMsg = intelligenceError
+      ? `心动模式开启失败（${intelligenceError}），且「我喜欢的音乐」暂无本地曲目`
+      : "「我喜欢的音乐」暂无曲目，请先点亮红心再开启心动模式";
+    console.warn("[FurinaNCM][HeartMode] empty heart queue:", emptyMsg);
     return {
       ok: false,
       source: "empty",
       count: 0,
-      message: "「我喜欢的音乐」暂无曲目，请先点亮红心再开启心动模式",
+      message: emptyMsg,
       sourceNote: null,
+      errorDetail: intelligenceError,
     };
   }
 

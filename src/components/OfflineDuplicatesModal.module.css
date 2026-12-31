@@ -23,12 +23,14 @@
 }
 
 .dialog {
+  position: relative;
   width: min(760px, 100%);
   max-height: min(86vh, 720px);
   display: flex;
   flex-direction: column;
+  padding: 1px;
   border-radius: 16px;
-  border: 1px solid var(--gold-border);
+  border: none;
   background: var(--bg-popover);
   color: var(--text-primary);
   box-shadow: var(--shadow-subtle);
@@ -38,6 +40,16 @@
   transition:
     opacity var(--dur-modal) var(--ease-water-flow),
     transform var(--dur-modal) var(--ease-water-flow);
+}
+
+.dialog::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1px solid var(--gold-border);
+  pointer-events: none;
+  z-index: 5;
 }
 
 .dialog[data-state="entering"] {
@@ -174,10 +186,22 @@
 }
 
 .groupCard {
+  position: relative;
+  padding: 1px;
   border-radius: 12px;
-  border: 1px solid var(--border-subtle);
+  border: none;
   background: var(--bg-surface);
   overflow: hidden;
+}
+
+.groupCard::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1px solid var(--border-subtle);
+  pointer-events: none;
+  z-index: 5;
 }
 
 .groupHead {
@@ -185,6 +209,8 @@
   align-items: center;
   gap: 8px;
   padding: 8px 10px;
+  border-top-left-radius: 11px;
+  border-top-right-radius: 11px;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-row-glass);
 }

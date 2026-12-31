@@ -9,6 +9,8 @@ export interface Track {
   id: number;
   title: string;
   artist: string;
+  artist_id?: number;
+  artist_ids?: number[];
   artists?: Artist[];
   album: string;
   album_id?: number;
@@ -29,6 +31,33 @@ export interface PlaylistSummary {
   creator: string;
   description: string;
   subscribed: boolean;
+  /** NetEase specialType (5 = "我喜欢的音乐" liked playlist). */
+  special_type?: number;
+}
+
+/**
+ * Identify the user's "我喜欢的音乐" playlist:
+ * 1) Prefer NetEase `special_type === 5`
+ * 2) Fall back to name regex `/喜欢/` when no playlist carries `special_type === 5`
+ */
+export function findLikedPlaylist(
+  playlists: readonly PlaylistSummary[]
+): PlaylistSummary | undefined {
+  const bySpecialType = playlists.find((p) => p.special_type === 5);
+  if (bySpecialType) return bySpecialType;
+  return playlists.find((p) => /喜欢/.test(p.name));
+}
+
+export function isLikedPlaylist(
+  playlist: PlaylistSummary | null | undefined,
+  allPlaylists?: readonly PlaylistSummary[]
+): boolean {
+  if (!playlist) return false;
+  if (playlist.special_type === 5) return true;
+  if (allPlaylists && allPlaylists.some((p) => p.special_type === 5)) {
+    return false;
+  }
+  return /喜欢/.test(playlist.name);
 }
 
 export interface PlaylistDetail {
@@ -380,6 +409,20 @@ export interface AlbumSummary {
   publish_time: number;
   size: number;
   company: string;
+}
+
+export interface AlbumDetail {
+  id: number;
+  name: string;
+  cover_url: string;
+  artist: string;
+  artists?: Artist[];
+  publish_time: number;
+  size: number;
+  company: string;
+  description: string;
+  sub_type?: string;
+  tracks: Track[];
 }
 
 export interface AlbumPage {

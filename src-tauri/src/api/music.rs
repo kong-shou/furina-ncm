@@ -9,9 +9,9 @@ use serde_json::{json, Value};
 
 use crate::api::client::ApiClient;
 use crate::api::models::{
-    level_display, AlbumPage, AlbumSummary, Artist, ArtistDetail, ArtistSongsPage, ArtistSummary,
-    FollowedUser, PlayHistoryEntry, PlayRecordRankItem, PlayRecordRankPage, Playlist,
-    PlaylistDetail, SearchResult, SuggestItem, Track, TrackUrl, QUALITY_LEVELS,
+    level_display, AlbumDetail, AlbumPage, AlbumSummary, ArtistDetail, ArtistRef, ArtistSongsPage,
+    ArtistSummary, FollowedUser, PlayHistoryEntry, PlayRecordRankItem, PlayRecordRankPage,
+    Playlist, PlaylistDetail, SearchResult, SuggestItem, Track, TrackUrl, QUALITY_LEVELS,
 };
 use crate::lyric::parser::{parse_lyric_full, LyricData};
 
@@ -87,26 +87,69 @@ fn quality_from_privilege(priv_obj: Option<&Value>) -> String {
     }
 }
 
-fn map_artists(song: &Value) -> Vec<Artist> {
-    let arr = song
-        .get("ar")
-        .or_else(|| song.get("artists"))
-        .and_then(|v| v.as_array());
-    arr.map(|list| {
-        list.iter()
-            .map(|a| Artist {
-                id: as_u64(a.get("id").unwrap_or(&Value::Null)),
-                name: as_str(a.get("name").unwrap_or(&Value::Null)),
+fn legacy_artist_name(song: &Value) -> String {
+    match song.get("artist") {
+        Some(Value::String(name)) => name.clone(),
+        Some(artist @ Value::Object(_)) => as_str(artist.get("name").unwrap_or(&Value::Null)),
+        _ => String::new(),
+    }
+}
+
+fn legacy_artist_id(song: &Value) -> u64 {
+    song.get("artist_id")
+        .or_else(|| song.get("artistId"))
+        .map(as_u64)
+        .or_else(|| {
+            song.get("artist")
+                .filter(|artist| artist.is_object())
+                .and_then(|artist| artist.get("id"))
+                .map(as_u64)
+        })
+        .unwrap_or(0)
+}
+
+fn map_artists(song: &Value) -> Vec<ArtistRef> {
+    for key in ["ar", "artists"] {
+        let Some(arr) = song.get(key).and_then(|v| v.as_array()) else {
+            continue;
+        };
+        let artists: Vec<ArtistRef> = arr
+            .iter()
+            .filter_map(|a| {
+                let name = as_str(a.get("name").unwrap_or(&Value::Null));
+                let name = name.trim();
+                if name.is_empty() {
+                    return None;
+                }
+                Some(ArtistRef {
+                    id: as_u64(a.get("id").unwrap_or(&Value::Null)),
+                    name: name.to_string(),
+                })
             })
-            .collect()
-    })
-    .unwrap_or_default()
+            .collect();
+        if !artists.is_empty() {
+            return artists;
+        }
+    }
+
+    // Legacy / single-artist payload with no usable `ar` / `artists` array.
+    let name = legacy_artist_name(song);
+    let name = name.trim();
+    let id = legacy_artist_id(song);
+    if name.is_empty() || id == 0 {
+        Vec::new()
+    } else {
+        vec![ArtistRef {
+            id,
+            name: name.to_string(),
+        }]
+    }
 }
 
 pub fn map_track(song: &Value, privilege: Option<&Value>, liked: bool) -> Track {
     let artists = map_artists(song);
     let artist_name = if artists.is_empty() {
-        as_str(song.get("artist").unwrap_or(&Value::Null))
+        legacy_artist_name(song)
     } else {
         artists
             .iter()
@@ -114,14 +157,35 @@ pub fn map_track(song: &Value, privilege: Option<&Value>, liked: bool) -> Track 
             .collect::<Vec<_>>()
             .join(" / ")
     };
-    let album_obj = song.get("al").or_else(|| song.get("album"));
+    let artist_id = artists
+        .first()
+        .map(|a| a.id)
+        .unwrap_or_else(|| legacy_artist_id(song));
+    let album_obj = song
+        .get("al")
+        .filter(|v| v.is_object())
+        .or_else(|| song.get("album").filter(|v| v.is_object()));
     let album_name = album_obj
         .and_then(|a| a.get("name"))
         .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
         .map(|s| s.to_string())
-        .unwrap_or_else(|| as_str(song.get("album").unwrap_or(&Value::Null)));
+        .or_else(|| {
+            song.get("album")
+                .filter(|v| v.is_string())
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+        })
+        .unwrap_or_default();
     let album_id = album_obj
         .map(|a| as_u64(a.get("id").unwrap_or(&Value::Null)))
+        .filter(|id| *id > 0)
+        .or_else(|| {
+            song.get("album_id")
+                .or_else(|| song.get("albumId"))
+                .map(as_u64)
+                .filter(|id| *id > 0)
+        })
         .unwrap_or(0);
     let cover = album_obj
         .map(|a| pic_url(a.get("picUrl").unwrap_or(a)))
@@ -137,6 +201,7 @@ pub fn map_track(song: &Value, privilege: Option<&Value>, liked: bool) -> Track 
         id: as_u64(song.get("id").unwrap_or(&Value::Null)),
         title: as_str(song.get("name").unwrap_or(&Value::Null)),
         artist: artist_name,
+        artist_id,
         artists,
         album: album_name,
         album_id,
@@ -166,6 +231,11 @@ pub fn map_playlist(p: &Value) -> Playlist {
         creator,
         description: as_str(p.get("description").unwrap_or(&Value::Null)),
         subscribed: p.get("subscribed").and_then(|v| v.as_bool()).unwrap_or(false),
+        special_type: p
+            .get("specialType")
+            .map(as_i64)
+            .unwrap_or(0)
+            .clamp(i32::MIN as i64, i32::MAX as i64) as i32,
     }
 }
 
@@ -936,6 +1006,66 @@ pub fn map_album_page(resp: &Value) -> AlbumPage {
     }
 }
 
+/// Map `/weapi/v1/album/{id}` responses. Missing album/artist/song fields degrade
+/// to empty values instead of failing deserialization.
+pub fn map_album_detail(resp: &Value) -> AlbumDetail {
+    let container = resp
+        .get("album")
+        .filter(|v| v.is_object())
+        .unwrap_or(resp);
+    let id = as_u64(container.get("id").unwrap_or(&Value::Null));
+    let name = as_str(container.get("name").unwrap_or(&Value::Null));
+    let cover_url = pic_url(container.get("picUrl").unwrap_or(container));
+    let artists = map_artists(container);
+    let publish_time = as_i64(container.get("publishTime").unwrap_or(&Value::Null));
+    let description = container
+        .get("description")
+        .or_else(|| container.get("briefDesc"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let company = as_str(container.get("company").unwrap_or(&Value::Null));
+    let songs = resp
+        .get("songs")
+        .or_else(|| container.get("songs"))
+        .and_then(|v| v.as_array());
+    let privileges = resp
+        .get("privileges")
+        .or_else(|| container.get("privileges"))
+        .and_then(|v| v.as_array());
+    let tracks = songs
+        .map(|arr| {
+            arr.iter()
+                .enumerate()
+                .map(|(i, song)| {
+                    let mut track = map_track(song, privileges.and_then(|p| p.get(i)), false);
+                    // Album songs occasionally omit `al`; fill it from the parent album.
+                    if track.album_id == 0 {
+                        track.album_id = id;
+                    }
+                    if track.album.is_empty() {
+                        track.album = name.clone();
+                    }
+                    if track.cover_url.is_empty() {
+                        track.cover_url = cover_url.clone();
+                    }
+                    track
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    AlbumDetail {
+        id,
+        name,
+        cover_url,
+        artists,
+        publish_time,
+        description,
+        company,
+        tracks,
+    }
+}
+
 fn songs_with_privileges(container: &Value, resp: &Value) -> Vec<Track> {
     let songs = container
         .get("songs")
@@ -1044,10 +1174,11 @@ pub fn map_intelligence_response(resp: &Value) -> Vec<Track> {
         .unwrap_or_default();
     arr.iter()
         .filter_map(|item| {
-            let (song, priv_obj) = match item.get("songInfo") {
-                Some(info) => (info, item.get("privilege")),
-                None => (item, item.get("privilege")),
-            };
+            let song = item
+                .get("songInfo")
+                .filter(|info| info.is_object())
+                .unwrap_or(item);
+            let priv_obj = item.get("privilege").or_else(|| song.get("privilege"));
             let track = map_track(song, priv_obj, false);
             if track.id == 0 {
                 None
@@ -1099,25 +1230,33 @@ pub fn map_user_follows(resp: &Value) -> Vec<FollowedUser> {
         .collect()
 }
 
+/// Build the official weapi body for `/playmode/intelligence/list`.
+/// `start_song_id` defaults to `song_id` when omitted.
+pub fn intelligence_request_body(
+    song_id: u64,
+    playlist_id: u64,
+    start_song_id: Option<u64>,
+    count: u32,
+) -> Value {
+    let start_song_id = start_song_id.unwrap_or(song_id);
+    json!({
+        "songId": song_id,
+        "type": "fromPlayOne",
+        "playlistId": playlist_id,
+        "startMusicId": start_song_id,
+        "count": count,
+    })
+}
+
 /// `/playmode/intelligence/list` — heart-mode queue anchored at the current track.
 pub async fn intelligence_list(
     client: &ApiClient,
     current_track_id: u64,
     playlist_id: u64,
 ) -> Result<Vec<Track>, String> {
-    let mut sid_bytes = [0u8; 4];
-    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut sid_bytes);
-    let sid = format!("{:06x}", u32::from_le_bytes(sid_bytes) & 0xffffff);
+    let body = intelligence_request_body(current_track_id, playlist_id, None, 20);
     let resp = client
-        .post_weapi(
-            "/weapi/playmode/intelligence/list",
-            json!({
-                "id": current_track_id,
-                "pid": playlist_id,
-                "sid": sid,
-                "count": 20,
-            }),
-        )
+        .post_weapi("/weapi/playmode/intelligence/list", body)
         .await?;
     ensure_ok(&resp, "playmode/intelligence/list")?;
     Ok(map_intelligence_response(&resp))
@@ -1485,6 +1624,21 @@ pub async fn artist_albums(
     Ok(map_album_page(&resp))
 }
 
+/// `/weapi/v1/album/{id}` — album header plus every track with multi-artist refs.
+pub async fn album_detail(client: &ApiClient, album_id: u64) -> Result<AlbumDetail, String> {
+    if album_id == 0 {
+        return Err("album_id must be greater than 0".to_string());
+    }
+    let resp = client
+        .post_weapi(&format!("/weapi/v1/album/{album_id}"), json!({}))
+        .await?;
+    ensure_ok(&resp, "v1/album")?;
+    if resp.get("album").filter(|v| v.is_object()).is_none() && resp.get("songs").is_none() {
+        return Err("v1/album response missing album".to_string());
+    }
+    Ok(map_album_detail(&resp))
+}
+
 /// `/artist/sublist` — artists the current user has subscribed to.
 pub async fn artist_sublist(client: &ApiClient) -> Result<Vec<ArtistSummary>, String> {
     let resp = client
@@ -1596,7 +1750,22 @@ mod tests {
         assert_eq!(track.id, 347230);
         assert_eq!(track.title, "La Vaguelette");
         assert_eq!(track.artist, "HOYO-MiX / Cécilia Cara");
+        assert_eq!(track.artist_id, 1);
         assert_eq!(track.artists.len(), 2);
+        assert_eq!(
+            track.artists[0],
+            ArtistRef {
+                id: 1,
+                name: "HOYO-MiX".to_string()
+            }
+        );
+        assert_eq!(
+            track.artists[1],
+            ArtistRef {
+                id: 2,
+                name: "Cécilia Cara".to_string()
+            }
+        );
         assert_eq!(track.album, "Fontaine OST");
         assert_eq!(track.album_id, 99);
         assert_eq!(track.cover_url, "https://p1.music.126.net/cover.jpg");
@@ -1624,7 +1793,8 @@ mod tests {
             "trackCount": 42,
             "creator": {"nickname": "Furina"},
             "description": "hydro archive",
-            "subscribed": false
+            "subscribed": false,
+            "specialType": 5
         });
         let pl = map_playlist(&raw);
         assert_eq!(pl.id, 1001);
@@ -1633,6 +1803,23 @@ mod tests {
         assert_eq!(pl.track_count, 42);
         assert_eq!(pl.creator, "Furina");
         assert!(!pl.subscribed);
+        assert_eq!(pl.special_type, 5);
+
+        let no_flag = map_playlist(&json!({"id": 1002, "name": "普通歌单"}));
+        assert_eq!(no_flag.special_type, 0);
+
+        // Old cached playlist payloads have no `special_type` key.
+        let legacy: Playlist = serde_json::from_value(json!({
+            "id": 1003,
+            "name": "旧缓存歌单",
+            "cover_url": "",
+            "track_count": 0,
+            "creator": "",
+            "description": "",
+            "subscribed": false
+        }))
+        .unwrap();
+        assert_eq!(legacy.special_type, 0);
     }
 
     #[test]
@@ -1646,6 +1833,141 @@ mod tests {
         assert_eq!(track.id, 1);
         assert!(track.cover_url.is_empty());
         assert!(track.artists.is_empty());
+        assert_eq!(track.artist_id, 0);
+    }
+
+    #[test]
+    fn maps_multi_artist_arrays_and_filters_blank_names() {
+        let from_ar = json!({
+            "id": 1,
+            "name": "Ar Track",
+            "ar": [
+                {"id": 11, "name": "HOYO-MiX"},
+                {"id": 12, "name": "   "},
+                {"id": 13, "name": "Cécilia Cara"},
+                {"id": 14, "name": ""}
+            ]
+        });
+        let track = map_track(&from_ar, None, false);
+        assert_eq!(
+            track.artists,
+            vec![
+                ArtistRef { id: 11, name: "HOYO-MiX".to_string() },
+                ArtistRef { id: 13, name: "Cécilia Cara".to_string() },
+            ]
+        );
+        assert_eq!(track.artist_id, 11);
+        assert_eq!(track.artist, "HOYO-MiX / Cécilia Cara");
+
+        let from_artists_alias = json!({
+            "id": 2,
+            "name": "Artists Track",
+            "artists": [
+                {"id": 21, "name": "A"},
+                {"id": 22, "name": " B "}
+            ]
+        });
+        let track = map_track(&from_artists_alias, None, false);
+        assert_eq!(
+            track.artists,
+            vec![
+                ArtistRef { id: 21, name: "A".to_string() },
+                ArtistRef { id: 22, name: "B".to_string() },
+            ]
+        );
+        assert_eq!(track.artist_id, 21);
+        assert_eq!(track.artist, "A / B");
+
+        // Empty `ar` falls through to the `artists` field when both exist.
+        let fallback_alias = json!({
+            "id": 3,
+            "name": "Fallback Alias",
+            "ar": [],
+            "artists": [{"id": 31, "name": "Alias Artist"}]
+        });
+        let track = map_track(&fallback_alias, None, false);
+        assert_eq!(
+            track.artists,
+            vec![ArtistRef { id: 31, name: "Alias Artist".to_string() }]
+        );
+        assert_eq!(track.artist_id, 31);
+    }
+
+    #[test]
+    fn maps_legacy_single_artist_fields_without_arrays() {
+        let legacy = json!({
+            "id": 4,
+            "name": "Legacy Track",
+            "artist": "Legacy Singer",
+            "artist_id": 44
+        });
+        let track = map_track(&legacy, None, false);
+        assert_eq!(
+            track.artists,
+            vec![ArtistRef { id: 44, name: "Legacy Singer".to_string() }]
+        );
+        assert_eq!(track.artist_id, 44);
+        assert_eq!(track.artist, "Legacy Singer");
+
+        // No artist id -> keep the joined legacy string but expose no fake artist link.
+        let only_name = json!({
+            "id": 5,
+            "name": "Name Only",
+            "artist": "Unknown Id"
+        });
+        let track = map_track(&only_name, None, false);
+        assert!(track.artists.is_empty());
+        assert_eq!(track.artist_id, 0);
+        assert_eq!(track.artist, "Unknown Id");
+
+        // An `ar` containing only blank names also falls back to legacy fields.
+        let blank_ar = json!({
+            "id": 6,
+            "name": "Blank Ar",
+            "ar": [{"id": 61, "name": " "}],
+            "artist": "Legacy Fallback",
+            "artist_id": 62
+        });
+        let track = map_track(&blank_ar, None, false);
+        assert_eq!(
+            track.artists,
+            vec![ArtistRef { id: 62, name: "Legacy Fallback".to_string() }]
+        );
+        assert_eq!(track.artist_id, 62);
+    }
+
+    #[test]
+    fn old_cached_track_without_artists_or_artist_id_still_deserializes() {
+        let legacy_cached = json!({
+            "id": 1,
+            "title": "旧缓存",
+            "artist": "HOYO-MiX / 早見沙織",
+            "album": "旧专辑",
+            "album_id": 9,
+            "cover_url": "https://example.com/cover.jpg",
+            "duration_ms": 200000,
+            "quality_label": "Hi-Res",
+            "liked": true,
+            "fee": 0
+        });
+        let track: Track = serde_json::from_value(legacy_cached).unwrap();
+        assert_eq!(track.artist, "HOYO-MiX / 早見沙織");
+        assert_eq!(track.artist_id, 0);
+        assert!(track.artists.is_empty());
+
+        // New payloads serialize full artist references and round-trip cleanly.
+        let raw = json!({
+            "id": 7,
+            "name": "Roundtrip",
+            "ar": [{"id": 71, "name": "Singer One"}, {"id": 72, "name": "Singer Two"}]
+        });
+        let mapped = map_track(&raw, None, false);
+        let encoded = serde_json::to_value(&mapped).unwrap();
+        assert_eq!(encoded["artist_id"], json!(71));
+        assert_eq!(encoded["artists"][0], json!({"id": 71, "name": "Singer One"}));
+        assert_eq!(encoded["artists"][1], json!({"id": 72, "name": "Singer Two"}));
+        let decoded: Track = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, mapped);
     }
 
     // ---------------- M2 mapping tests ----------------
@@ -1682,6 +2004,28 @@ mod tests {
         assert_eq!(tracks[1].id, 102);
         assert_eq!(tracks[1].artist, "Neuvillette");
         assert_eq!(tracks[1].quality_label, "超清母带");
+    }
+
+    #[test]
+    fn heart_mode_request_body_uses_official_weapi_fields() {
+        let body = intelligence_request_body(12345, 67890, None, 20);
+        let obj = body.as_object().expect("body should be a JSON object");
+        assert_eq!(obj.get("songId"), Some(&json!(12345)));
+        assert_eq!(obj.get("type"), Some(&json!("fromPlayOne")));
+        assert_eq!(obj.get("playlistId"), Some(&json!(67890)));
+        assert_eq!(obj.get("startMusicId"), Some(&json!(12345)));
+        assert_eq!(obj.get("count"), Some(&json!(20)));
+        assert!(obj.get("id").is_none());
+        assert!(obj.get("pid").is_none());
+        assert!(obj.get("sid").is_none());
+        assert_eq!(obj.len(), 5);
+
+        let explicit_start = intelligence_request_body(12345, 67890, Some(54321), 7);
+        assert_eq!(explicit_start["songId"], json!(12345));
+        assert_eq!(explicit_start["type"], json!("fromPlayOne"));
+        assert_eq!(explicit_start["playlistId"], json!(67890));
+        assert_eq!(explicit_start["startMusicId"], json!(54321));
+        assert_eq!(explicit_start["count"], json!(7));
     }
 
     #[test]
@@ -1832,6 +2176,107 @@ mod tests {
         let no_more = map_album_page(&json!({"hotAlbums": [], "more": false}));
         assert!(!no_more.more);
         assert!(no_more.albums.is_empty());
+    }
+
+    #[test]
+    fn maps_album_detail_fields_and_complete_tracks() {
+        let resp = json!({
+            "code": 200,
+            "album": {
+                "id": 4001,
+                "name": "Fontaine OST",
+                "picUrl": "http://p1.music.126.net/album.jpg",
+                "publishTime": 1700000000000i64,
+                "description": "Original soundtrack",
+                "company": "HOYO-MiX",
+                "artists": [
+                    {"id": 11, "name": "HOYO-MiX"},
+                    {"id": 12, "name": "Cécilia Cara"}
+                ]
+            },
+            "songs": [
+                {
+                    "id": 101,
+                    "name": "La Vaguelette",
+                    "ar": [{"id": 11, "name": "HOYO-MiX"}, {"id": 12, "name": "Cécilia Cara"}],
+                    "al": {"id": 4001, "name": "Fontaine OST", "picUrl": "http://p1.music.126.net/album.jpg"},
+                    "dt": 222000
+                },
+                {
+                    "id": 102,
+                    "name": "Missing Album Block",
+                    "ar": [{"id": 11, "name": "HOYO-MiX"}],
+                    "dt": 180000
+                }
+            ],
+            "privileges": [{"maxbr": 999000}, {"maxbr": 320000}]
+        });
+        let detail = map_album_detail(&resp);
+        assert_eq!(detail.id, 4001);
+        assert_eq!(detail.name, "Fontaine OST");
+        assert_eq!(detail.cover_url, "https://p1.music.126.net/album.jpg");
+        assert_eq!(detail.publish_time, 1700000000000);
+        assert_eq!(detail.description, "Original soundtrack");
+        assert_eq!(detail.company, "HOYO-MiX");
+        assert_eq!(
+            detail.artists,
+            vec![
+                ArtistRef { id: 11, name: "HOYO-MiX".to_string() },
+                ArtistRef { id: 12, name: "Cécilia Cara".to_string() },
+            ]
+        );
+        assert_eq!(detail.tracks.len(), 2);
+        let first = &detail.tracks[0];
+        assert_eq!(first.album, "Fontaine OST");
+        assert_eq!(first.album_id, 4001);
+        assert_eq!(first.artists.len(), 2);
+        assert_eq!(first.artists[1], ArtistRef { id: 12, name: "Cécilia Cara".to_string() });
+        assert_eq!(first.artist, "HOYO-MiX / Cécilia Cara");
+        assert_eq!(first.quality_label, "Hi-Res");
+        let second = &detail.tracks[1];
+        assert_eq!(second.album, "Fontaine OST");
+        assert_eq!(second.album_id, 4001);
+        assert_eq!(second.cover_url, "https://p1.music.126.net/album.jpg");
+        assert_eq!(second.artists, vec![ArtistRef { id: 11, name: "HOYO-MiX".to_string() }]);
+        assert_eq!(second.quality_label, "极高");
+    }
+
+    #[test]
+    fn album_detail_tolerates_missing_fields_and_legacy_artist() {
+        let empty = map_album_detail(&json!({}));
+        assert_eq!(empty, AlbumDetail::default());
+        assert!(empty.tracks.is_empty());
+        assert!(empty.artists.is_empty());
+
+        let partial = map_album_detail(&json!({
+            "album": {"id": 9, "name": "Partial", "artist": {"id": 7, "name": "Solo"}},
+            "songs": [{"id": 1, "name": "Only Title"}]
+        }));
+        assert_eq!(partial.id, 9);
+        assert_eq!(partial.artists, vec![ArtistRef { id: 7, name: "Solo".to_string() }]);
+        assert_eq!(partial.cover_url, "");
+        assert_eq!(partial.publish_time, 0);
+        assert_eq!(partial.description, "");
+        assert_eq!(partial.company, "");
+        assert_eq!(partial.tracks.len(), 1);
+        assert_eq!(partial.tracks[0].album, "Partial");
+        assert_eq!(partial.tracks[0].album_id, 9);
+        assert!(partial.tracks[0].artists.is_empty());
+
+        // Legacy Track payload still exposes album_id fallbacks and survives serde defaults.
+        let legacy_track = map_track(
+            &json!({"id": 2, "name": "Legacy", "album": "Old Album", "albumId": 55}),
+            None,
+            false,
+        );
+        assert_eq!(legacy_track.album, "Old Album");
+        assert_eq!(legacy_track.album_id, 55);
+
+        let decoded: AlbumDetail = serde_json::from_value(json!({"id": 3, "name": "Min"}))
+            .expect("missing optional album fields should deserialize");
+        assert_eq!(decoded.id, 3);
+        assert!(decoded.artists.is_empty());
+        assert!(decoded.tracks.is_empty());
     }
 
     #[test]
@@ -2040,6 +2485,7 @@ mod tests {
             id: 1,
             title: "星夜独舞".into(),
             artist: String::new(),
+            artist_id: 0,
             artists: Vec::new(),
             album: String::new(),
             album_id: 0,

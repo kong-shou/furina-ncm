@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { AlbumLink } from "../components/AlbumLink";
+import { ArtistLinks } from "../components/ArtistLinks";
 import { BannerCaustics } from "../components/BannerCaustics";
 import { FurinaEmptyState } from "../components/FurinaEmptyState";
 import { PlayingBars } from "../components/PlayingBars";
@@ -51,8 +53,6 @@ export function DailyRec() {
   const enqueueDownloads = useDownloadsStore((s) => s.enqueue);
 
   const navigate = useUiStore((s) => s.navigate);
-  const openArtist = useUiStore((s) => s.openArtist);
-  const openSearch = useUiStore((s) => s.openSearch);
   const visualStyle = useUiStore((s) => s.visualStyle);
   const theme = useUiStore((s) => s.theme);
   const isFlat = visualStyle === "flat";
@@ -426,7 +426,6 @@ export function DailyRec() {
               const active = track.id === currentTrackId;
               const selected = batchMode ? checkedIds.has(track.id) : selectedTrackId === track.id;
               const gold = isLosslessGrade(track.quality_label);
-              const firstArtist = track.artists?.[0];
               const dlState = getTrackDownloadStatus(track.id, downloadStatusMap);
               return (
                 <div
@@ -494,23 +493,11 @@ export function DailyRec() {
                   </span>
 
                   <span className={styles.artistCell}>
-                    <button
-                      type="button"
-                      className={styles.artistLink}
-                      title={`查看歌手：${track.artist}`}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        if (firstArtist?.id) openArtist(firstArtist.id, firstArtist.name);
-                        else if (!isTauri() && demoMode) openArtist(1001, track.artist);
-                        else openSearch(track.artist);
-                      }}
-                    >
-                      {track.artist}
-                    </button>
+                    <ArtistLinks track={track} buttonClassName={styles.artistLink} />
                   </span>
 
                   <span className={`${styles.albumCell} ${styles.colAlbum}`} title={track.album}>
-                    {track.album}
+                    <AlbumLink track={track} emptyText="—" />
                   </span>
 
                   <span className={styles.duration}>{formatDuration(track.duration_ms)}</span>

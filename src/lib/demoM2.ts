@@ -6,6 +6,7 @@ import {
   DEMO_TRACKS,
 } from "./demo";
 import type {
+  AlbumDetail,
   AlbumPage,
   AlbumSummary,
   ArtistDetail,
@@ -359,6 +360,74 @@ export function demoSuggest(keyword: string): SuggestItem[] {
     if (albumMatchesKeyword(album, q)) push(album.name, "keyword");
   }
   return items.slice(0, 8);
+}
+
+/**
+ * Resolve demo / local fallback album detail by `albumId` or `seedName`.
+ * Merges matching tracks from the caller's live local pool first, then falls back
+ * to `DEMO_TRACKS` when running in preview or when matching demo albums.
+ */
+export function demoAlbumDetail(
+  albumId: number,
+  seedName = "",
+  localTracks: readonly Track[] = []
+): AlbumDetail {
+  const cleanSeed = seedName.trim();
+  const matchedDemoAlbum =
+    DEMO_ALBUMS.find((a) => albumId > 0 && a.id === albumId) ??
+    (cleanSeed
+      ? DEMO_ALBUMS.find((a) => a.name.toLowerCase() === cleanSeed.toLowerCase())
+      : undefined);
+
+  const targetName = matchedDemoAlbum?.name ?? cleanSeed;
+  const targetNameLower = targetName.toLowerCase();
+
+  const matchesTrack = (t: Track) => {
+    if (albumId > 0 && t.album_id === albumId) return true;
+    if (targetNameLower && t.album.trim().toLowerCase() === targetNameLower) return true;
+    return false;
+  };
+
+  const trackMap = new Map<number, Track>();
+  const seenTitles = new Set<string>();
+  const pushUnique = (t: Track) => {
+    if (!matchesTrack(t) || trackMap.has(t.id)) return;
+    const titleKey = t.title.trim().toLowerCase();
+    if (titleKey && seenTitles.has(titleKey)) return;
+    trackMap.set(t.id, t);
+    if (titleKey) seenTitles.add(titleKey);
+  };
+  for (const t of localTracks) {
+    pushUnique(t);
+  }
+  if (trackMap.size === 0 || matchedDemoAlbum) {
+    for (const t of DEMO_TRACKS) {
+      pushUnique(t);
+    }
+  }
+
+  const tracks = Array.from(trackMap.values());
+  const first = tracks[0];
+  const artists = first?.artists && first.artists.length > 0 ? first.artists : undefined;
+  const artist =
+    first?.artist ??
+    matchedDemoAlbum?.company ??
+    "未知歌手";
+
+  return {
+    id: matchedDemoAlbum?.id ?? (albumId > 0 ? albumId : 0),
+    name: targetName || first?.album || (albumId > 0 ? `专辑 #${albumId}` : "专辑详情"),
+    cover_url: matchedDemoAlbum?.cover_url ?? first?.cover_url ?? COVER_DEFAULT,
+    artist,
+    artists,
+    publish_time: matchedDemoAlbum?.publish_time ?? 0,
+    size: matchedDemoAlbum ? Math.max(matchedDemoAlbum.size, tracks.length) : tracks.length,
+    company: matchedDemoAlbum?.company ?? "",
+    description: matchedDemoAlbum
+      ? `${matchedDemoAlbum.name} · 枫丹水光精选专辑（收录 ${Math.max(matchedDemoAlbum.size, tracks.length)} 首曲目）。`
+      : "",
+    tracks,
+  };
 }
 
 /** Estimated download size for a demo track at a given quality level. */

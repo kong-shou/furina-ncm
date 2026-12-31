@@ -107,8 +107,10 @@ export function computeNavDirection(
   if (historyDelta < 0) return "back";
   if (historyDelta > 0) return "forward";
   if (!prevNav || !nextNav || prevNav === nextNav) return "fade";
-  if (nextNav === "artist" && prevNav !== "artist") return "forward";
-  if (prevNav === "artist" && nextNav !== "artist") return "back";
+  const isDetail = (n: string) => n === "artist" || n === "album";
+  if (isDetail(nextNav) && !isDetail(prevNav)) return "forward";
+  if (isDetail(prevNav) && !isDetail(nextNav)) return "back";
+  if (isDetail(prevNav) && isDetail(nextNav)) return "forward";
 
   const order = options?.order ?? DEFAULT_NAV_ORDER;
   const prevIdx = order.indexOf(prevNav);

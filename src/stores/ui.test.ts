@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { demoAlbumDetail } from "../lib/demoM2";
 import { useUiStore } from "./ui";
 
 const initialUiState = useUiStore.getState();
@@ -10,9 +11,18 @@ describe("ui store · search navigation history", () => {
       nav: "daily",
       artistId: null,
       artistSeedName: "",
+      albumId: null,
+      albumSeedName: "",
       searchSeed: "",
       history: [
-        { nav: "daily", artistId: null, artistSeedName: "", searchSeed: "" },
+        {
+          nav: "daily",
+          artistId: null,
+          artistSeedName: "",
+          albumId: null,
+          albumSeedName: "",
+          searchSeed: "",
+        },
       ],
       historyIndex: 0,
     });
@@ -71,5 +81,45 @@ describe("ui store · search navigation history", () => {
     useUiStore.getState().goForward();
     expect(useUiStore.getState().navDirection).toBe("forward");
     expect(useUiStore.getState().nav).toBe("artist");
+
+    useUiStore.getState().openAlbum(7001, "Fontaine OST");
+    expect(useUiStore.getState().nav).toBe("album");
+    expect(useUiStore.getState().albumId).toBe(7001);
+    expect(useUiStore.getState().albumSeedName).toBe("Fontaine OST");
+    expect(useUiStore.getState().navDirection).toBe("forward");
+
+    useUiStore.getState().goBack();
+    expect(useUiStore.getState().nav).toBe("artist");
+    expect(useUiStore.getState().navDirection).toBe("back");
+
+    const album = demoAlbumDetail(7001, "Fontaine OST");
+    expect(album.name).toBe("Fontaine OST");
+    expect(album.tracks.length).toBeGreaterThan(0);
+
+    // Deduplicates fallback album tracks by normalized title across local pool + demo catalog
+    const deduped = demoAlbumDetail(7001, "Fontaine OST", [
+      {
+        id: 999001,
+        title: "  " + album.tracks[0]!.title.toUpperCase() + "  ",
+        artist: album.tracks[0]!.artist,
+        album: "Fontaine OST",
+        album_id: 7001,
+        duration_ms: 180000,
+        quality_label: "Hi-Res",
+        liked: false,
+      },
+      {
+        id: 999002,
+        title: album.tracks[0]!.title,
+        artist: album.tracks[0]!.artist,
+        album: "Fontaine OST",
+        album_id: 7001,
+        duration_ms: 180000,
+        quality_label: "Hi-Res",
+        liked: false,
+      },
+    ]);
+    const normalizedTitles = deduped.tracks.map((t) => t.title.trim().toLowerCase());
+    expect(new Set(normalizedTitles).size).toBe(normalizedTitles.length);
   });
 });

@@ -15,11 +15,21 @@
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding: 18px 22px 16px;
+  padding: 19px 23px 17px;
   border-radius: 16px;
-  border: 1px solid var(--gold-border);
+  border: none;
   background: var(--bg-surface);
   overflow: hidden;
+}
+
+.hero::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1px solid var(--gold-border);
+  pointer-events: none;
+  z-index: 5;
 }
 
 .heroArt {
@@ -392,14 +402,26 @@
 /* ---------- 曲目列表卡片（单行紧凑 · 2px 水蓝侧标 · 零重阴影） ---------- */
 
 .listCard {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
+  padding: 1px;
   border-radius: 14px;
-  border: 1px solid var(--border-subtle);
+  border: none;
   background: var(--bg-surface);
   overflow: hidden;
+}
+
+.listCard::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1px solid var(--border-subtle);
+  pointer-events: none;
+  z-index: 5;
 }
 
 .historyCols {
@@ -419,6 +441,8 @@
 .tableHead {
   flex-shrink: 0;
   padding: 10px 14px;
+  border-top-left-radius: 13px;
+  border-top-right-radius: 13px;
   border-bottom: 1px solid var(--border-subtle);
   font-size: 11px;
   font-weight: 600;
@@ -462,6 +486,8 @@
 
 .row:last-child {
   border-bottom: none;
+  border-bottom-left-radius: 13px;
+  border-bottom-right-radius: 13px;
 }
 
 .row::before {

@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   IMMERSIVE_TIMINGS,
   computeCoverFlipDelta,
+  computeOriginPointFromRect,
+  computePlayerBarItemFlip,
   computeTranslateOnlyFlip,
   computeVolumeFromPointerY,
   resolveEscapeAction,
@@ -33,6 +35,43 @@ describe("immersive · FLIP geometry helpers", () => {
     const to = { left: 180, top: 520, width: 360, height: 64 };
     const tr = computeTranslateOnlyFlip(from, to, 180);
     expect(tr).toEqual({ dx: -180, dy: 180 });
+  });
+
+  it("computes clamped radial clip-path origin point from PlayerBar mini cover or fallback", () => {
+    const mini = { left: 18, top: 734, width: 48, height: 48 };
+    expect(computeOriginPointFromRect(mini, 1280, 800)).toEqual({
+      x: 42,
+      y: 758,
+    });
+    // Fallback when anchor rect is unavailable (bottom-left PlayerBar mini cover corner)
+    expect(computeOriginPointFromRect(null, 1280, 800)).toEqual({
+      x: 42,
+      y: 764,
+    });
+  });
+
+  it("computes PlayerBar FLIP deltas with center alignment and right-edge alignment for tools", () => {
+    // Centered progressRow expanding from 480px to 720px and moving down by 24px
+    const dockedProgress = { left: 400, top: 760, width: 480, height: 22 };
+    const immProgress = { left: 280, top: 784, width: 720, height: 22 };
+    expect(computePlayerBarItemFlip(dockedProgress, immProgress, "center")).toEqual({
+      dx: 0,
+      dy: -24,
+      fromWidth: 480,
+      toWidth: 720,
+    });
+
+    // Right-aligned tools where hiding a left-side sibling shrinks width from 260 -> 210 while right edge stays near 1262 -> 1244
+    const dockedTools = { left: 1002, top: 744, width: 260, height: 32 };
+    const immTools = { left: 1034, top: 716, width: 210, height: 32 };
+    expect(computePlayerBarItemFlip(dockedTools, immTools, "end")).toEqual({
+      dx: 18,
+      dy: 28,
+      fromWidth: 260,
+      toWidth: 210,
+    });
+
+    expect(computePlayerBarItemFlip(null, immTools, "end")).toBeNull();
   });
 });
 
@@ -117,7 +156,7 @@ describe("immersive · PlayerBar auto-hide rules & UI store lifecycle", () => {
     useUiStore.setState({
       immersiveOpen: false,
       immersivePhase: "docked",
-      immersiveOrigin: "lyric-cover",
+      immersiveOrigin: "playerbar-cover",
       immersiveSnapshot: null,
       immersiveAnimating: false,
       isFullscreen: false,

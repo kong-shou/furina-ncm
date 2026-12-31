@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { AlbumLink } from "../components/AlbumLink";
+import { AnchoredPopoverPortal } from "../components/AnchoredPopoverPortal";
+import { ArtistLinks } from "../components/ArtistLinks";
 import { useAnimatedPresence } from "../hooks/useAnimatedPresence";
 import { useSlidingIndicator } from "../hooks/useSlidingIndicator";
 import { MOTION_DURATIONS } from "../lib/motion";
@@ -99,6 +102,7 @@ export function Search() {
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const inputBoxRef = useRef<HTMLDivElement | null>(null);
+  const suggestPopoverRef = useRef<HTMLDivElement | null>(null);
   const blurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchSeqRef = useRef(0);
   // Explicit submits fire immediately; tag them so the 300ms debounce effect
@@ -110,6 +114,7 @@ export function Search() {
   const toggleLike = useLibraryStore((s) => s.toggleLike);
   const loadPlaylist = useLibraryStore((s) => s.loadPlaylist);
   const openArtist = useUiStore((s) => s.openArtist);
+  const openAlbum = useUiStore((s) => s.openAlbum);
   const navigate = useUiStore((s) => s.navigate);
   const enqueue = useDownloadsStore((s) => s.enqueue);
   const followedIds = useFollowStore((s) => s.artists.filter((a) => a.followed).map((a) => a.id).join(","));
@@ -502,32 +507,41 @@ export function Search() {
             </button>
 
             {suggestPresence.mounted && lastSuggestRef.current.length > 0 ? (
-              <ul
+              <AnchoredPopoverPortal
+                anchorRef={inputBoxRef}
+                popoverRef={suggestPopoverRef}
+                fallbackWidth={460}
+                placement="bottom"
+                align="left"
+                matchAnchorWidth
+                gap={6}
                 className={styles.suggestList}
-                data-state={suggestPresence.state}
+                presenceState={suggestPresence.state}
                 role="listbox"
-                aria-label="搜索联想"
+                ariaLabel="搜索联想"
               >
-                {lastSuggestRef.current.map((item, idx) => (
-                  <li key={`${item.kind}-${item.keyword}-${idx}`} role="option" aria-selected="false">
-                    <button
-                      type="button"
-                      className={styles.suggestItem}
-                      onMouseDown={(event) => {
-                        event.preventDefault();
-                        setSuggestions([]);
-                        submitSearch(item.keyword);
-                      }}
-                    >
-                      <span className={styles.suggestIcon}>
-                        <SuggestIcon kind={item.kind} />
-                      </span>
-                      <span className={styles.suggestText}>{item.keyword}</span>
-                      <span className={styles.suggestKind}>{SUGGEST_KIND_LABEL[item.kind] ?? "热词"}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
+                <ul className={styles.suggestListInner}>
+                  {lastSuggestRef.current.map((item, idx) => (
+                    <li key={`${item.kind}-${item.keyword}-${idx}`} role="option" aria-selected="false">
+                      <button
+                        type="button"
+                        className={styles.suggestItem}
+                        onMouseDown={(event) => {
+                          event.preventDefault();
+                          setSuggestions([]);
+                          submitSearch(item.keyword);
+                        }}
+                      >
+                        <span className={styles.suggestIcon}>
+                          <SuggestIcon kind={item.kind} />
+                        </span>
+                        <span className={styles.suggestText}>{item.keyword}</span>
+                        <span className={styles.suggestKind}>{SUGGEST_KIND_LABEL[item.kind] ?? "热词"}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </AnchoredPopoverPortal>
             ) : null}
           </div>
         </div>
@@ -627,10 +641,16 @@ export function Search() {
                 </div>
                 <div className={styles.discoverAlbums}>
                   {DEMO_ALBUMS.slice(0, 3).map((album) => (
-                    <div key={album.id} className={styles.discoverAlbum}>
+                    <button
+                      key={album.id}
+                      type="button"
+                      className={styles.discoverAlbum}
+                      title={`查看专辑：${album.name}`}
+                      onClick={() => openAlbum(album.id, album.name)}
+                    >
                       <img className={styles.discoverAlbumCover} src={album.cover_url} alt="" />
                       <span className={styles.discoverAlbumName}>{album.name}</span>
-                    </div>
+                    </button>
                   ))}
                 </div>
               </>
@@ -687,22 +707,11 @@ export function Search() {
                           {track.title}
                         </span>
                         <span className={styles.songSub}>
-                          <button
-                            type="button"
-                            className={styles.artistLink}
-                            title={`查看歌手：${track.artist}`}
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              const first = track.artists?.[0];
-                              openArtist(first?.id ?? 1001, first?.name ?? track.artist);
-                            }}
-                          >
-                            {track.artist}
-                          </button>
+                          <ArtistLinks track={track} buttonClassName={styles.artistLink} />
                         </span>
                       </span>
                       <span className={styles.songAlbum} title={track.album}>
-                        {track.album}
+                        <AlbumLink track={track} emptyText="—" />
                       </span>
                       <span className={styles.quality} data-gold={gold ? "true" : "false"}>
                         {track.quality_label}
@@ -820,7 +829,7 @@ export function Search() {
           ) : (
             <div className={styles.albumGrid}>
               {albums.map((album) => (
-                <AlbumCard key={album.id} album={album} />
+                <AlbumCard key={album.id} album={album} onOpen={openAlbum} />
               ))}
             </div>
           )
@@ -890,10 +899,28 @@ export function Search() {
   );
 }
 
-function AlbumCard({ album }: { album: AlbumSummary }) {
+function AlbumCard({
+  album,
+  onOpen,
+}: {
+  album: AlbumSummary;
+  onOpen: (id: number, name?: string) => void;
+}) {
   const year = album.publish_time > 0 ? new Date(album.publish_time).getFullYear() : null;
   return (
-    <div className={styles.albumCard}>
+    <div
+      className={styles.albumCard}
+      role="button"
+      tabIndex={0}
+      title={`查看专辑：${album.name}`}
+      onClick={() => onOpen(album.id, album.name)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          onOpen(album.id, album.name);
+        }
+      }}
+    >
       <div className={styles.albumCoverFrame}>
         <img className={styles.albumCover} src={album.cover_url || COVER_GARDEN} alt="" />
       </div>

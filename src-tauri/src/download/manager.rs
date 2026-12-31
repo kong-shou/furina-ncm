@@ -553,6 +553,31 @@ fn probe_file_available(path: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Removes an in-progress `.part` file on every early return (timeout, write
+/// error, rename failure or task cancellation) unless the download succeeded.
+struct PartFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl PartFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for PartFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
 /// Resident download manager managed by Tauri (`app.manage`).
 pub struct DownloadManager {
     core: Mutex<QueueCore>,
@@ -937,6 +962,7 @@ impl DownloadManager {
         let ext = extension_from_url(&url);
         let final_path = target_file_path(&dir, &task.artist, &task.title, ext, id);
         let part_path = final_path.with_extension(format!("{ext}.part"));
+        let mut part_guard = PartFileGuard::new(part_path.clone());
 
         let resp = self
             .http
@@ -990,6 +1016,7 @@ impl DownloadManager {
         }
         std::fs::rename(&part_path, &final_path)
             .map_err(|e| JobError::Failed(format!("保存文件失败: {e}")))?;
+        part_guard.disarm();
 
         if let Ok(mut core) = self.core.lock() {
             core.mark_tagging(id);

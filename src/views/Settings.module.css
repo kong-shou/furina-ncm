@@ -86,14 +86,26 @@
 }
 
 .card {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 1px;
-  padding: 9px 11px 8px;
+  padding: 10px 12px 9px;
   border-radius: var(--radius-lg);
   background: var(--bg-surface);
-  border: 1px solid var(--glass-border);
+  border: none;
   box-shadow: var(--shadow-subtle);
+  overflow: hidden;
+}
+
+.card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1px solid var(--glass-border);
+  pointer-events: none;
+  z-index: 5;
 }
 
 .cardHead {

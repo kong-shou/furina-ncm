@@ -11,6 +11,8 @@ import {
 } from "../lib/demo";
 import { isTauri } from "../lib/env";
 import {
+  findLikedPlaylist,
+  isLikedPlaylist,
   todayISO,
   type DailyRec,
   type LyricData,
@@ -109,7 +111,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
       );
       const likedPlaylistId = s.demoMode
         ? 9001
-        : (s.playlists.find((p) => /喜欢/.test(p.name))?.id ?? -1);
+        : (findLikedPlaylist(s.playlists)?.id ?? -1);
       if (s.activePlaylistId === likedPlaylistId && !liked) {
         playlistTracks = playlistTracks.filter((t) => t.id !== trackId);
       }
@@ -158,7 +160,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
       const playlists = await invoke<PlaylistSummary[]>("library_playlists");
       set({ playlists });
       if (playlists.length > 0) {
-        const likedPl = playlists.find((p) => /喜欢/.test(p.name));
+        const likedPl = findLikedPlaylist(playlists);
         const first = likedPl ?? playlists[0];
         if (first) {
           set({ activePlaylistId: first.id });
@@ -358,7 +360,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
         if (requestId !== playlistRequestId) return;
         const liked = get().likedIds;
         const tracks = withLikes(detail.tracks, liked);
-        const isLikedPl = /喜欢/.test(detail.playlist.name);
+        const isLikedPl = isLikedPlaylist(detail.playlist, get().playlists);
         set((s) => ({
           playlistTracks: tracks,
           likedTracks: isLikedPl ? tracks.map((t) => ({ ...t, liked: true })) : s.likedTracks,

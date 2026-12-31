@@ -4,6 +4,7 @@ import type { SalonMemberId, VisualStyle } from "../lib/models";
 import { computeNavDirection, type NavDirection } from "../lib/motion";
 import {
   captureEnterSnapshot,
+  getImmersiveAnchorElement,
   measureImmersiveAnchor,
   restoreImmersiveTriggerFocus,
   setImmersiveTriggerElement,
@@ -16,6 +17,8 @@ interface NavEntry {
   nav: string;
   artistId: number | null;
   artistSeedName: string;
+  albumId: number | null;
+  albumSeedName: string;
   searchSeed: string;
 }
 
@@ -39,6 +42,9 @@ interface UiState {
   /** Artist page target when `nav === "artist"`. */
   artistId: number | null;
   artistSeedName: string;
+  /** Album page target when `nav === "album"`. */
+  albumId: number | null;
+  albumSeedName: string;
   searchSeed: string;
   history: NavEntry[];
   historyIndex: number;
@@ -68,6 +74,7 @@ interface UiState {
   setPlaylistView: (view: "grid" | "detail") => void;
   navigate: (nav: string) => void;
   openArtist: (id: number, name?: string) => void;
+  openAlbum: (id: number, name?: string) => void;
   openSearch: (keyword?: string) => void;
   /** Live search typing: updates the current search history entry in place instead of pushing one per keystroke. */
   openSearchLive: (keyword?: string) => void;
@@ -97,6 +104,8 @@ const INITIAL_ENTRY: NavEntry = {
   nav: "daily",
   artistId: null,
   artistSeedName: "",
+  albumId: null,
+  albumSeedName: "",
   searchSeed: "",
 };
 
@@ -106,6 +115,8 @@ function pushHistory(state: UiState, next: NavEntry): Partial<UiState> {
     cur &&
     cur.nav === next.nav &&
     cur.artistId === next.artistId &&
+    cur.albumId === next.albumId &&
+    cur.albumSeedName === next.albumSeedName &&
     cur.searchSeed === next.searchSeed
   ) {
     return { ...next };
@@ -135,12 +146,14 @@ export const useUiStore = create<UiState>((set) => ({
   playlistView: "grid",
   artistId: null,
   artistSeedName: "",
+  albumId: null,
+  albumSeedName: "",
   searchSeed: "",
   history: [INITIAL_ENTRY],
   historyIndex: 0,
   immersiveOpen: false,
   immersivePhase: "docked",
-  immersiveOrigin: "lyric-cover",
+  immersiveOrigin: "playerbar-cover",
   immersiveFlipSeq: 0,
   immersiveSnapshot: null,
   immersiveAnimating: false,
@@ -178,6 +191,8 @@ export const useUiStore = create<UiState>((set) => ({
         nav,
         artistId: nav === "artist" ? s.artistId : null,
         artistSeedName: nav === "artist" ? s.artistSeedName : "",
+        albumId: nav === "album" ? s.albumId : null,
+        albumSeedName: nav === "album" ? s.albumSeedName : "",
         searchSeed: s.searchSeed,
       }),
       navDirection: computeNavDirection(s.nav, nav),
@@ -189,9 +204,23 @@ export const useUiStore = create<UiState>((set) => ({
         nav: "artist",
         artistId: id,
         artistSeedName: name ?? "",
+        albumId: null,
+        albumSeedName: "",
         searchSeed: s.searchSeed,
       }),
       navDirection: computeNavDirection(s.nav, "artist"),
+    })),
+  openAlbum: (id, name) =>
+    set((s) => ({
+      ...pushHistory(s, {
+        nav: "album",
+        artistId: null,
+        artistSeedName: "",
+        albumId: id,
+        albumSeedName: name ?? "",
+        searchSeed: s.searchSeed,
+      }),
+      navDirection: computeNavDirection(s.nav, "album"),
     })),
   openSearch: (keyword = "") =>
     set((s) => ({
@@ -199,6 +228,8 @@ export const useUiStore = create<UiState>((set) => ({
         nav: "search",
         artistId: null,
         artistSeedName: "",
+        albumId: null,
+        albumSeedName: "",
         searchSeed: keyword,
       }),
       navDirection: computeNavDirection(s.nav, "search"),
@@ -217,6 +248,8 @@ export const useUiStore = create<UiState>((set) => ({
           nav: "search",
           artistId: null,
           artistSeedName: "",
+          albumId: null,
+          albumSeedName: "",
           searchSeed: keyword,
         }),
         navDirection: computeNavDirection(s.nav, "search"),
@@ -244,10 +277,12 @@ export const useUiStore = create<UiState>((set) => ({
         navDirection: computeNavDirection(s.nav, entry.nav, { historyDelta: 1 }),
       };
     }),
-  openImmersive: (origin = "lyric-cover", triggerEl = null) =>
+  openImmersive: (origin = "playerbar-cover", triggerEl = null) =>
     set((s) => {
       if (s.immersiveOpen && s.immersivePhase !== "exiting") return s;
+      const barCoverEl = getImmersiveAnchorElement("playerbar-cover");
       if (triggerEl) setImmersiveTriggerElement(triggerEl);
+      else if (barCoverEl) setImmersiveTriggerElement(barCoverEl);
       else if (typeof document !== "undefined" && document.activeElement instanceof HTMLElement) {
         setImmersiveTriggerElement(document.activeElement);
       }
@@ -255,7 +290,7 @@ export const useUiStore = create<UiState>((set) => ({
       return {
         immersiveOpen: true,
         immersivePhase: "entering",
-        immersiveOrigin: snapshot.origin,
+        immersiveOrigin: "playerbar-cover",
         immersiveFlipSeq: s.immersiveFlipSeq + 1,
         immersiveSnapshot: snapshot,
         immersiveAnimating: true,
@@ -267,11 +302,15 @@ export const useUiStore = create<UiState>((set) => ({
       if (!s.immersiveOpen || s.immersivePhase === "exiting") return s;
       const exitSnapshot: ImmersiveFlipSnapshot = {
         origin: s.immersiveOrigin,
+        originPoint: s.immersiveSnapshot?.originPoint ?? null,
         coverRect: measureImmersiveAnchor("lyric-cover"),
         coverRoundPct: 50,
         metaRect: measureImmersiveAnchor("lyric-meta"),
         linesRect: measureImmersiveAnchor("lyric-lines"),
         transportRect: measureImmersiveAnchor("playerbar-transport"),
+        barButtonsRect: measureImmersiveAnchor("playerbar-buttons"),
+        barToolsRect: measureImmersiveAnchor("playerbar-tools"),
+        barProgressRect: measureImmersiveAnchor("playerbar-progress"),
       };
       return {
         immersivePhase: "exiting",

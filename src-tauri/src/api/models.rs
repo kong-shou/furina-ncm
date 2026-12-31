@@ -12,11 +12,14 @@ pub struct UserProfile {
     pub signature: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
-pub struct Artist {
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ArtistRef {
     pub id: u64,
     pub name: String,
 }
+
+/// Backwards-compatible alias for the previous artist reference type.
+pub type Artist = ArtistRef;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Track {
@@ -25,7 +28,9 @@ pub struct Track {
     #[serde(default)]
     pub artist: String,
     #[serde(default)]
-    pub artists: Vec<Artist>,
+    pub artist_id: u64,
+    #[serde(default)]
+    pub artists: Vec<ArtistRef>,
     #[serde(default)]
     pub album: String,
     #[serde(default)]
@@ -51,6 +56,9 @@ pub struct Playlist {
     pub creator: String,
     pub description: String,
     pub subscribed: bool,
+    /// NetEase playlist `specialType` (`5` = "我喜欢的音乐").
+    #[serde(default)]
+    pub special_type: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -186,6 +194,21 @@ pub struct AlbumPage {
     pub albums: Vec<AlbumSummary>,
     pub more: bool,
     pub total: u32,
+}
+
+/// Full album detail (`/weapi/v1/album/{id}`) exposed to the frontend.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct AlbumDetail {
+    pub id: u64,
+    pub name: String,
+    pub cover_url: String,
+    pub artists: Vec<ArtistRef>,
+    /// NetEase `publishTime` in unix milliseconds (`0` when unavailable).
+    pub publish_time: i64,
+    pub description: String,
+    pub company: String,
+    pub tracks: Vec<Track>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]

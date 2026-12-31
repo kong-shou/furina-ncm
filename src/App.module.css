@@ -20,6 +20,51 @@
   overflow: hidden;
 }
 
+/* 沉浸播放页展开时：非播放页主界面控件（侧边栏含 Chibi、顶栏、主内容区）平滑淡隐，
+   让底层原生 4 套主题背景（OceanBackdrop WebGL2 水面 / Flat 天幕）完整透出且 0 文字穿透 */
+.sidebar,
+.topbar,
+.main {
+  transition:
+    opacity 300ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity, transform;
+}
+
+.shell[data-hide-chrome="true"] .sidebar,
+.shell[data-hide-chrome="true"] .topbar,
+.shell[data-hide-chrome="true"] .main {
+  opacity: 0;
+  pointer-events: none;
+  transform: scale(0.985);
+}
+
+:global(:root[data-motion="calm"]) .sidebar,
+:global(:root[data-motion="calm"]) .topbar,
+:global(:root[data-motion="calm"]) .main {
+  transition: opacity 120ms ease;
+}
+
+:global(:root[data-motion="calm"]) .shell[data-hide-chrome="true"] .sidebar,
+:global(:root[data-motion="calm"]) .shell[data-hide-chrome="true"] .topbar,
+:global(:root[data-motion="calm"]) .shell[data-hide-chrome="true"] .main {
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar,
+  .topbar,
+  .main {
+    transition: opacity 120ms ease;
+  }
+
+  .shell[data-hide-chrome="true"] .sidebar,
+  .shell[data-hide-chrome="true"] .topbar,
+  .shell[data-hide-chrome="true"] .main {
+    transform: none;
+  }
+}
+
 /* ---------- 左侧清爽导航栏 ---------- */
 
 .sidebar {
@@ -605,16 +650,18 @@
 }
 
 .atmosPopover {
-  position: absolute;
-  top: 38px;
-  right: 0;
-  z-index: 50;
+  position: fixed;
+  top: 50px;
+  right: 14px;
+  z-index: 115;
   width: 268px;
-  padding: 12px 14px;
+  max-width: calc(100vw - 24px);
+  padding: 13px 15px;
   border-radius: 14px;
-  border: 1px solid var(--gold-border);
+  border: none;
   background: var(--bg-popover);
   box-shadow: var(--shadow-subtle);
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -624,6 +671,16 @@
   transition:
     opacity var(--dur-ui) var(--ease-water-flow),
     transform var(--dur-ui) var(--ease-water-flow);
+}
+
+.atmosPopover::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1px solid var(--gold-border);
+  pointer-events: none;
+  z-index: 5;
 }
 
 .atmosPopover[data-state="entering"] {

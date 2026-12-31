@@ -18,7 +18,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 
 use api::cloud::CloudUploadManager;
-use api::models::{ResolvedStream, Track};
+use api::models::{Playlist, ResolvedStream, Track};
 use audio::engine::{EngineEvents, PlayerEngine};
 use audio::spectrum::AudioSpectrumHost;
 use commands::auth::{auth_logout, auth_profile, auth_qr_check, auth_qr_create};
@@ -28,7 +28,8 @@ use commands::cloud::{
 };
 use commands::discover::{
     artist_albums, artist_detail, artist_songs, artist_sublist, artist_top_songs, daily_dislike,
-    intelligence_list, search_cloud, search_hot, search_suggest, toggle_follow, user_follows,
+    get_album_detail, intelligence_list, search_cloud, search_hot, search_suggest, toggle_follow,
+    user_follows,
 };
 use commands::downloads::{
     download_cancel, download_enqueue, download_list, download_remove, download_remove_many,
@@ -64,6 +65,17 @@ use system::hotkeys::HotkeyManager;
 use system::lumen_feed::LumenFeedHost;
 use system::smtc::{HiddenSmtcHost, SmtcButton, SmtcMetadata, SmtcTimeline};
 use system::tray::{create_tray, TrayHandle};
+
+/// Pick the canonical "我喜欢的音乐" playlist for Heart Mode. `special_type == 5`
+/// is authoritative; legacy cached rows without it fall back to the old name check.
+fn heart_mode_playlist_id(playlists: &[Playlist]) -> Option<u64> {
+    playlists
+        .iter()
+        .find(|p| p.special_type == 5)
+        .or_else(|| playlists.iter().find(|p| p.name.contains("喜欢")))
+        .or_else(|| playlists.first())
+        .map(|p| p.id)
+}
 
 /// Bridges engine hooks (scrobble / preload) to async NetEase API calls.
 struct CoreEvents {
@@ -187,12 +199,7 @@ impl EngineEvents for CoreEvents {
             // Fallback to Heart Mode / intelligence list when simi_songs returned too few fresh tracks.
             if picked.len() < 2 && api.is_logged_in() {
                 if let Ok(playlists) = state.db.list_playlists() {
-                    if let Some(pid) = playlists
-                        .iter()
-                        .find(|p| p.name.contains("喜欢"))
-                        .or_else(|| playlists.first())
-                        .map(|p| p.id)
-                    {
+                    if let Some(pid) = heart_mode_playlist_id(&playlists) {
                         if let Ok(heart) =
                             api::music::intelligence_list(&api, seed_id, pid).await
                         {
@@ -706,6 +713,7 @@ fn main() {
             artist_top_songs,
             artist_songs,
             artist_albums,
+            get_album_detail,
             artist_sublist,
             user_follows,
             toggle_follow,
@@ -793,4 +801,40 @@ fn main() {
         }
         _ => {}
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn playlist(id: u64, name: &str, special_type: i32) -> Playlist {
+        Playlist {
+            id,
+            name: name.to_string(),
+            special_type,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn heart_mode_playlist_prefers_special_type_five_over_name_match() {
+        let playlists = vec![
+            playlist(10, "我的喜欢精选", 0),
+            playlist(20, "我喜欢的音乐", 5),
+            playlist(30, "更多喜欢", 0),
+        ];
+        assert_eq!(heart_mode_playlist_id(&playlists), Some(20));
+    }
+
+    #[test]
+    fn heart_mode_playlist_falls_back_to_name_then_first() {
+        let legacy = vec![
+            playlist(10, "枫丹精选", 0),
+            playlist(20, "我的喜欢合集", 0),
+            playlist(30, "我喜欢的音乐", 0),
+        ];
+        assert_eq!(heart_mode_playlist_id(&legacy), Some(20));
+        assert_eq!(heart_mode_playlist_id(&legacy[..1]), Some(10));
+        assert_eq!(heart_mode_playlist_id(&[]), None);
+    }
 }

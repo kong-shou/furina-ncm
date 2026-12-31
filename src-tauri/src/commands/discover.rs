@@ -8,8 +8,8 @@
 use tauri::State;
 
 use crate::api::models::{
-    AlbumPage, ArtistDetail, ArtistSongsPage, ArtistSummary, FollowedUser, SearchResult,
-    SuggestItem, Track,
+    AlbumDetail, AlbumPage, ArtistDetail, ArtistSongsPage, ArtistSummary, FollowedUser,
+    SearchResult, SuggestItem, Track,
 };
 use crate::api::music;
 use crate::state::AppState;
@@ -103,6 +103,14 @@ pub async fn artist_albums(
     offset: Option<u32>,
 ) -> Result<AlbumPage, String> {
     music::artist_albums(&state.api, id, limit.unwrap_or(30), offset.unwrap_or(0)).await
+}
+
+#[tauri::command]
+pub async fn get_album_detail(
+    state: State<'_, AppState>,
+    album_id: u64,
+) -> Result<AlbumDetail, String> {
+    music::album_detail(&state.api, album_id).await
 }
 
 #[tauri::command]

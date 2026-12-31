@@ -8,6 +8,7 @@ import {
   type FormEvent,
   type MouseEvent,
 } from "react";
+import { AnchoredPopoverPortal } from "./components/AnchoredPopoverPortal";
 import { OceanBackdrop } from "./components/OceanBackdrop";
 import { ArkheCurtain } from "./components/ArkheCurtain";
 import { FurinaChibiDock } from "./components/FurinaChibiDock";
@@ -52,6 +53,7 @@ const Playlist = lazy(() => import("./views/Playlist").then((m) => ({ default: m
 const History = lazy(() => import("./views/History").then((m) => ({ default: m.History })));
 const Search = lazy(() => import("./views/Search").then((m) => ({ default: m.Search })));
 const Artist = lazy(() => import("./views/Artist").then((m) => ({ default: m.Artist })));
+const Album = lazy(() => import("./views/Album").then((m) => ({ default: m.Album })));
 const Following = lazy(() => import("./views/Following").then((m) => ({ default: m.Following })));
 const Downloads = lazy(() => import("./views/Downloads").then((m) => ({ default: m.Downloads })));
 const Cloud = lazy(() => import("./views/Cloud").then((m) => ({ default: m.Cloud })));
@@ -235,6 +237,8 @@ export function App() {
   const navDirection = useUiStore((s) => s.navDirection);
   const artistId = useUiStore((s) => s.artistId);
   const artistSeedName = useUiStore((s) => s.artistSeedName);
+  const albumId = useUiStore((s) => s.albumId);
+  const albumSeedName = useUiStore((s) => s.albumSeedName);
   const searchSeed = useUiStore((s) => s.searchSeed);
   const historyIndex = useUiStore((s) => s.historyIndex);
   const historyLength = useUiStore((s) => s.history.length);
@@ -244,7 +248,9 @@ export function App() {
   const goBack = useUiStore((s) => s.goBack);
   const goForward = useUiStore((s) => s.goForward);
   const immersiveOpen = useUiStore((s) => s.immersiveOpen);
+  const immersivePhase = useUiStore((s) => s.immersivePhase);
   const setFullscreen = useUiStore((s) => s.setFullscreen);
+  const hideMainChrome = immersiveOpen && immersivePhase !== "exiting";
 
   const sidebarModules = useSettingsStore((s) => s.sidebar_modules);
   const showPerfOverlay = useSettingsStore((s) => s.show_perf_overlay);
@@ -267,6 +273,7 @@ export function App() {
   const [isMaximized, setIsMaximized] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const atmosRef = useRef<HTMLDivElement | null>(null);
+  const atmosPopoverRef = useRef<HTMLDivElement | null>(null);
   const navListRef = useRef<HTMLElement | null>(null);
   const themeCapsuleRef = useRef<HTMLDivElement | null>(null);
   const dragResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -313,6 +320,10 @@ export function App() {
   useEffect(() => {
     setTopQuery(searchSeed);
   }, [searchSeed]);
+
+  useEffect(() => {
+    if (immersiveOpen) setAtmosOpen(false);
+  }, [immersiveOpen]);
 
   // 同步窗口最大化与真全屏状态（Tauri onResized + 非 Tauri fullscreenchange 降级）
   useEffect(() => {
@@ -369,7 +380,7 @@ export function App() {
       event.stopPropagation();
       const ui = useUiStore.getState();
       if (!ui.immersiveOpen) {
-        ui.openImmersive("lyric-cover");
+        ui.openImmersive("playerbar-cover");
         void setWindowFullscreen(true).then(ui.setFullscreen);
       } else {
         void (async () => {
@@ -417,7 +428,12 @@ export function App() {
   useEffect(() => {
     if (!atmosOpen) return;
     const onPointerDown = (event: globalThis.PointerEvent) => {
-      if (atmosRef.current && !atmosRef.current.contains(event.target as Node)) {
+      const target = event.target as Node;
+      if (
+        atmosRef.current &&
+        !atmosRef.current.contains(target) &&
+        !atmosPopoverRef.current?.contains(target)
+      ) {
         setAtmosOpen(false);
       }
     };
@@ -550,7 +566,7 @@ export function App() {
 
   // 侧边栏模块裁剪后，若当前页面已被隐藏则回到第一个可用模块
   useEffect(() => {
-    if (nav === "artist") return;
+    if (nav === "artist" || nav === "album") return;
     if (!(SIDEBAR_MODULE_IDS as readonly string[]).includes(nav) || !sidebarModules.includes(nav as SidebarModuleId)) {
       const first = sidebarModules[0];
       if (first) navigate(first);
@@ -613,6 +629,15 @@ export function App() {
     if (nav === "artist" && artistId !== null) {
       return <Artist key={artistId} id={artistId} seedName={artistSeedName} />;
     }
+    if (nav === "album" && (albumId !== null || albumSeedName)) {
+      return (
+        <Album
+          key={albumId && albumId > 0 ? `id:${albumId}` : `name:${albumSeedName}`}
+          id={albumId ?? 0}
+          seedName={albumSeedName}
+        />
+      );
+    }
     switch (nav) {
       case "daily":
         return <DailyRec />;
@@ -637,7 +662,12 @@ export function App() {
     }
   };
 
-  const viewKey = nav === "artist" ? `artist:${artistId ?? artistSeedName ?? "seed"}` : nav;
+  const viewKey =
+    nav === "artist"
+      ? `artist:${artistId ?? artistSeedName ?? "seed"}`
+      : nav === "album"
+        ? `album:${albumId && albumId > 0 ? albumId : albumSeedName || "seed"}`
+        : nav;
 
   return (
     <>
@@ -647,6 +677,7 @@ export function App() {
         className={styles.shell}
         data-style={visualStyle}
         data-immersive={immersiveOpen ? "true" : "false"}
+        data-hide-chrome={hideMainChrome ? "true" : "false"}
       >
         <aside className={styles.sidebar}>
           <div
@@ -897,11 +928,17 @@ export function App() {
               </button>
 
               {atmosPresence.mounted ? (
-                <div
+                <AnchoredPopoverPortal
+                  anchorRef={atmosRef}
+                  popoverRef={atmosPopoverRef}
+                  fallbackWidth={268}
+                  placement="bottom"
+                  align="right"
+                  gap={8}
                   className={styles.atmosPopover}
-                  data-state={atmosPresence.state}
+                  presenceState={atmosPresence.state}
                   role="region"
-                  aria-label="氛围快捷调节"
+                  ariaLabel="氛围快捷调节"
                 >
                   <div className={styles.atmosTitle}>{isFlat ? "主题风格与动效" : "水光氛围"}</div>
                   <div className={styles.atmosGroup}>
@@ -977,7 +1014,7 @@ export function App() {
                       ))}
                     </div>
                   </div>
-                </div>
+                </AnchoredPopoverPortal>
               ) : null}
             </div>
 

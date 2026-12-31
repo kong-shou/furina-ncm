@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { AlbumLink } from "../components/AlbumLink";
+import { ArtistLinks } from "../components/ArtistLinks";
 import {
   demoArtistAlbums,
   demoArtistDetail,
@@ -54,6 +56,7 @@ function fallbackDetail(id: number, name?: string): ArtistDetail {
 export function Artist({ id, seedName }: ArtistProps) {
   const demoMode = useLibraryStore((s) => s.demoMode);
   const openArtist = useUiStore((s) => s.openArtist);
+  const openAlbum = useUiStore((s) => s.openAlbum);
   const navigate = useUiStore((s) => s.navigate);
   const followedIds = useFollowStore((s) => s.artists.filter((a) => a.followed).map((a) => a.id).join(","));
   const setFollowedAction = useFollowStore((s) => s.setFollowed);
@@ -325,7 +328,21 @@ export function Artist({ id, seedName }: ArtistProps) {
           ) : (
             <div className={styles.albumGrid}>
               {albums.map((album) => (
-                <div key={album.id} className={styles.albumCard}>
+                <div
+                  key={album.id}
+                  className={styles.albumCard}
+                  role="button"
+                  tabIndex={0}
+                  style={{ cursor: "pointer" }}
+                  title={`查看专辑：${album.name}`}
+                  onClick={() => openAlbum(album.id, album.name)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      openAlbum(album.id, album.name);
+                    }
+                  }}
+                >
                   <div className={styles.albumCoverFrame}>
                     <img className={styles.albumCover} src={album.cover_url} alt="" />
                   </div>
@@ -397,11 +414,11 @@ export function Artist({ id, seedName }: ArtistProps) {
                         {track.title}
                       </span>
                       <span className={styles.rowSub} title={track.artist}>
-                        {track.artist}
+                        <ArtistLinks track={track} />
                       </span>
                     </span>
                     <span className={styles.rowAlbum} title={track.album}>
-                      {track.album}
+                      <AlbumLink track={track} emptyText="—" />
                     </span>
                     <span className={styles.quality} data-gold={gold ? "true" : "false"}>
                       {track.quality_label}

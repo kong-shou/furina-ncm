@@ -1,5 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type WheelEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { AlbumLink } from "../components/AlbumLink";
+import { ArtistLinks } from "../components/ArtistLinks";
 import { FurinaEmptyState } from "../components/FurinaEmptyState";
 import { useAnimatedPresence } from "../hooks/useAnimatedPresence";
 import { useSlidingIndicator } from "../hooks/useSlidingIndicator";
@@ -9,7 +11,13 @@ const PlaylistBackupModal = lazy(() =>
 );
 import { isTauri } from "../lib/env";
 import { HEART_MODE_INFO, launchHeartMode } from "../lib/heartMode";
-import { formatDuration, isLosslessGrade, type PlaylistSummary, type Track } from "../lib/models";
+import {
+  findLikedPlaylist,
+  formatDuration,
+  isLosslessGrade,
+  type PlaylistSummary,
+  type Track,
+} from "../lib/models";
 import {
   buildDownloadStatusMap,
   countPlaylistGroups,
@@ -72,8 +80,6 @@ export function Playlist({ mode }: PlaylistProps) {
   const playlistView = useUiStore((s) => s.playlistView);
   const setPlaylistView = useUiStore((s) => s.setPlaylistView);
   const navigate = useUiStore((s) => s.navigate);
-  const openArtist = useUiStore((s) => s.openArtist);
-  const openSearch = useUiStore((s) => s.openSearch);
 
   const [heartBusy, setHeartBusy] = useState(false);
   const [heartNotice, setHeartNotice] = useState<string | null>(null);
@@ -98,6 +104,7 @@ export function Playlist({ mode }: PlaylistProps) {
   const filterPillsRef = useRef<HTMLDivElement | null>(null);
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const locateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const openPlaylistSeqRef = useRef(0);
 
   const backupPresence = useAnimatedPresence(backupOpen, {
     exitMs: MOTION_DURATIONS.modalExitMs,
@@ -108,7 +115,7 @@ export function Playlist({ mode }: PlaylistProps) {
   });
 
   const remoteLikedPlaylist = useMemo(
-    () => playlists.find((p) => /喜欢/.test(p.name)),
+    () => findLikedPlaylist(playlists),
     [playlists]
   );
 
@@ -144,6 +151,7 @@ export function Playlist({ mode }: PlaylistProps) {
 
   useEffect(() => {
     return () => {
+      openPlaylistSeqRef.current += 1;
       if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
       if (locateTimerRef.current) clearTimeout(locateTimerRef.current);
     };
@@ -246,13 +254,14 @@ export function Playlist({ mode }: PlaylistProps) {
   };
 
   const openPlaylistDetail = async (pl: PlaylistSummary, autoPlay = false) => {
-    await loadPlaylist(pl.id);
+    const reqSeq = (openPlaylistSeqRef.current += 1);
     setPlaylistView("detail");
-    if (autoPlay) {
-      const loaded = useLibraryStore.getState().playlistTracks;
-      if (loaded.length > 0) {
-        void playQueue(loaded, 0, "normal");
-      }
+    await loadPlaylist(pl.id);
+    if (reqSeq !== openPlaylistSeqRef.current) return;
+    const lib = useLibraryStore.getState();
+    if (lib.activePlaylistId !== pl.id) return;
+    if (autoPlay && lib.playlistTracks.length > 0) {
+      void playQueue(lib.playlistTracks, 0, "normal");
     }
   };
 
@@ -630,7 +639,10 @@ export function Playlist({ mode }: PlaylistProps) {
                     className={styles.playlistChip}
                     data-active={active ? "true" : "false"}
                     aria-pressed={active}
-                    onClick={() => void loadPlaylist(pl.id)}
+                    onClick={() => {
+                      openPlaylistSeqRef.current += 1;
+                      void loadPlaylist(pl.id);
+                    }}
                   >
                     <img
                       className={styles.chipCover}
@@ -960,25 +972,14 @@ export function Playlist({ mode }: PlaylistProps) {
                     <span className={styles.rowTitle} title={track.title}>
                       {track.title}
                     </span>
-                    <span className={styles.rowSub} title={`${track.artist} · ${track.album}`}>
-                      <button
-                        type="button"
-                        className={styles.artistLink}
-                        title={`查看歌手：${track.artist}`}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          const first = track.artists?.[0];
-                          if (first?.id) openArtist(first.id, first.name);
-                          else if (demoMode) openArtist(1001, track.artist);
-                          else openSearch(track.artist);
-                        }}
-                      >
-                        {track.artist}
-                      </button>
-                      <span className={styles.subAlbum} title={track.album}>
-                        {" · "}
-                        {track.album}
-                      </span>
+                    <span className={styles.rowSub} title={`${track.artist}${track.album ? ` · ${track.album}` : ""}`}>
+                      <ArtistLinks track={track} buttonClassName={styles.artistLink} />
+                      {track.album || (track.album_id ?? 0) > 0 ? (
+                        <span className={styles.subAlbum} title={track.album}>
+                          {" · "}
+                          <AlbumLink track={track} />
+                        </span>
+                      ) : null}
                     </span>
                   </span>
 

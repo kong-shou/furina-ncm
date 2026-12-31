@@ -2122,6 +2122,7 @@ mod tests {
             id,
             title: format!("Track {id}"),
             artist: "HOYO-MiX".into(),
+            artist_id: 0,
             artists: vec![],
             album: "Fontaine".into(),
             album_id: 9000 + id,

@@ -7,8 +7,9 @@
   max-width: calc(100vw - 24px);
   display: flex;
   flex-direction: column;
+  padding: 1px;
   border-radius: 14px;
-  border: 1px solid var(--gold-border);
+  border: none;
   background: var(--bg-popover);
   box-shadow: var(--shadow-subtle);
   overflow: hidden;
@@ -30,6 +31,16 @@
   --sig-degraded-bg: rgba(224, 72, 104, 0.15);
   --sig-idle: #7c93ad;
   --sig-idle-bg: rgba(124, 147, 173, 0.16);
+}
+
+.popover::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1px solid var(--gold-border);
+  pointer-events: none;
+  z-index: 5;
 }
 
 :global(:root[data-theme="deep"]) .popover {

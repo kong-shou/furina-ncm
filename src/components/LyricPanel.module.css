@@ -12,18 +12,6 @@
   overflow: hidden;
 }
 
-.panel[data-exiting-docked="true"] {
-  z-index: 75;
-  overflow: visible;
-}
-
-.exitingScrim {
-  position: fixed;
-  inset: 0;
-  z-index: 65;
-  pointer-events: none;
-}
-
 .stageBody {
   position: relative;
   z-index: 2;
@@ -279,15 +267,6 @@
   font-family: var(--font-serif);
 }
 
-.coverFrame[data-clickable="true"] {
-  cursor: pointer;
-}
-
-.coverFrame[data-clickable="true"]:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 3px;
-}
-
 .coverClip {
   position: relative;
   display: flex;
@@ -339,20 +318,32 @@
 
 .trackArtist {
   max-width: 100%;
-  padding: 0;
-  border: none;
-  background: transparent;
   font-size: 12.5px;
   color: var(--text-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  cursor: pointer;
-  transition: color var(--dur-micro) ease;
 }
 
-.trackArtist:hover {
-  color: var(--accent);
+.trackAlbumRow {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+}
+
+.trackAlbum {
+  max-width: 100%;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.panel[data-immersive="true"] .trackAlbum {
+  font-size: clamp(12px, 1.05vw, 14px);
 }
 
 .lines {

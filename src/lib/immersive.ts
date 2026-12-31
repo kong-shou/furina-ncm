@@ -1,12 +1,15 @@
 import { isTauri } from "./env";
 
-export type ImmersiveOrigin = "playerbar-cover" | "lyric-cover";
+export type ImmersiveOrigin = "playerbar-cover";
 export type ImmersivePhase = "docked" | "entering" | "open" | "exiting";
 
 export type ImmersiveAnchorKey =
   | "playerbar-cover"
   | "playerbar-meta"
   | "playerbar-transport"
+  | "playerbar-buttons"
+  | "playerbar-tools"
+  | "playerbar-progress"
   | "lyric-cover"
   | "lyric-meta"
   | "lyric-lines";
@@ -18,18 +21,31 @@ export interface FlipRect {
   height: number;
 }
 
+export interface FlipPoint {
+  x: number;
+  y: number;
+}
+
 export interface ImmersiveFlipSnapshot {
   origin: ImmersiveOrigin;
+  originPoint: FlipPoint | null;
   coverRect: FlipRect | null;
   coverRoundPct: number;
   metaRect: FlipRect | null;
   linesRect: FlipRect | null;
   transportRect: FlipRect | null;
+  barButtonsRect: FlipRect | null;
+  barToolsRect: FlipRect | null;
+  barProgressRect: FlipRect | null;
 }
 
 export const IMMERSIVE_TIMINGS = {
   easing: "cubic-bezier(0.22, 1, 0.36, 1)",
   coverDurationMs: 520,
+  backdropExpandMs: 560,
+  backdropCollapseMs: 420,
+  barFlipEnterMs: 520,
+  barFlipExitMs: 420,
   metaDelayMs: 70,
   metaDurationMs: 440,
   linesDelayMs: 120,
@@ -49,6 +65,37 @@ export const IMMERSIVE_TIMINGS = {
 const anchorElements = new Map<ImmersiveAnchorKey, HTMLElement>();
 let lastTriggerElement: HTMLElement | null = null;
 let lastPlayerBarCoverRect: FlipRect | null = null;
+let lastOriginPoint: FlipPoint | null = null;
+
+export function computeOriginPointFromRect(
+  rect: FlipRect | null | undefined,
+  viewportWidth = typeof window !== "undefined" ? window.innerWidth : 1280,
+  viewportHeight = typeof window !== "undefined" ? window.innerHeight : 800
+): FlipPoint {
+  const vw = Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 1280;
+  const vh = Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : 800;
+  if (isRectVisible(rect)) {
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    return {
+      x: Math.round(Math.min(vw, Math.max(0, cx)) * 10) / 10,
+      y: Math.round(Math.min(vh, Math.max(0, cy)) * 10) / 10,
+    };
+  }
+  return {
+    x: Math.round(Math.min(vw, 42)),
+    y: Math.round(Math.max(0, vh - 36)),
+  };
+}
+
+export function getLastImmersiveOriginPoint(): FlipPoint | null {
+  return lastOriginPoint;
+}
+
+export function getImmersiveAnchorElement(key: ImmersiveAnchorKey): HTMLElement | null {
+  const el = anchorElements.get(key);
+  return el && el.isConnected ? el : null;
+}
 
 export function registerImmersiveAnchor(
   key: ImmersiveAnchorKey,
@@ -100,46 +147,37 @@ export function restoreImmersiveTriggerFocus(): void {
   }
 }
 
-export function captureEnterSnapshot(requestedOrigin: ImmersiveOrigin): ImmersiveFlipSnapshot {
-  const requestedCover = measureImmersiveAnchor(requestedOrigin);
-  const fallbackOrigin: ImmersiveOrigin =
-    requestedOrigin === "lyric-cover" ? "playerbar-cover" : "lyric-cover";
-  const resolvedOrigin = requestedCover
-    ? requestedOrigin
-    : measureImmersiveAnchor(fallbackOrigin)
-      ? fallbackOrigin
-      : requestedOrigin;
-
+export function captureEnterSnapshot(
+  _requestedOrigin: ImmersiveOrigin = "playerbar-cover"
+): ImmersiveFlipSnapshot {
   const barCover = measureImmersiveAnchor("playerbar-cover");
   if (isRectVisible(barCover)) {
     lastPlayerBarCoverRect = barCover;
   }
-  const coverRect = measureImmersiveAnchor(resolvedOrigin);
-  const metaKey: ImmersiveAnchorKey =
-    resolvedOrigin === "playerbar-cover" ? "playerbar-meta" : "lyric-meta";
+  const coverRect = barCover ?? lastPlayerBarCoverRect;
+  const originPoint = computeOriginPointFromRect(coverRect);
+  lastOriginPoint = originPoint;
   return {
-    origin: resolvedOrigin,
+    origin: "playerbar-cover",
+    originPoint,
     coverRect,
-    coverRoundPct: resolvedOrigin === "playerbar-cover" ? 18 : 50,
-    metaRect: measureImmersiveAnchor(metaKey),
+    coverRoundPct: 50,
+    metaRect: measureImmersiveAnchor("playerbar-meta"),
     linesRect: measureImmersiveAnchor("lyric-lines"),
     transportRect: measureImmersiveAnchor("playerbar-transport"),
+    barButtonsRect: measureImmersiveAnchor("playerbar-buttons"),
+    barToolsRect: measureImmersiveAnchor("playerbar-tools"),
+    barProgressRect: measureImmersiveAnchor("playerbar-progress"),
   };
 }
 
 export function resolveCollapseTarget(
-  origin: ImmersiveOrigin
+  _origin: ImmersiveOrigin = "playerbar-cover"
 ): { target: ImmersiveOrigin; rect: FlipRect | null; roundPct: number } {
-  const primary = measureImmersiveAnchor(origin);
-  if (isRectVisible(primary)) {
-    return {
-      target: origin,
-      rect: primary,
-      roundPct: origin === "playerbar-cover" ? 18 : 50,
-    };
-  }
-  // Fallback to bottom-left PlayerBar mini cover (live rect, cached docked rect, or viewport corner).
   const liveBarCover = measureImmersiveAnchor("playerbar-cover");
+  if (isRectVisible(liveBarCover)) {
+    lastPlayerBarCoverRect = liveBarCover;
+  }
   const fallbackRect: FlipRect | null =
     liveBarCover ??
     lastPlayerBarCoverRect ??
@@ -149,7 +187,7 @@ export function resolveCollapseTarget(
   return {
     target: "playerbar-cover",
     rect: fallbackRect,
-    roundPct: 18,
+    roundPct: 50,
   };
 }
 
@@ -221,6 +259,38 @@ export function computeTranslateOnlyFlip(
   return {
     dx: Math.round(clampAxis(rawDx) * 10) / 10,
     dy: Math.round(clampAxis(rawDy) * 10) / 10,
+  };
+}
+
+export interface PlayerBarFlipItem {
+  dx: number;
+  dy: number;
+  fromWidth: number;
+  toWidth: number;
+}
+
+/**
+ * Compute First-Last inversion delta for a PlayerBar control block (`.buttons`,
+ * `.tools`, `.progressRow`). Uses horizontal center alignment for centered controls
+ * and right-edge alignment for `.tools` so removing/showing a left-side sibling
+ * button never introduces horizontal jitter.
+ */
+export function computePlayerBarItemFlip(
+  fromRect: FlipRect | null | undefined,
+  toRect: FlipRect | null | undefined,
+  align: "center" | "end" = "center"
+): PlayerBarFlipItem | null {
+  if (!isRectVisible(fromRect) || !isRectVisible(toRect)) return null;
+  const rawDx =
+    align === "end"
+      ? fromRect.left + fromRect.width - (toRect.left + toRect.width)
+      : fromRect.left + fromRect.width / 2 - (toRect.left + toRect.width / 2);
+  const rawDy = fromRect.top + fromRect.height / 2 - (toRect.top + toRect.height / 2);
+  return {
+    dx: Math.round(rawDx * 10) / 10,
+    dy: Math.round(rawDy * 10) / 10,
+    fromWidth: Math.round(fromRect.width * 10) / 10,
+    toWidth: Math.round(toRect.width * 10) / 10,
   };
 }
 

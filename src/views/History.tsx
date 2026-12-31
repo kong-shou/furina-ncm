@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AlbumLink } from "../components/AlbumLink";
+import { ArtistLinks } from "../components/ArtistLinks";
 import { FurinaEmptyState } from "../components/FurinaEmptyState";
 import { useSlidingIndicator } from "../hooks/useSlidingIndicator";
 import { isTauri } from "../lib/env";
@@ -15,7 +17,6 @@ import { isLosslessGrade, type Track } from "../lib/models";
 import { useHistoryStore } from "../stores/history";
 import { useLibraryStore } from "../stores/library";
 import { usePlayerStore } from "../stores/player";
-import { useUiStore } from "../stores/ui";
 import styles from "./History.module.css";
 
 function shortQuality(label: string): string {
@@ -171,8 +172,6 @@ export function History() {
   const playing = usePlayerStore((s) => s.playing);
   const playQueue = usePlayerStore((s) => s.playQueue);
   const appendToQueue = usePlayerStore((s) => s.appendToQueue);
-
-  const openArtist = useUiStore((s) => s.openArtist);
 
   const [selectedRowKey, setSelectedRowKey] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -364,25 +363,9 @@ export function History() {
           : `全部时间听歌排行 · ${lastSyncedAt}`
         : `本机单库持久化 · 上限 2000 条`;
 
-  const renderTrackArtist = (track: Track) => {
-    const firstArtist = track.artists?.[0];
-    if (firstArtist && firstArtist.id > 0) {
-      return (
-        <button
-          type="button"
-          className={styles.artistLink}
-          title={`查看歌手：${track.artist}`}
-          onClick={(event) => {
-            event.stopPropagation();
-            openArtist(firstArtist.id, firstArtist.name);
-          }}
-        >
-          {track.artist || "未知歌手"}
-        </button>
-      );
-    }
-    return <span className={styles.artistText}>{track.artist || "未知歌手"}</span>;
-  };
+  const renderTrackArtist = (track: Track) => (
+    <ArtistLinks track={track} buttonClassName={styles.artistLink} />
+  );
 
   const listEntries = activeTab === "cloud" ? filteredCloudEntries : filteredLocalEntries;
 
@@ -676,7 +659,7 @@ export function History() {
                         {item.track.title}
                       </span>
                       <span className={styles.songAlbumSub} title={item.track.album}>
-                        {item.track.album || "单曲"}
+                        <AlbumLink track={item.track} emptyText="单曲" />
                       </span>
                     </div>
                   </div>
@@ -775,7 +758,7 @@ export function History() {
                   <div className={styles.artistCell}>{renderTrackArtist(entry.track)}</div>
 
                   <span className={`${styles.albumText} ${styles.colAlbum}`} title={entry.track.album}>
-                    {entry.track.album || "—"}
+                    <AlbumLink track={entry.track} emptyText="—" />
                   </span>
 
                   <span>

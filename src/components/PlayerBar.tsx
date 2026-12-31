@@ -3,6 +3,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent,
@@ -38,9 +39,10 @@ import { useLibraryStore } from "../stores/library";
 import { PLAY_MODE_LABEL, usePlayerStore } from "../stores/player";
 import { useSettingsStore } from "../stores/settings";
 import { useUiStore } from "../stores/ui";
-import { MOTION_DURATIONS } from "../lib/motion";
+import { isSpatialMotionDisabled, MOTION_DURATIONS } from "../lib/motion";
 import {
   IMMERSIVE_TIMINGS,
+  computePlayerBarItemFlip,
   computeVolumeFromPointerY,
   registerImmersiveAnchor,
   setWindowFullscreen,
@@ -49,6 +51,8 @@ import {
 } from "../lib/immersive";
 import { useAnimatedPresence } from "../hooks/useAnimatedPresence";
 import { AnchoredPopoverPortal } from "./AnchoredPopoverPortal";
+import { AlbumLink } from "./AlbumLink";
+import { ArtistLinks } from "./ArtistLinks";
 import { CrossfadeCover } from "./CrossfadeCover";
 import { BeatRipple, PlayerBarSpectrum, PlayerBarWave } from "./PlayerBarSpectrum";
 import { PlayingBars } from "./PlayingBars";
@@ -265,11 +269,13 @@ export function PlayerBar() {
   const openLoginModal = useLibraryStore((s) => s.openLoginModal);
 
   const visualStyle = useUiStore((s) => s.visualStyle);
+  const motion = useUiStore((s) => s.motion);
   const salonMember = useUiStore((s) => s.salonMember);
   const navigate = useUiStore((s) => s.navigate);
   const immersiveOpen = useUiStore((s) => s.immersiveOpen);
   const immersivePhase = useUiStore((s) => s.immersivePhase);
   const immersiveOrigin = useUiStore((s) => s.immersiveOrigin);
+  const immersiveFlipSeq = useUiStore((s) => s.immersiveFlipSeq);
   const immersiveAnimating = useUiStore((s) => s.immersiveAnimating);
   const immersiveChromeHidden = useUiStore((s) => s.immersiveChromeHidden);
   const isFullscreen = useUiStore((s) => s.isFullscreen);
@@ -319,6 +325,8 @@ export function PlayerBar() {
   const [inputFocusedInBar, setInputFocusedInBar] = useState(false);
   const [signalLoading, setSignalLoading] = useState(false);
   const [signalPath, setSignalPath] = useState<AudioSignalPath | null>(null);
+  const [heartNotice, setHeartNotice] = useState<string | null>(null);
+  const heartNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const anyPopoverOpen =
     queueOpen || qualityOpen || speedOpen || sleepOpen || signalOpen || volumeOpen;
@@ -351,9 +359,14 @@ export function PlayerBar() {
     exitMs: MOTION_DURATIONS.modalExitMs,
   });
   const footerRef = useRef<HTMLElement | null>(null);
+  const nowPlayingRef = useRef<HTMLDivElement | null>(null);
   const barCoverRef = useRef<HTMLDivElement | null>(null);
   const barMetaRef = useRef<HTMLDivElement | null>(null);
   const barTransportRef = useRef<HTMLDivElement | null>(null);
+  const barButtonsRef = useRef<HTMLDivElement | null>(null);
+  const barToolsRef = useRef<HTMLDivElement | null>(null);
+  const progressRowRef = useRef<HTMLDivElement | null>(null);
+  const barFlipAnimsRef = useRef<Animation[]>([]);
   const volumeAnchorRef = useRef<HTMLDivElement | null>(null);
   const volumePopoverRef = useRef<HTMLDivElement | null>(null);
   const volumeTrackRef = useRef<HTMLDivElement | null>(null);
@@ -482,12 +495,140 @@ export function PlayerBar() {
     registerImmersiveAnchor("playerbar-cover", barCoverRef.current);
     registerImmersiveAnchor("playerbar-meta", barMetaRef.current);
     registerImmersiveAnchor("playerbar-transport", barTransportRef.current);
+    registerImmersiveAnchor("playerbar-buttons", barButtonsRef.current);
+    registerImmersiveAnchor("playerbar-tools", barToolsRef.current);
+    registerImmersiveAnchor("playerbar-progress", progressRowRef.current);
     return () => {
       registerImmersiveAnchor("playerbar-cover", null);
       registerImmersiveAnchor("playerbar-meta", null);
       registerImmersiveAnchor("playerbar-transport", null);
+      registerImmersiveAnchor("playerbar-buttons", null);
+      registerImmersiveAnchor("playerbar-tools", null);
+      registerImmersiveAnchor("playerbar-progress", null);
     };
   }, []);
+
+  // Real non-linear FLIP choreography for PlayerBar controls (.buttons, .tools, .progressRow)
+  // on both expand (entering) and reverse collapse (exiting).
+  useLayoutEffect(() => {
+    const cancelAll = () => {
+      for (const anim of barFlipAnimsRef.current) {
+        try {
+          anim.cancel();
+        } catch {
+          // ignore
+        }
+      }
+      barFlipAnimsRef.current = [];
+    };
+
+    cancelAll();
+    if (immersivePhase !== "entering" && immersivePhase !== "exiting") return;
+    if (isSpatialMotionDisabled(motion)) return;
+
+    const snap = useUiStore.getState().immersiveSnapshot;
+    if (!snap) return;
+
+    const isEntering = immersivePhase === "entering";
+    const duration = isEntering
+      ? IMMERSIVE_TIMINGS.barFlipEnterMs
+      : IMMERSIVE_TIMINGS.barFlipExitMs;
+    const easing = IMMERSIVE_TIMINGS.easing;
+    const created: Animation[] = [];
+
+    const runTranslateFlip = (
+      el: HTMLElement | null,
+      fromRect: typeof snap.barButtonsRect,
+      align: "center" | "end",
+      delay: number
+    ) => {
+      if (!el || typeof el.animate !== "function" || !fromRect) return;
+      const toRect = el.getBoundingClientRect();
+      const delta = computePlayerBarItemFlip(fromRect, toRect, align);
+      if (!delta) return;
+      if (Math.abs(delta.dx) < 0.5 && Math.abs(delta.dy) < 0.5) return;
+      const anim = el.animate(
+        [
+          { transform: `translate3d(${delta.dx}px, ${delta.dy}px, 0)` },
+          { transform: "translate3d(0, 0, 0)" },
+        ],
+        {
+          duration,
+          delay,
+          easing,
+          fill: delay > 0 ? "backwards" : "none",
+        }
+      );
+      created.push(anim);
+    };
+
+    const runProgressFlip = (
+      el: HTMLElement | null,
+      fromRect: typeof snap.barProgressRect,
+      delay: number
+    ) => {
+      if (!el || typeof el.animate !== "function" || !fromRect) return;
+      const toRect = el.getBoundingClientRect();
+      const delta = computePlayerBarItemFlip(fromRect, toRect, "center");
+      if (!delta) return;
+      const widthChanged = Math.abs(delta.fromWidth - delta.toWidth) >= 1;
+      if (Math.abs(delta.dx) < 0.5 && Math.abs(delta.dy) < 0.5 && !widthChanged) return;
+      // Animate real width alongside translate3d so timestamps, knob & salon rider stay 1:1 unstretched.
+      const keyframes: Keyframe[] = widthChanged
+        ? [
+            {
+              transform: `translate3d(${delta.dx}px, ${delta.dy}px, 0)`,
+              width: `${delta.fromWidth}px`,
+              maxWidth: `${Math.max(delta.fromWidth, delta.toWidth)}px`,
+            },
+            {
+              transform: "translate3d(0, 0, 0)",
+              width: `${delta.toWidth}px`,
+              maxWidth: `${Math.max(delta.fromWidth, delta.toWidth)}px`,
+            },
+          ]
+        : [
+            { transform: `translate3d(${delta.dx}px, ${delta.dy}px, 0)` },
+            { transform: "translate3d(0, 0, 0)" },
+          ];
+      const anim = el.animate(keyframes, {
+        duration,
+        delay,
+        easing,
+        fill: delay > 0 ? "backwards" : "none",
+      });
+      created.push(anim);
+    };
+
+    runTranslateFlip(barButtonsRef.current, snap.barButtonsRect, "center", isEntering ? 0 : 36);
+    runTranslateFlip(barToolsRef.current, snap.barToolsRect, "end", isEntering ? 28 : 20);
+    runProgressFlip(progressRowRef.current, snap.barProgressRect, isEntering ? 48 : 0);
+
+    if (!isEntering && nowPlayingRef.current && typeof nowPlayingRef.current.animate === "function") {
+      const anim = nowPlayingRef.current.animate(
+        [
+          { opacity: 0, transform: "translate3d(-10px, 0, 0)" },
+          { opacity: 1, transform: "translate3d(0, 0, 0)" },
+        ],
+        {
+          duration: 300,
+          delay: 70,
+          easing,
+          fill: "backwards",
+        }
+      );
+      created.push(anim);
+    }
+
+    barFlipAnimsRef.current = created;
+    for (const anim of created) {
+      anim.onfinish = () => {
+        barFlipAnimsRef.current = barFlipAnimsRef.current.filter((a) => a !== anim);
+      };
+    }
+
+    return cancelAll;
+  }, [immersivePhase, immersiveFlipSeq, motion]);
 
   useEffect(() => {
     setPlayerBarOverlayOpen(anyOverlayOpen);
@@ -498,8 +639,11 @@ export function PlayerBar() {
     if (immersiveOpen) setSignalOpen(false);
   }, [immersiveOpen]);
 
+  const immersiveLayout = immersivePhase === "entering" || immersivePhase === "open";
+  const immersiveSteadyOpen = immersivePhase === "open";
+
   const keepChromeVisible = shouldKeepBarChromeVisible({
-    immersiveOpen,
+    immersiveOpen: immersiveSteadyOpen,
     playing,
     hasPopoverOrModal: anyOverlayOpen,
     barHovered,
@@ -509,7 +653,7 @@ export function PlayerBar() {
 
   // 沉浸播放页底栏自动隐藏（静止 2.5s 后仅常驻：孤峰频谱 + 丝滑波浪 + 进度条）
   useEffect(() => {
-    if (!immersiveOpen) {
+    if (!immersiveSteadyOpen) {
       setImmersiveChromeHidden(false);
       return;
     }
@@ -564,7 +708,7 @@ export function PlayerBar() {
       window.removeEventListener("wheel", onWakeEvent);
       window.removeEventListener("touchstart", onWakeEvent);
     };
-  }, [immersiveOpen, keepChromeVisible, setImmersiveChromeHidden]);
+  }, [immersiveSteadyOpen, keepChromeVisible, setImmersiveChromeHidden]);
 
   const clearVolumeHoverTimer = useCallback(() => {
     if (volumeHoverTimerRef.current !== null) {
@@ -574,7 +718,10 @@ export function PlayerBar() {
   }, []);
 
   useEffect(() => {
-    return () => clearVolumeHoverTimer();
+    return () => {
+      clearVolumeHoverTimer();
+      if (heartNoticeTimerRef.current) clearTimeout(heartNoticeTimerRef.current);
+    };
   }, [clearVolumeHoverTimer]);
 
   const closeVolumePopover = useCallback(() => {
@@ -872,6 +1019,21 @@ export function PlayerBar() {
       fallbackSeedTracks: dailyTracks,
       authStatus,
       openLoginModal,
+    }).then((res) => {
+      if (res.source === "stale") return;
+      if (!res.ok || res.errorDetail) {
+        const msg = !res.ok
+          ? res.message
+          : `心动推荐回退：${res.errorDetail}`;
+        setHeartNotice(msg);
+        if (heartNoticeTimerRef.current) clearTimeout(heartNoticeTimerRef.current);
+        heartNoticeTimerRef.current = setTimeout(() => {
+          heartNoticeTimerRef.current = null;
+          setHeartNotice(null);
+        }, 5200);
+      } else {
+        setHeartNotice(null);
+      }
     });
   };
 
@@ -967,8 +1129,6 @@ export function PlayerBar() {
     }
   };
 
-  const immersiveActive = immersiveOpen || immersivePhase !== "docked";
-
   return (
     <>
     <footer
@@ -976,8 +1136,9 @@ export function PlayerBar() {
       className={styles.bar}
       data-flat={isFlat ? "true" : "false"}
       data-spectrum={spectrumMode}
-      data-immersive={immersiveActive ? "true" : "false"}
-      data-chrome-hidden={immersiveOpen && immersiveChromeHidden ? "true" : "false"}
+      data-immersive={immersiveLayout ? "true" : "false"}
+      data-exiting={immersivePhase === "exiting" ? "true" : "false"}
+      data-chrome-hidden={immersiveLayout && immersiveChromeHidden ? "true" : "false"}
       onPointerEnter={() => setBarHovered(true)}
       onPointerLeave={() => setBarHovered(false)}
       onFocusCapture={(event) => {
@@ -996,7 +1157,7 @@ export function PlayerBar() {
       }}
     >
       {showBarSpectrum ? <PlayerBarWave /> : null}
-      <div className={styles.nowPlaying}>
+      <div ref={nowPlayingRef} className={styles.nowPlaying}>
         <div
           ref={barCoverRef}
           className={styles.coverFrame}
@@ -1057,10 +1218,32 @@ export function PlayerBar() {
           </div>
           <div
             className={styles.sub}
-            style={streamError ? { color: "var(--heart-active)" } : undefined}
-            title={streamError ?? `${currentTrack.artist}${currentTrack.album ? ` · ${currentTrack.album}` : ""}`}
+            style={streamError || heartNotice ? { color: "var(--heart-active)" } : undefined}
+            title={
+              streamError ??
+              heartNotice ??
+              `${currentTrack.artist}${currentTrack.album ? ` · ${currentTrack.album}` : ""}`
+            }
           >
-            {streamError ?? currentTrack.artist}
+            {streamError ?? heartNotice ? (
+              <span className={styles.subNotice}>{streamError ?? heartNotice}</span>
+            ) : (
+              <>
+                <ArtistLinks
+                  track={currentTrack}
+                  disabled={!hasTrack}
+                  className={styles.subArtist}
+                />
+                {hasTrack && (currentTrack.album || (currentTrack.album_id ?? 0) > 0) ? (
+                  <>
+                    <span className={styles.subSep} aria-hidden="true">
+                      ·
+                    </span>
+                    <AlbumLink track={currentTrack} className={styles.subAlbum} />
+                  </>
+                ) : null}
+              </>
+            )}
           </div>
         </div>
         <button
@@ -1078,7 +1261,7 @@ export function PlayerBar() {
       </div>
 
       <div ref={barTransportRef} className={styles.transport}>
-        <div className={styles.buttons}>
+        <div ref={barButtonsRef} className={styles.buttons}>
           <button
             type="button"
             className={styles.subCtrlBtn}
@@ -1128,7 +1311,7 @@ export function PlayerBar() {
             <IconNext />
           </button>
 
-          {immersiveActive ? (
+          {immersiveLayout ? (
             <button
               type="button"
               className={styles.heartBtn}
@@ -1159,7 +1342,7 @@ export function PlayerBar() {
           )}
         </div>
 
-        <div className={styles.progressRow}>
+        <div ref={progressRowRef} className={styles.progressRow}>
           <span ref={curTimeRef} className={styles.time}>
             00:00
           </span>
@@ -1205,8 +1388,8 @@ export function PlayerBar() {
         </div>
       </div>
 
-      <div className={styles.tools}>
-        {isFlat && !immersiveActive ? (
+      <div ref={barToolsRef} className={styles.tools}>
+        {isFlat && !immersiveLayout ? (
           <button
             type="button"
             className={styles.salonSwitchBtn}
@@ -1527,7 +1710,7 @@ export function PlayerBar() {
           ) : null}
         </div>
 
-        {!immersiveActive ? (
+        {!immersiveLayout ? (
           <div className={styles.signalAnchor} ref={signalAnchorRef}>
             <button
               type="button"

@@ -148,29 +148,42 @@
 /* ---------- 联想下拉 ---------- */
 
 .suggestList {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
-  right: 0;
-  z-index: 40;
+  position: fixed;
+  z-index: 115;
   margin: 0;
-  padding: 5px;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
+  padding: 6px;
   border-radius: var(--radius-md);
   /* 双层叠加同一 0.985 透明底 → 视觉上完全实色，避免下方列表文字透出干扰联想项可读性 */
   background-color: var(--bg-modal);
   background-image: linear-gradient(var(--bg-modal), var(--bg-modal));
-  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  border: none;
   box-shadow: 0 16px 36px rgba(4, 14, 32, 0.24);
+  overflow: hidden;
   transform-origin: top center;
   opacity: 1;
   transform: translate3d(0, 0, 0) scale(1);
   transition:
     opacity var(--dur-ui) var(--ease-water-flow),
     transform var(--dur-ui) var(--ease-water-flow);
+}
+
+.suggestList::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  pointer-events: none;
+  z-index: 5;
+}
+
+.suggestListInner {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
 }
 
 .suggestList[data-state="entering"] {
@@ -389,7 +402,7 @@
   display: flex;
   flex-direction: column;
   padding: 6px 6px 8px;
-  border-radius: var(--radius-lg);
+  border-radius: 0;
   background: transparent;
   border: none;
 }
@@ -719,6 +732,7 @@
   border-radius: var(--radius-md);
   background: var(--bg-panel-glass);
   border: 1px solid var(--border-subtle);
+  cursor: pointer;
   transition:
     transform var(--dur-ui) var(--ease-water-spring),
     border-color var(--dur-micro) ease,

@@ -1,4 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, type KeyboardEvent, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, type MouseEvent } from "react";
+import { AlbumLink } from "./AlbumLink";
+import { ArtistLinks } from "./ArtistLinks";
 import { CoverSpectrumRing } from "./CoverSpectrumRing";
 import { CrossfadeCover } from "./CrossfadeCover";
 import { ImmersiveBackdrop } from "./ImmersiveBackdrop";
@@ -8,7 +10,6 @@ import {
   computeCoverFlipDelta,
   computeTranslateOnlyFlip,
   IMMERSIVE_TIMINGS,
-  isRectVisible,
   registerImmersiveAnchor,
   resolveCollapseTarget,
   setWindowFullscreen,
@@ -62,7 +63,6 @@ export function LyricPanel() {
   const lyricTrackId = useLibraryStore((s) => s.lyricTrackId);
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const quality = usePlayerStore((s) => s.quality);
-  const openArtist = useUiStore((s) => s.openArtist);
   const immersiveOpen = useUiStore((s) => s.immersiveOpen);
   const immersivePhase = useUiStore((s) => s.immersivePhase);
   const immersiveOrigin = useUiStore((s) => s.immersiveOrigin);
@@ -70,7 +70,6 @@ export function LyricPanel() {
   const immersiveAnimating = useUiStore((s) => s.immersiveAnimating);
   const isFullscreen = useUiStore((s) => s.isFullscreen);
   const immersiveChromeHidden = useUiStore((s) => s.immersiveChromeHidden);
-  const openImmersive = useUiStore((s) => s.openImmersive);
   const beginCollapseImmersive = useUiStore((s) => s.beginCollapseImmersive);
   const finishImmersiveEnter = useUiStore((s) => s.finishImmersiveEnter);
   const finishImmersiveCollapse = useUiStore((s) => s.finishImmersiveCollapse);
@@ -206,13 +205,10 @@ export function LyricPanel() {
     };
   }, [lines]);
 
-  const firstArtist = currentTrack.artists?.[0];
-  const openSearch = useUiStore((s) => s.openSearch);
   const visualStyle = useUiStore((s) => s.visualStyle);
   const theme = useUiStore((s) => s.theme);
   const motion = useUiStore((s) => s.motion);
   const playing = usePlayerStore((s) => s.playing);
-  const demoMode = useLibraryStore((s) => s.demoMode);
   const phoneticMode = useSettingsStore((s) => s.lyric_phonetic_mode);
   const updateSettings = useSettingsStore((s) => s.update);
   const spectrumMode = useSettingsStore((s) => s.spectrum_mode);
@@ -230,8 +226,7 @@ export function LyricPanel() {
   const useImmersiveShell =
     immersivePhase === "entering" ||
     immersivePhase === "open" ||
-    (immersivePhase === "exiting" && immersiveOrigin === "playerbar-cover");
-  const exitingToDocked = immersivePhase === "exiting" && immersiveOrigin === "lyric-cover";
+    immersivePhase === "exiting";
 
   useEffect(() => {
     registerImmersiveAnchor("lyric-cover", coverFrameRef.current);
@@ -365,21 +360,14 @@ export function LyricPanel() {
 
       const finalCover = frameEl ? frameEl.getBoundingClientRect() : null;
       const coverDelta = computeCoverFlipDelta(snap?.coverRect, finalCover);
-      const fromSquare = snap?.coverRoundPct === 18;
 
       if (stageEl && coverDelta) {
         stageEl.style.transition = "none";
         stageEl.style.transform = `translate3d(${coverDelta.dx}px, ${coverDelta.dy}px, 0) scale(${coverDelta.scale})`;
       }
-      if (fromSquare && clipEl && frameEl) {
-        clipEl.style.transition = "none";
-        clipEl.style.clipPath = "inset(0% round 18%)";
-        frameEl.style.transition = "none";
-        frameEl.style.borderRadius = "18%";
-        if (hatEl) {
-          hatEl.style.transition = "none";
-          hatEl.style.opacity = "0";
-        }
+      if (hatEl) {
+        hatEl.style.transition = "none";
+        hatEl.style.opacity = "0";
       }
       if (metaEl) {
         const md = computeTranslateOnlyFlip(snap?.metaRect, metaEl.getBoundingClientRect(), 220) ?? {
@@ -411,15 +399,9 @@ export function LyricPanel() {
         stageEl.style.transition = `transform ${IMMERSIVE_TIMINGS.coverDurationMs}ms ${ease}`;
         stageEl.style.transform = "translate3d(0, 0, 0) scale(1)";
       }
-      if (fromSquare && clipEl && frameEl) {
-        clipEl.style.transition = `clip-path ${IMMERSIVE_TIMINGS.coverDurationMs}ms ${ease}`;
-        clipEl.style.clipPath = "inset(0% round 50%)";
-        frameEl.style.transition = `border-radius ${IMMERSIVE_TIMINGS.coverDurationMs}ms ${ease}`;
-        frameEl.style.borderRadius = "50%";
-        if (hatEl) {
-          hatEl.style.transition = "opacity 260ms ease 140ms";
-          hatEl.style.opacity = "1";
-        }
+      if (hatEl) {
+        hatEl.style.transition = "opacity 260ms ease 140ms";
+        hatEl.style.opacity = "1";
       }
       if (metaEl) {
         metaEl.style.transition = `transform ${IMMERSIVE_TIMINGS.metaDurationMs}ms ${ease} ${IMMERSIVE_TIMINGS.metaDelayMs}ms, opacity 320ms ease ${IMMERSIVE_TIMINGS.metaDelayMs}ms`;
@@ -447,9 +429,9 @@ export function LyricPanel() {
       };
     }
 
-    // Exiting (reverse FLIP back to original entry, or playerbar-cover if original is hidden)
+    // Exiting (reverse FLIP flies cleanly as a circle back to bottom-left circular mini cover)
     if (reduced) {
-      if (panelEl && useImmersiveShell) {
+      if (panelEl) {
         panelEl.style.transition = `opacity ${IMMERSIVE_TIMINGS.calmFadeMs}ms ease`;
         panelEl.style.opacity = "0";
       }
@@ -463,82 +445,31 @@ export function LyricPanel() {
       };
     }
 
-    if (useImmersiveShell) {
-      // Returning to bottom-left PlayerBar square mini cover (50% circle -> 18% rounded square)
-      const bigRect = frameEl ? frameEl.getBoundingClientRect() : null;
-      const target = resolveCollapseTarget("playerbar-cover");
-      const delta = computeCoverFlipDelta(target.rect, bigRect);
-      void panelEl?.offsetWidth;
-      if (stageEl && delta) {
-        stageEl.style.transition = `transform 420ms ${ease}`;
-        stageEl.style.transform = `translate3d(${delta.dx}px, ${delta.dy}px, 0) scale(${delta.scale})`;
-      }
-      if (clipEl && frameEl) {
-        clipEl.style.transition = `clip-path 420ms ${ease}`;
-        clipEl.style.clipPath = "inset(0% round 18%)";
-        frameEl.style.transition = `border-radius 420ms ${ease}`;
-        frameEl.style.borderRadius = "18%";
-      }
-      if (hatEl) {
-        hatEl.style.transition = "opacity 160ms ease";
-        hatEl.style.opacity = "0";
-      }
-      if (metaEl) {
-        metaEl.style.transition = "transform 240ms cubic-bezier(0.4, 0, 1, 1), opacity 210ms ease";
-        metaEl.style.transform = "translate3d(0, 14px, 0)";
-        metaEl.style.opacity = "0";
-      }
-      if (linesEl) {
-        linesEl.style.transition = "transform 240ms cubic-bezier(0.4, 0, 1, 1), opacity 210ms ease";
-        linesEl.style.transform = "translate3d(20px, 0, 0)";
-        linesEl.style.opacity = "0";
-      }
-      if (topEl) {
-        topEl.style.transition = "opacity 160ms ease";
-        topEl.style.opacity = "0";
-      }
-    } else {
-      // Returning to docked right LyricPanel circular cover (live post-resize rect!)
-      const dockedCover = frameEl ? frameEl.getBoundingClientRect() : null;
-      const validDocked = isRectVisible(dockedCover);
-      if (validDocked && snap?.coverRect) {
-        const delta = computeCoverFlipDelta(snap.coverRect, dockedCover);
-        if (stageEl && delta) {
-          stageEl.style.transition = "none";
-          stageEl.style.transform = `translate3d(${delta.dx}px, ${delta.dy}px, 0) scale(${delta.scale})`;
-        }
-        if (metaEl) {
-          const md = computeTranslateOnlyFlip(snap.metaRect, metaEl.getBoundingClientRect(), 220);
-          if (md) {
-            metaEl.style.transition = "none";
-            metaEl.style.transform = `translate3d(${md.dx}px, ${md.dy}px, 0)`;
-            metaEl.style.opacity = "0.25";
-          }
-        }
-        if (linesEl) {
-          const ld = computeTranslateOnlyFlip(snap.linesRect, linesEl.getBoundingClientRect(), 140);
-          if (ld) {
-            linesEl.style.transition = "none";
-            linesEl.style.transform = `translate3d(${ld.dx}px, ${ld.dy}px, 0)`;
-            linesEl.style.opacity = "0.25";
-          }
-        }
-        void panelEl?.offsetWidth;
-        if (stageEl && delta) {
-          stageEl.style.transition = `transform 420ms ${ease}`;
-          stageEl.style.transform = "translate3d(0, 0, 0) scale(1)";
-        }
-        if (metaEl) {
-          metaEl.style.transition = `transform 380ms ${ease}, opacity 280ms ease`;
-          metaEl.style.transform = "translate3d(0, 0, 0)";
-          metaEl.style.opacity = "1";
-        }
-        if (linesEl) {
-          linesEl.style.transition = `transform 400ms ${ease}, opacity 300ms ease`;
-          linesEl.style.transform = "translate3d(0, 0, 0)";
-          linesEl.style.opacity = "1";
-        }
-      }
+    const bigRect = frameEl ? frameEl.getBoundingClientRect() : null;
+    const target = resolveCollapseTarget("playerbar-cover");
+    const delta = computeCoverFlipDelta(target.rect, bigRect);
+    void panelEl?.offsetWidth;
+    if (stageEl && delta) {
+      stageEl.style.transition = `transform 420ms ${ease}`;
+      stageEl.style.transform = `translate3d(${delta.dx}px, ${delta.dy}px, 0) scale(${delta.scale})`;
+    }
+    if (hatEl) {
+      hatEl.style.transition = "opacity 160ms ease";
+      hatEl.style.opacity = "0";
+    }
+    if (metaEl) {
+      metaEl.style.transition = "transform 240ms cubic-bezier(0.4, 0, 1, 1), opacity 210ms ease";
+      metaEl.style.transform = "translate3d(0, 14px, 0)";
+      metaEl.style.opacity = "0";
+    }
+    if (linesEl) {
+      linesEl.style.transition = "transform 240ms cubic-bezier(0.4, 0, 1, 1), opacity 210ms ease";
+      linesEl.style.transform = "translate3d(20px, 0, 0)";
+      linesEl.style.opacity = "0";
+    }
+    if (topEl) {
+      topEl.style.transition = "opacity 160ms ease";
+      topEl.style.opacity = "0";
     }
 
     timer = window.setTimeout(() => {
@@ -552,7 +483,6 @@ export function LyricPanel() {
   }, [
     immersivePhase,
     immersiveFlipSeq,
-    useImmersiveShell,
     motion,
     finishImmersiveEnter,
     finishImmersiveCollapse,
@@ -590,54 +520,32 @@ export function LyricPanel() {
       .catch(() => {});
   };
 
-  const handleCoverClick = (event: MouseEvent<HTMLDivElement>) => {
-    if (!hasTrack || immersiveOpen) return;
-    openImmersive("lyric-cover", event.currentTarget);
-  };
-
-  const handleCoverKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (!hasTrack || immersiveOpen) return;
-    if (event.key === "Enter" || event.key === " ") {
-      event.preventDefault();
-      openImmersive("lyric-cover", event.currentTarget);
-    }
-  };
-
-  const handleArtistClick = () => {
-    if (!hasTrack) return;
+  const handleBeforeArtistNavigate = () => {
     if (immersiveOpen) {
       if (isFullscreen) {
         void setWindowFullscreen(false).then(setFullscreen);
       }
       beginCollapseImmersive();
     }
-    if (firstArtist?.id) openArtist(firstArtist.id, firstArtist.name);
-    else if (demoMode) openArtist(1001, currentTrack.artist);
-    else openSearch(currentTrack.artist);
   };
 
   return (
-    <>
-      {exitingToDocked ? (
-        <div className={styles.exitingScrim} aria-hidden="true">
-          <ImmersiveBackdrop phase="exiting" />
-        </div>
+    <aside
+      ref={panelRef}
+      className={styles.panel}
+      data-flat={isFlat ? "true" : "false"}
+      data-immersive={useImmersiveShell ? "true" : "false"}
+      data-phase={immersivePhase}
+      data-fullscreen={isFullscreen ? "true" : "false"}
+      aria-label={useImmersiveShell ? "沉浸播放页" : "正在播放与歌词"}
+    >
+      {useImmersiveShell ? (
+        <ImmersiveBackdrop
+          phase={immersivePhase === "exiting" ? "exiting" : immersivePhase === "entering" ? "entering" : "open"}
+          flipSeq={immersiveFlipSeq}
+          origin={immersiveOrigin}
+        />
       ) : null}
-      <aside
-        ref={panelRef}
-        className={styles.panel}
-        data-flat={isFlat ? "true" : "false"}
-        data-immersive={useImmersiveShell ? "true" : "false"}
-        data-phase={immersivePhase}
-        data-exiting-docked={exitingToDocked ? "true" : "false"}
-        data-fullscreen={isFullscreen ? "true" : "false"}
-        aria-label={useImmersiveShell ? "沉浸播放页" : "正在播放与歌词"}
-      >
-        {useImmersiveShell ? (
-          <ImmersiveBackdrop
-            phase={immersivePhase === "exiting" ? "exiting" : immersivePhase === "entering" ? "entering" : "open"}
-          />
-        ) : null}
 
         {useImmersiveShell ? (
           <header
@@ -757,17 +665,7 @@ export function LyricPanel() {
                 </div>
               ) : null}
               <div className={styles.coverPulse} ref={coverPulseRef}>
-                <div
-                  className={styles.coverFrame}
-                  ref={coverFrameRef}
-                  data-clickable={hasTrack && !immersiveOpen ? "true" : "false"}
-                  role={hasTrack && !immersiveOpen ? "button" : undefined}
-                  tabIndex={hasTrack && !immersiveOpen ? 0 : undefined}
-                  aria-label={hasTrack && !immersiveOpen ? "展开沉浸播放页" : undefined}
-                  title={hasTrack && !immersiveOpen ? "点击展开沉浸播放页" : undefined}
-                  onClick={handleCoverClick}
-                  onKeyDown={handleCoverKeyDown}
-                >
+                <div className={styles.coverFrame} ref={coverFrameRef}>
                   <div className={styles.coverClip} ref={coverClipRef}>
                     <CrossfadeCover
                       className={styles.cover}
@@ -797,15 +695,12 @@ export function LyricPanel() {
                 {currentTrack.title}
               </div>
               <div className={styles.trackSubRow}>
-                <button
-                  type="button"
-                  className={styles.trackArtist}
+                <ArtistLinks
+                  track={currentTrack}
                   disabled={!hasTrack}
-                  title={hasTrack ? `查看歌手：${currentTrack.artist}` : currentTrack.artist}
-                  onClick={handleArtistClick}
-                >
-                  {currentTrack.artist}
-                </button>
+                  className={styles.trackArtist}
+                  onBeforeNavigate={handleBeforeArtistNavigate}
+                />
                 {useImmersiveShell && hasTrack && qualityText ? (
                   <span
                     className={styles.immersiveQuality}
@@ -815,6 +710,11 @@ export function LyricPanel() {
                   </span>
                 ) : null}
               </div>
+              {hasTrack && (currentTrack.album || (currentTrack.album_id ?? 0) > 0) ? (
+                <div className={styles.trackAlbumRow}>
+                  <AlbumLink track={currentTrack} className={styles.trackAlbum} />
+                </div>
+              ) : null}
             </div>
           </div>
 
@@ -937,6 +837,5 @@ export function LyricPanel() {
           </button>
         ) : null}
       </aside>
-    </>
   );
 }

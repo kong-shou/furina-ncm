@@ -1202,6 +1202,7 @@ mod tests {
             id,
             title: title.to_string(),
             artist: "晨露工坊".to_string(),
+            artist_id: 0,
             artists: Vec::new(),
             album: "Fontaine".to_string(),
             album_id: 0,

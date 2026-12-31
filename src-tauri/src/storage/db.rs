@@ -1010,6 +1010,7 @@ mod tests {
             id,
             title: title.to_string(),
             artist: "HOYO-MiX".into(),
+            artist_id: 0,
             artists: vec![],
             album: "Fontaine".into(),
             album_id: 1,
@@ -1032,6 +1033,7 @@ mod tests {
             creator: "Furina".into(),
             description: "".into(),
             subscribed: false,
+            special_type: 5,
         };
         let b = Playlist {
             id: 2,
@@ -1061,6 +1063,65 @@ mod tests {
         assert_eq!(got.len(), 2);
         assert_eq!(got[0].title, "B");
         assert_eq!(got[1].title, "C");
+    }
+
+    #[test]
+    fn legacy_cached_payloads_without_artists_array_are_still_readable() {
+        let db = Db::open_in_memory().unwrap();
+        let old_payload = r#"{"id":77,"title":"旧缓存曲目","artist":"HOYO-MiX / 早見沙織","album":"旧专辑","album_id":3,"cover_url":"","duration_ms":1000,"quality_label":"标准","liked":false,"fee":0}"#;
+        {
+            let conn = db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO tracks (id, title, artist, album, cover_url, duration_ms, quality_label, fee, updated_at, payload)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    77i64,
+                    "旧缓存曲目",
+                    "HOYO-MiX / 早見沙織",
+                    "旧专辑",
+                    "",
+                    1000i64,
+                    "标准",
+                    0i64,
+                    0i64,
+                    old_payload
+                ],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO daily_rec (date, payload, updated_at) VALUES (?1, ?2, ?3)",
+                params!["2026-01-01", format!("[{old_payload}]"), 0i64],
+            )
+            .unwrap();
+        }
+
+        let got = db.get_tracks_by_ids(&[77]).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].artist, "HOYO-MiX / 早見沙織");
+        assert_eq!(got[0].artist_id, 0);
+        assert!(got[0].artists.is_empty());
+
+        let daily = db.get_daily("2026-01-01").unwrap().unwrap();
+        assert_eq!(daily.len(), 1);
+        assert_eq!(daily[0].artist, "HOYO-MiX / 早見沙織");
+        assert!(daily[0].artists.is_empty());
+
+        // New multi-artist references survive the SQLite JSON payload round-trip.
+        let mut track = sample_track(78, "新缓存曲目");
+        track.artist = "A / B".into();
+        track.artist_id = 1;
+        track.artists = vec![
+            crate::api::models::ArtistRef {
+                id: 1,
+                name: "A".into(),
+            },
+            crate::api::models::ArtistRef {
+                id: 2,
+                name: "B".into(),
+            },
+        ];
+        db.save_tracks(&[track.clone()]).unwrap();
+        assert_eq!(db.get_tracks_by_ids(&[78]).unwrap(), vec![track]);
     }
 
     #[test]
