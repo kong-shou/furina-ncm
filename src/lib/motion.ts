@@ -1,4 +1,5 @@
 import type { MotionTier } from "../engine/OceanEngine";
+import { prefersReducedMotion } from "./spectrumCanvas";
 
 export type NavDirection = "up" | "down" | "forward" | "back" | "fade";
 
@@ -43,16 +44,9 @@ export const DEFAULT_NAV_ORDER: readonly string[] = [
   "settings",
 ];
 
-/** Returns true when OS-level prefers-reduced-motion is active. */
+/** Returns true when OS-level prefers-reduced-motion is active (cached). */
 export function isOsReducedMotion(): boolean {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-    return false;
-  }
-  try {
-    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  } catch {
-    return false;
-  }
+  return prefersReducedMotion();
 }
 
 /** Reads the active app motion tier from `<html data-motion="...">`. */

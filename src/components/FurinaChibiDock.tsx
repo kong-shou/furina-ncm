@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { CHIBI_LINES, FLAT_ASSETS, pickNextLine, spawnFlatSparkles } from "../lib/furinaFlat";
+import { registerRafTask } from "../lib/rafScheduler";
+import { spatialMotionAllowed } from "../lib/spectrumCanvas";
 import { usePlayerStore } from "../stores/player";
 import { useUiStore } from "../stores/ui";
 import styles from "./FurinaChibiDock.module.css";
@@ -27,6 +29,7 @@ export function FurinaChibiDock() {
   );
 
   const dockRef = useRef<HTMLDivElement | null>(null);
+  const artRef = useRef<HTMLImageElement | null>(null);
   const pokeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevLikePulseRef = useRef(likePulse);
 
@@ -49,6 +52,76 @@ export function FurinaChibiDock() {
       if (pokeTimerRef.current) clearTimeout(pokeTimerRef.current);
     };
   }, []);
+
+  // Gentle 15fps breathing sway via shared rafScheduler (replaces 240Hz infinite CSS @keyframes chibiBeat).
+  useEffect(() => {
+    let disposed = false;
+    let lastTransform = "";
+
+    const resetTransform = () => {
+      const el = artRef.current;
+      if (el && lastTransform !== "") {
+        el.style.transform = "";
+        lastTransform = "";
+      }
+    };
+
+    const shouldAnimate = () => {
+      if (!isPlaying || poked) return false;
+      if (typeof document !== "undefined" && document.hidden) return false;
+      const ui = useUiStore.getState();
+      if (ui.immersiveOpen && ui.immersivePhase !== "exiting") return false;
+      return spatialMotionAllowed(ui.motion);
+    };
+
+    const step = (now: number) => {
+      if (disposed || !shouldAnimate()) {
+        resetTransform();
+        return false;
+      }
+      const el = artRef.current;
+      if (!el) return false;
+      const wave = 0.5 - 0.5 * Math.cos((now * Math.PI * 2) / 1150);
+      const ty = (-3.0 * wave).toFixed(2);
+      const rot = (-1.6 * wave).toFixed(2);
+      const next = `translate3d(0, ${ty}px, 0) rotate(${rot}deg)`;
+      if (next !== lastTransform) {
+        el.style.transform = next;
+        lastTransform = next;
+      }
+      return true;
+    };
+
+    const rafTask = registerRafTask(step, { maxFps: 15 });
+    const sync = () => {
+      if (disposed) return;
+      if (shouldAnimate()) {
+        rafTask.wake();
+      } else {
+        resetTransform();
+      }
+    };
+
+    sync();
+    const unsubUi = useUiStore.subscribe((state, prev) => {
+      if (
+        state.motion !== prev.motion ||
+        state.immersiveOpen !== prev.immersiveOpen ||
+        state.immersivePhase !== prev.immersivePhase
+      ) {
+        sync();
+      }
+    });
+    document.addEventListener("visibilitychange", sync);
+
+    return () => {
+      disposed = true;
+      rafTask.dispose();
+      unsubUi();
+      document.removeEventListener("visibilitychange", sync);
+      resetTransform();
+    };
+  }, [isPlaying, poked, motion]);
 
   const mode: ChibiMode = poked ? "poke" : isPlaying ? "play" : "pause";
   const asset =
@@ -93,6 +166,7 @@ export function FurinaChibiDock() {
       <div className={styles.speech}>{speech}</div>
       <div className={styles.stage}>
         <img
+          ref={artRef}
           key={poked ? `poke-${hopKey}` : mode}
           className={styles.art}
           src={asset}

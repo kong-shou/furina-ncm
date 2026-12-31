@@ -16,6 +16,8 @@ import {
 } from "../lib/immersive";
 import { isLosslessGrade, QUALITY_LABEL } from "../lib/models";
 import { isSpatialMotionDisabled } from "../lib/motion";
+import { registerRafTask } from "../lib/rafScheduler";
+import { spatialMotionAllowed } from "../lib/spectrumCanvas";
 import {
   computeCharFills,
   findActiveLineIndex,
@@ -99,13 +101,12 @@ export function LyricPanel() {
   useEffect(() => {
     lineRefs.current.length = lines.length;
     charRefs.current.length = lines.length;
-    let rafId = 0;
     let lastActive = -1;
     let hasCenteredOnce = false;
     const lastFill = new WeakMap<HTMLSpanElement, number>();
+    const hasWordTiming = lines.some((l) => l.words && l.words.length > 0);
 
     const tick = () => {
-      rafId = 0;
       const s = usePlayerStore.getState();
       const t = interpolatePositionMs(
         {
@@ -160,29 +161,20 @@ export function LyricPanel() {
         }
       }
 
-      // Keep animating only while audio is advancing, document is visible, and lines exist.
-      // Paused / lyric-less playback draws one aligned frame and then stays at 0 rAF.
-      if (s.playing && lines.length > 0 && !document.hidden) {
-        rafId = requestAnimationFrame(tick);
-      }
+      return s.playing && lines.length > 0 && !document.hidden;
     };
 
+    // Word-level YRC/TTML sweeps at 30fps (45fps in vivid); pure line-level LRC ticks at 15fps.
+    const wordFps = () => (useUiStore.getState().motion === "vivid" ? 45 : 30);
+    const rafTask = registerRafTask(tick, { maxFps: hasWordTiming ? wordFps() : 15 });
     const schedule = () => {
-      if (rafId === 0) rafId = requestAnimationFrame(tick);
+      rafTask.wake();
     };
 
     const onVisibility = () => {
-      if (document.hidden) {
-        if (rafId !== 0) {
-          cancelAnimationFrame(rafId);
-          rafId = 0;
-        }
-      } else {
-        schedule();
-      }
+      if (!document.hidden) schedule();
     };
 
-    // Align once with the current store state (covers initial mount & lyric swaps).
     schedule();
     document.addEventListener("visibilitychange", onVisibility);
     const unsubscribe = usePlayerStore.subscribe((state, prev) => {
@@ -201,7 +193,7 @@ export function LyricPanel() {
     return () => {
       document.removeEventListener("visibilitychange", onVisibility);
       unsubscribe();
-      if (rafId !== 0) cancelAnimationFrame(rafId);
+      rafTask.dispose();
     };
   }, [lines]);
 
@@ -218,6 +210,8 @@ export function LyricPanel() {
   const coverFrameRef = useRef<HTMLDivElement | null>(null);
   const coverClipRef = useRef<HTMLDivElement | null>(null);
   const coverPulseRef = useRef<HTMLDivElement | null>(null);
+  const vinylPeekRef = useRef<HTMLDivElement | null>(null);
+  const vinylAngleRef = useRef(0);
   const hatRef = useRef<SVGSVGElement | null>(null);
   const metaRef = useRef<HTMLDivElement | null>(null);
   const topControlsRef = useRef<HTMLDivElement | null>(null);
@@ -490,6 +484,72 @@ export function LyricPanel() {
 
   const hasTrack = currentTrack.id > 0;
   const isFlat = visualStyle === "flat";
+
+  // Drive flat-theme vinyl disc slow rotation via shared rafScheduler at 18fps
+  // (replaces 240Hz infinite CSS @keyframes vinylSpin; holds angle on pause with 0 rAF).
+  useEffect(() => {
+    const el = vinylPeekRef.current;
+    if (el && vinylAngleRef.current !== 0) {
+      el.style.transform = `rotate(${vinylAngleRef.current.toFixed(2)}deg)`;
+    }
+    if (!isFlat) return;
+
+    let disposed = false;
+    let lastNow = 0;
+    let lastDeg = -1;
+
+    const shouldSpin = () =>
+      playing &&
+      hasTrack &&
+      (typeof document === "undefined" || !document.hidden) &&
+      spatialMotionAllowed(useUiStore.getState().motion);
+
+    const step = (now: number) => {
+      if (disposed || !shouldSpin()) {
+        lastNow = 0;
+        return false;
+      }
+      const node = vinylPeekRef.current;
+      if (!node) {
+        lastNow = 0;
+        return false;
+      }
+      const dt = lastNow > 0 ? Math.min(Math.max(0, now - lastNow), 120) : 0;
+      lastNow = now;
+      if (dt > 0) {
+        vinylAngleRef.current = (vinylAngleRef.current + (dt * 360) / 14000) % 360;
+      }
+      if (lastDeg < 0 || Math.abs(vinylAngleRef.current - lastDeg) >= 0.05) {
+        lastDeg = vinylAngleRef.current;
+        node.style.transform = `rotate(${vinylAngleRef.current.toFixed(2)}deg)`;
+      }
+      return true;
+    };
+
+    const rafTask = registerRafTask(step, { maxFps: 18 });
+    const sync = () => {
+      if (disposed) return;
+      if (shouldSpin()) {
+        lastNow = 0;
+        rafTask.wake();
+      } else {
+        lastNow = 0;
+      }
+    };
+
+    sync();
+    const unsubUi = useUiStore.subscribe((state, prev) => {
+      if (state.motion !== prev.motion) sync();
+    });
+    document.addEventListener("visibilitychange", sync);
+
+    return () => {
+      disposed = true;
+      rafTask.dispose();
+      unsubUi();
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, [isFlat, playing, hasTrack, motion]);
   const isInstrumental = Boolean(lyric.instrumental || lyric.source === "instrumental");
   const sourceBadge = hasTrack ? lyricSourceBadge(lyric) : null;
   const hasPhonetics = hasTrack && lyricHasPhonetics(lyric);
@@ -659,6 +719,7 @@ export function LyricPanel() {
                   aria-hidden="true"
                 >
                   <div
+                    ref={vinylPeekRef}
                     className={styles.vinylPeek}
                     data-spinning={playing && hasTrack && motion !== "calm" ? "true" : "false"}
                   />

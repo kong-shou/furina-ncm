@@ -1,6 +1,7 @@
 import { useEffect, useRef, type RefObject } from "react";
 import { usePlayerStore } from "../stores/player";
 import { useUiStore } from "../stores/ui";
+import { registerRafTask } from "../lib/rafScheduler";
 import { SPECTRUM_BAND_COUNT, stepSpectrum, type SpectrumView } from "../lib/spectrumBus";
 import {
   applySpectrumGain,
@@ -138,7 +139,6 @@ export function CoverSpectrumRing({
     if (!ctx) return;
 
     let disposed = false;
-    let rafId = 0;
     let drawW = 0;
     let drawH = 0;
     let dpr = 1;
@@ -150,15 +150,107 @@ export function CoverSpectrumRing({
     let pad = 26;
     let canvasRectLeft = 0;
     let canvasRectTop = 0;
+    let lastPulseScale = 1;
+    let pulseHasInline = false;
     const bandTangents = new Float32Array(SPECTRUM_BAND_COUNT);
     const paletteAnim = createCoverPaletteAnimator();
+
+    // Cached bar geometry + preallocated batched segment buffers (0 per-frame allocations)
+    const MAX_BARS = 168;
+    let geomBarCount = 0;
+    let geomIsCircle = true;
+    let geomBarW = 1.5;
+    let geomMaxLen = 24;
+    let geomEdgeMargin = 3.2;
+    const geomNx = new Float32Array(MAX_BARS);
+    const geomNy = new Float32Array(MAX_BARS);
+    const geomBaseX = new Float32Array(MAX_BARS);
+    const geomBaseY = new Float32Array(MAX_BARS);
+    const geomBandPos = new Float32Array(MAX_BARS);
+    const geomMaxSpan = new Float32Array(MAX_BARS);
+    const segX1 = new Float32Array(MAX_BARS);
+    const segY1 = new Float32Array(MAX_BARS);
+    const segX2 = new Float32Array(MAX_BARS);
+    const segY2 = new Float32Array(MAX_BARS);
+    const segBucket = new Uint8Array(MAX_BARS);
+    const segHalo = new Uint8Array(MAX_BARS);
+    const BAR_BUCKET_ALPHAS = [0.63, 0.75, 0.88, 0.99] as const;
+
+    // Cached gradients (rebuilt only when geometry or quantized palette changes)
+    let bloomGradKey = "";
+    let bloomGrad: CanvasGradient | null = null;
+    let barGradKey = "";
+    let barGrad: CanvasGradient | null = null;
+    let haloColorKey = "";
+    let haloColor = "";
+
+    const paletteKeyOf = (p: CoverColorTriplet, dark: boolean) =>
+      `${dark ? 1 : 0}|${Math.round(p.a[0])},${Math.round(p.a[1])},${Math.round(p.a[2])}|${Math.round(p.b[0])},${Math.round(p.b[1])},${Math.round(p.b[2])}|${Math.round(p.c[0])},${Math.round(p.c[1])},${Math.round(p.c[2])}|${Math.round(p.glow[0])},${Math.round(p.glow[1])},${Math.round(p.glow[2])}`;
+
+    const rebuildGeometry = () => {
+      if (drawW < 4 || drawH < 4) {
+        geomBarCount = 0;
+        return;
+      }
+      const minHalf = Math.min(halfW, halfH);
+      geomIsCircle = Math.abs(halfW - halfH) <= 2 && coverCornerR >= minHalf * 0.92;
+      const baseOff = 2.6;
+      const baseCircleR = minHalf + baseOff;
+      const ringHalfW = halfW + baseOff;
+      const ringHalfH = halfH + baseOff;
+      const cornerR = clamp(coverCornerR + baseOff, 2, Math.min(ringHalfW, ringHalfH));
+      const sw = Math.max(0.01, ringHalfW - cornerR);
+      const sh = Math.max(0.01, ringHalfH - cornerR);
+      const perimeter = geomIsCircle ? TAU * baseCircleR : 4 * sw + 4 * sh + TAU * cornerR;
+      const barCount = clamp(Math.round(perimeter / 5.2 / 4) * 4, 128, MAX_BARS);
+      const pitch = perimeter / barCount;
+      geomBarCount = barCount;
+      geomBarW = clamp(pitch * 0.3, 1.35, 1.75);
+      geomMaxLen = clamp(pad - 6.0, 16, 44);
+      geomEdgeMargin = geomBarW * 0.85 + 2.0;
+
+      for (let i = 0; i < barCount; i += 1) {
+        let sx: number;
+        let sy: number;
+        let nx: number;
+        let ny: number;
+        if (geomIsCircle) {
+          const angle = -Math.PI / 2 + ((i + 0.5) / barCount) * TAU;
+          nx = Math.cos(angle);
+          ny = Math.sin(angle);
+          sx = nx * baseCircleR;
+          sy = ny * baseCircleR;
+        } else {
+          const dist = ((i + 0.5) / barCount) * perimeter;
+          const sample = roundedRectPoint(ringHalfW, ringHalfH, cornerR, dist);
+          sx = sample.x;
+          sy = sample.y;
+          nx = sample.nx;
+          ny = sample.ny;
+        }
+        const t = Math.acos(clamp(-ny, -1, 1)) / Math.PI;
+        const tSoft = t * 0.96 + (0.5 - 0.5 * Math.cos(Math.PI * t)) * 0.04;
+        const envelope = 1 - 0.34 * Math.pow(t, 1.85);
+        const x1 = cx + sx;
+        const y1 = cy + sy;
+        const room = rayRoomToBox(x1, y1, nx, ny, drawW, drawH, geomEdgeMargin);
+        geomNx[i] = nx;
+        geomNy[i] = ny;
+        geomBaseX[i] = x1;
+        geomBaseY[i] = y1;
+        geomBandPos[i] = tSoft * (SPECTRUM_BAND_COUNT - 1);
+        geomMaxSpan[i] = Math.min(geomMaxLen * envelope, room);
+      }
+      bloomGradKey = "";
+      barGradKey = "";
+    };
 
     const measure = () => {
       if (freezeResizeRef.current) return;
       const cRect = canvas.getBoundingClientRect();
       drawW = Math.max(1, cRect.width);
       drawH = Math.max(1, cRect.height);
-      dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+      dpr = Math.min(1.5, Math.max(1, window.devicePixelRatio || 1));
       const bw = Math.max(1, Math.round(drawW * dpr));
       const bh = Math.max(1, Math.round(drawH * dpr));
       if (canvas.width !== bw || canvas.height !== bh) {
@@ -198,14 +290,16 @@ export function CoverSpectrumRing({
         coverCornerR = clamp(Math.min(halfW, halfH) * 0.16, 4, 24);
       }
       pad = Math.max(8, Math.min(cx - halfW, cy - halfH, drawW - (cx + halfW), drawH - (cy + halfH)));
+      rebuildGeometry();
     };
 
     const resetPulse = () => {
       const pulseEl = pulseRef.current;
-      if (pulseEl) {
+      if (pulseEl && pulseHasInline) {
         pulseEl.style.transform = "";
-        delete pulseEl.dataset.beatPulse;
+        pulseHasInline = false;
       }
+      lastPulseScale = 1;
     };
 
     const clearCanvas = () => {
@@ -219,7 +313,7 @@ export function CoverSpectrumRing({
       dark: boolean,
       spatial: boolean
     ) => {
-      if (drawW < 4 || drawH < 4) return;
+      if (drawW < 4 || drawH < 4 || geomBarCount === 0) return;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, drawW, drawH);
 
@@ -227,116 +321,124 @@ export function CoverSpectrumRing({
       const energy = clamp(view.energy * 1.8 + kickFast * 0.25, 0, 1);
       const minHalf = Math.min(halfW, halfH);
       const baseHalf = Math.max(halfW, halfH);
-      const isCircle = Math.abs(halfW - halfH) <= 2 && coverCornerR >= minHalf * 0.92;
-      const off = 2.6 + kickFast * 1.35;
-      const circleR = minHalf + off;
-      const ringHalfW = halfW + off;
-      const ringHalfH = halfH + off;
-      const cornerR = clamp(coverCornerR + off, 2, Math.min(ringHalfW, ringHalfH));
+      const extraOff = kickFast * 1.35;
+      const pKey = paletteKeyOf(palette, dark);
 
-      // 1) Restrained thin bloom hugging the cover edge, breathing with kickFast.
-      const bloomInner = (isCircle ? minHalf : baseHalf) * 0.94;
-      const bloomOuter = (isCircle ? minHalf : baseHalf) + Math.min(pad * 0.72, 30);
+      // 1) Restrained thin bloom hugging the cover edge (single cached RadialGradient + globalAlpha).
+      const bloomInner = (geomIsCircle ? minHalf : baseHalf) * 0.94;
+      const bloomOuter = (geomIsCircle ? minHalf : baseHalf) + Math.min(pad * 0.72, 30);
       const bloomAlpha = dark
         ? 0.08 + kickFast * 0.15 + energy * 0.05
         : 0.05 + kickFast * 0.1 + energy * 0.035;
-      const bloom = ctx.createRadialGradient(cx, cy, bloomInner, cx, cy, bloomOuter);
-      bloom.addColorStop(0, rgba(palette.glow, 0));
-      bloom.addColorStop(0.36, rgba(palette.glow, bloomAlpha));
-      bloom.addColorStop(0.76, rgba(palette.b, bloomAlpha * 0.32));
-      bloom.addColorStop(1, rgba(palette.b, 0));
-      ctx.fillStyle = bloom;
+      const nextBloomKey = `${pKey}|${Math.round(cx)}|${Math.round(cy)}|${Math.round(bloomInner)}|${Math.round(bloomOuter)}`;
+      if (!bloomGrad || bloomGradKey !== nextBloomKey) {
+        const g = ctx.createRadialGradient(cx, cy, bloomInner, cx, cy, bloomOuter);
+        g.addColorStop(0, rgba(palette.glow, 0));
+        g.addColorStop(0.36, rgba(palette.glow, 1));
+        g.addColorStop(0.76, rgba(palette.b, 0.32));
+        g.addColorStop(1, rgba(palette.b, 0));
+        bloomGrad = g;
+        bloomGradKey = nextBloomKey;
+      }
+      ctx.globalAlpha = bloomAlpha;
+      ctx.fillStyle = bloomGrad;
       ctx.fillRect(0, 0, drawW, drawH);
+      ctx.globalAlpha = 1;
 
-      // 2) High-density slender rounded radial bars (128-168) hugging the exact cover contour.
-      const sw = Math.max(0.01, ringHalfW - cornerR);
-      const sh = Math.max(0.01, ringHalfH - cornerR);
-      const perimeter = isCircle ? TAU * circleR : 4 * sw + 4 * sh + TAU * cornerR;
-      const barCount = clamp(Math.round(perimeter / 5.2 / 4) * 4, 128, 168);
-      const pitch = perimeter / barCount;
-      const barW = clamp(pitch * 0.3, 1.35, 1.75);
-      const maxLen = clamp(pad - 6.0, 16, 44);
-      const edgeMargin = barW * 0.85 + 2.0;
+      // 2) High-density slender rounded radial bars using ONE cached radial gradient instead of 168/frame.
+      const barInnerR = (geomIsCircle ? minHalf : baseHalf) + 2.6;
+      const barOuterR = barInnerR + geomMaxLen * 0.92;
+      const nextBarKey = `${pKey}|${Math.round(cx)}|${Math.round(cy)}|${Math.round(barInnerR)}|${Math.round(barOuterR)}`;
+      if (!barGrad || barGradKey !== nextBarKey) {
+        const g = ctx.createRadialGradient(cx, cy, barInnerR, cx, cy, barOuterR);
+        g.addColorStop(0, rgba(palette.a, dark ? 0.88 : 0.82));
+        g.addColorStop(0.48, rgba(palette.b, 0.96));
+        g.addColorStop(0.84, rgba(palette.c, 1));
+        barGrad = g;
+        barGradKey = nextBarKey;
+      }
+      if (haloColorKey !== pKey) {
+        haloColor = rgba(palette.glow, 1);
+        haloColorKey = pKey;
+      }
 
-      // Precompute Fritsch-Carlson monotone cubic tangents once per frame for sharp,
-      // overshoot-free near-1:1 resampling of 64 bands onto 64-84 semicircle bars.
       computeMonotoneTangents(view.bands, bandTangents);
-
       ctx.lineCap = "round";
 
-      for (let i = 0; i < barCount; i += 1) {
-        let sx: number;
-        let sy: number;
-        let nx: number;
-        let ny: number;
-        if (isCircle) {
-          const angle = -Math.PI / 2 + ((i + 0.5) / barCount) * TAU;
-          nx = Math.cos(angle);
-          ny = Math.sin(angle);
-          sx = nx * circleR;
-          sy = ny * circleR;
-        } else {
-          const dist = ((i + 0.5) / barCount) * perimeter;
-          const sample = roundedRectPoint(ringHalfW, ringHalfH, cornerR, dist);
-          sx = sample.x;
-          sy = sample.y;
-          nx = sample.nx;
-          ny = sample.ny;
-        }
+      const barW = geomBarW;
+      const haloW = barW * 1.65;
+      const barCount = geomBarCount;
+      let activeCount = 0;
+      let haloMask = 0;
+      let barMask = 0;
 
-        // Left-right 2-fold mirror symmetry about vertical centerline:
-        // t = 0 at 12 o'clock (bass crown) -> 0.5 at 3/9 o'clock (mids) -> 1 at 6 o'clock (highs).
-        const t = Math.acos(clamp(-ny, -1, 1)) / Math.PI;
-        // Light 0.04 seam softening at 12 & 6 o'clock without flattening crown peaks.
-        const tSoft = t * 0.96 + (0.5 - 0.5 * Math.cos(Math.PI * t)) * 0.04;
-        const bandPos = tSoft * (SPECTRUM_BAND_COUNT - 1);
+      for (let i = 0; i < barCount; i += 1) {
+        const span = geomMaxSpan[i] - extraOff;
+        if (span < 1.5) continue;
         const rawBar = applySpectrumGain(
-          sampleMonotoneCubic(view.bands, bandTangents, bandPos),
+          sampleMonotoneCubic(view.bands, bandTangents, geomBandPos[i]),
           1.0
         );
         if (rawBar < 0.014) continue;
 
-        // Expansive bass crown at top & full mids on sides, tapering gently toward bottom title side.
-        const envelope = 1 - 0.34 * Math.pow(t, 1.85);
-        const x1 = cx + sx;
-        const y1 = cy + sy;
-        const room = rayRoomToBox(x1, y1, nx, ny, drawW, drawH, edgeMargin);
-        const span = Math.min(maxLen * envelope, room);
-        if (span < 1.5) continue;
-
+        const nx = geomNx[i];
+        const ny = geomNy[i];
+        const x1 = geomBaseX[i] + nx * extraOff;
+        const y1 = geomBaseY[i] + ny * extraOff;
         const barLen = clamp(0.6 + rawBar * (span - 0.6), 0.6, span);
-        const x2 = x1 + nx * barLen;
-        const y2 = y1 + ny * barLen;
+        segX1[activeCount] = x1;
+        segY1[activeCount] = y1;
+        segX2[activeCount] = x1 + nx * barLen;
+        segY2[activeCount] = y1 + ny * barLen;
 
-        // Radial (inner base -> outer tip) album 3-color gradient anchored to full span,
-        // so short bars stay in a -> b and only tall peaks reveal highlight c at their tips.
-        const grad = ctx.createLinearGradient(
-          x1,
-          y1,
-          x1 + nx * span,
-          y1 + ny * span
-        );
-        grad.addColorStop(0, rgba(palette.a, dark ? 0.88 : 0.82));
-        grad.addColorStop(0.48, rgba(palette.b, 0.96));
-        grad.addColorStop(0.84, rgba(palette.c, 1));
+        const bIdx = rawBar < 0.25 ? 0 : rawBar < 0.5 ? 1 : rawBar < 0.75 ? 2 : 3;
+        segBucket[activeCount] = bIdx;
+        barMask |= 1 << bIdx;
 
-        ctx.beginPath();
-        ctx.moveTo(x1, y1);
-        ctx.lineTo(x2, y2);
+        const hIdx = rawBar > 0.65 ? 2 : rawBar > 0.34 ? 1 : 0;
+        segHalo[activeCount] = hIdx;
+        if (hIdx > 0) haloMask |= 1 << hIdx;
 
-        // Ultra-restrained micro-halo on taller bars only (no thick blurry glow sticks).
-        if (rawBar > 0.34) {
-          ctx.strokeStyle = rgba(palette.glow, dark ? 0.09 + rawBar * 0.1 : 0.06 + rawBar * 0.07);
-          ctx.lineWidth = barW * 1.65;
+        activeCount += 1;
+      }
+
+      // Batched micro-halo pass (at most 2 stroke calls per frame instead of ~80)
+      if (haloMask !== 0) {
+        ctx.strokeStyle = haloColor;
+        ctx.lineWidth = haloW;
+        for (let hb = 1; hb <= 2; hb += 1) {
+          if ((haloMask & (1 << hb)) === 0) continue;
+          ctx.globalAlpha =
+            hb === 2
+              ? dark ? 0.17 : 0.115
+              : dark ? 0.13 : 0.085;
+          ctx.beginPath();
+          for (let j = 0; j < activeCount; j += 1) {
+            if (segHalo[j] !== hb) continue;
+            ctx.moveTo(segX1[j], segY1[j]);
+            ctx.lineTo(segX2[j], segY2[j]);
+          }
           ctx.stroke();
         }
-
-        ctx.strokeStyle = grad;
-        ctx.globalAlpha = 0.56 + rawBar * 0.44;
-        ctx.lineWidth = barW;
-        ctx.stroke();
-        ctx.globalAlpha = 1;
       }
+
+      // Batched bar pass (at most 4 stroke calls per frame instead of 138-168)
+      if (barMask !== 0) {
+        ctx.strokeStyle = barGrad;
+        ctx.lineWidth = barW;
+        for (let b = 0; b < 4; b += 1) {
+          if ((barMask & (1 << b)) === 0) continue;
+          ctx.globalAlpha = BAR_BUCKET_ALPHAS[b];
+          ctx.beginPath();
+          for (let j = 0; j < activeCount; j += 1) {
+            if (segBucket[j] !== b) continue;
+            ctx.moveTo(segX1[j], segY1[j]);
+            ctx.lineTo(segX2[j], segY2[j]);
+          }
+          ctx.stroke();
+        }
+      }
+      ctx.globalAlpha = 1;
     };
 
     const applyPulse = (kickFast: number, spatial: boolean, motion: string) => {
@@ -344,16 +446,18 @@ export function CoverSpectrumRing({
       if (!pulseEl) return;
       const factor = Math.min(0.03, coverPulseFactor(motion));
       if (!spatial || factor <= 0) {
-        pulseEl.style.transform = "";
-        delete pulseEl.dataset.beatPulse;
+        resetPulse();
         return;
       }
       const scale = 1 + clamp(kickFast, 0, 1) * factor;
+      if (Math.abs(scale - lastPulseScale) < 0.002) return;
+      lastPulseScale = scale;
+      pulseHasInline = true;
       pulseEl.style.transform = `scale(${scale.toFixed(4)})`;
-      pulseEl.dataset.beatPulse = kickFast.toFixed(3);
     };
 
     const stepAndDraw = (now: number) => {
+      if (disposed) return false;
       const playerState = usePlayerStore.getState();
       const player = playerState.playing && !document.hidden;
       const view = stepSpectrum(now, player);
@@ -367,37 +471,27 @@ export function CoverSpectrumRing({
         if (view.settled) {
           clearCanvas();
           resetPulse();
-          canvas.dataset.state = "idle";
+          if (canvas.dataset.state !== "idle") canvas.dataset.state = "idle";
           return false;
         }
-        canvas.dataset.state = "settling";
+        if (canvas.dataset.state !== "settling") canvas.dataset.state = "settling";
         drawFrame(view, palette, dark, spatial);
         applyPulse(view.kickFast, spatial, motion);
-        if (pulseRef.current && view.kickFast <= 0.004) {
-          pulseRef.current.style.transform = "";
-          delete pulseRef.current.dataset.beatPulse;
-        }
+        if (view.kickFast <= 0.004) resetPulse();
         return true;
       }
-      canvas.dataset.state = "active";
-      canvas.dataset.beat = view.kickFast.toFixed(3);
+      if (canvas.dataset.state !== "active") canvas.dataset.state = "active";
       drawFrame(view, palette, dark, spatial);
       applyPulse(view.kickFast, spatial, motion);
       return true;
     };
 
-    const loop = (now: number) => {
-      rafId = 0;
-      if (disposed) return;
-      const keepGoing = stepAndDraw(now);
-      if (keepGoing && !disposed) {
-        rafId = window.requestAnimationFrame(loop);
-      }
-    };
-
+    const fpsForMotion = (m: string) => (m === "vivid" ? 45 : 30);
+    const rafTask = registerRafTask(stepAndDraw, {
+      maxFps: fpsForMotion(useUiStore.getState().motion),
+    });
     const schedule = () => {
-      if (disposed || rafId !== 0) return;
-      rafId = window.requestAnimationFrame(loop);
+      if (!disposed) rafTask.wake();
     };
 
     remeasureRef.current = () => {
@@ -421,17 +515,33 @@ export function CoverSpectrumRing({
     };
     window.addEventListener("resize", onWinResize);
 
-    const unsubPlayer = usePlayerStore.subscribe(schedule);
-    const unsubUi = useUiStore.subscribe(schedule);
+    const unsubPlayer = usePlayerStore.subscribe((state, prev) => {
+      if (
+        state.playing !== prev.playing ||
+        state.currentTrack.cover_url !== prev.currentTrack.cover_url
+      ) {
+        schedule();
+      }
+    });
+    const unsubUi = useUiStore.subscribe((state, prev) => {
+      if (state.motion !== prev.motion) {
+        rafTask.setMaxFps(fpsForMotion(state.motion));
+        schedule();
+      } else if (state.theme !== prev.theme || state.visualStyle !== prev.visualStyle) {
+        schedule();
+      }
+    });
     const onVisibility = () => schedule();
     document.addEventListener("visibilitychange", onVisibility);
 
-    schedule();
+    if (usePlayerStore.getState().playing && !document.hidden) {
+      schedule();
+    }
 
     return () => {
       disposed = true;
       remeasureRef.current = null;
-      if (rafId !== 0) cancelAnimationFrame(rafId);
+      rafTask.dispose();
       unsubPlayer();
       unsubUi();
       document.removeEventListener("visibilitychange", onVisibility);

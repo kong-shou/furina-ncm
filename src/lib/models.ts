@@ -691,6 +691,8 @@ export interface AppSettings {
   auto_dive: boolean;
   motion: MotionTier;
   freeze_on_blur: boolean;
+  /** Cap global rAF animations, spectrum & WebGL loops at 30fps for lower CPU/GPU usage. */
+  fps_cap_30: boolean;
   sidebar_modules: SidebarModuleId[];
   quality: QualityLevel;
   audio_exclusive: boolean;
@@ -751,6 +753,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   auto_dive: true,
   motion: "ripple",
   freeze_on_blur: true,
+  fps_cap_30: false,
   sidebar_modules: [...SIDEBAR_MODULE_IDS],
   quality: "hires",
   audio_exclusive: false,

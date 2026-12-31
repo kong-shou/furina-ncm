@@ -396,44 +396,6 @@
   height: 12px;
 }
 
-.eq i {
-  display: block;
-  width: 2px;
-  border-radius: 1px;
-  background: var(--accent);
-  transform-origin: center bottom;
-  animation: eqBounce 900ms ease-in-out infinite;
-}
-
-.eq i:nth-child(1) {
-  height: 6px;
-  animation-delay: -240ms;
-}
-
-.eq i:nth-child(2) {
-  height: 11px;
-  animation-delay: -120ms;
-}
-
-.eq i:nth-child(3) {
-  height: 8px;
-  animation-delay: -360ms;
-}
-
-:global(:root[data-motion="calm"]) .eq i {
-  animation-play-state: paused;
-}
-
-@keyframes eqBounce {
-  0%,
-  100% {
-    transform: scaleY(0.45);
-  }
-  50% {
-    transform: scaleY(1);
-  }
-}
-
 .rowMain {
   display: flex;
   flex-direction: column;

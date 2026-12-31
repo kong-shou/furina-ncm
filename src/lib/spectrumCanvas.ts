@@ -255,13 +255,64 @@ export function readSpectrumPalette(el?: Element | null): SpectrumPalette {
   return cachedPalette;
 }
 
+let reducedMotionCached: boolean | null = null;
+let reducedMotionMatchMediaRef: typeof window.matchMedia | null = null;
+let reducedMotionMql: MediaQueryList | null = null;
+let reducedMotionListener: ((event: MediaQueryListEvent) => void) | null = null;
+
+/**
+ * Cached OS `prefers-reduced-motion: reduce` reader.
+ * Subscribes once to a single MediaQueryList `change` event instead of invoking
+ * `window.matchMedia(...)` on every animation frame (~14.75ms/5s at 240Hz).
+ */
 export function prefersReducedMotion(): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+  if (reducedMotionCached !== null && reducedMotionMatchMediaRef === window.matchMedia) {
+    return reducedMotionCached;
+  }
   try {
-    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reducedMotionMql && reducedMotionListener) {
+      if (typeof reducedMotionMql.removeEventListener === "function") {
+        reducedMotionMql.removeEventListener("change", reducedMotionListener);
+      } else if (typeof reducedMotionMql.removeListener === "function") {
+        reducedMotionMql.removeListener(reducedMotionListener);
+      }
+    }
+    const mql = window.matchMedia("(prefers-reduced-motion: reduce)");
+    reducedMotionMatchMediaRef = window.matchMedia;
+    reducedMotionMql = mql;
+    reducedMotionCached = Boolean(mql.matches);
+    reducedMotionListener = (event: MediaQueryListEvent) => {
+      reducedMotionCached = Boolean(event.matches);
+    };
+    if (typeof mql.addEventListener === "function") {
+      mql.addEventListener("change", reducedMotionListener);
+    } else if (typeof mql.addListener === "function") {
+      mql.addListener(reducedMotionListener);
+    }
+    return reducedMotionCached;
   } catch {
     return false;
   }
+}
+
+/** Test helper: detach cached MediaQueryList listener and clear cached reduced-motion state. */
+export function resetReducedMotionCache(): void {
+  if (reducedMotionMql && reducedMotionListener) {
+    try {
+      if (typeof reducedMotionMql.removeEventListener === "function") {
+        reducedMotionMql.removeEventListener("change", reducedMotionListener);
+      } else if (typeof reducedMotionMql.removeListener === "function") {
+        reducedMotionMql.removeListener(reducedMotionListener);
+      }
+    } catch {
+      // ignore cleanup errors in mock environments
+    }
+  }
+  reducedMotionCached = null;
+  reducedMotionMatchMediaRef = null;
+  reducedMotionMql = null;
+  reducedMotionListener = null;
 }
 
 /** Deterministic PRNG so stardust stays consistent across reloads. */

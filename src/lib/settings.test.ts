@@ -306,4 +306,14 @@ describe("settings · sanitizeSettings", () => {
       "linear"
     );
   });
+
+  it("defaults, falls back, and sanitizes fps_cap_30 boolean", () => {
+    expect(DEFAULT_SETTINGS.fps_cap_30).toBe(false);
+    expect(sanitizeSettings({}).fps_cap_30).toBe(false);
+    expect(sanitizeSettings({ fps_cap_30: undefined }).fps_cap_30).toBe(false);
+    expect(sanitizeSettings({ fps_cap_30: true }).fps_cap_30).toBe(true);
+    expect(sanitizeSettings({ fps_cap_30: false }).fps_cap_30).toBe(false);
+    expect(sanitizeSettings({ fps_cap_30: 1 as never }).fps_cap_30).toBe(true);
+    expect(sanitizeSettings({ fps_cap_30: 0 as never }).fps_cap_30).toBe(false);
+  });
 });

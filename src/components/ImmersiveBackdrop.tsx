@@ -8,7 +8,8 @@ import {
   type ImmersiveOrigin,
 } from "../lib/immersive";
 import { isSpatialMotionDisabled } from "../lib/motion";
-import { rgba } from "../lib/spectrumCanvas";
+import { registerRafTask } from "../lib/rafScheduler";
+import { rgba, spatialMotionAllowed } from "../lib/spectrumCanvas";
 import { usePlayerStore } from "../stores/player";
 import { useUiStore } from "../stores/ui";
 import styles from "./ImmersiveBackdrop.module.css";
@@ -31,16 +32,89 @@ interface ImmersiveBackdropProps {
  */
 export function ImmersiveBackdrop({ phase, flipSeq, origin }: ImmersiveBackdropProps) {
   const coverUrl = usePlayerStore((s) => s.currentTrack.cover_url);
+  const playing = usePlayerStore((s) => s.playing);
   const theme = useUiStore((s) => s.theme);
   const visualStyle = useUiStore((s) => s.visualStyle);
   const motion = useUiStore((s) => s.motion);
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const orb1Ref = useRef<HTMLSpanElement | null>(null);
+  const orb2Ref = useRef<HTMLSpanElement | null>(null);
+  const orb3Ref = useRef<HTMLSpanElement | null>(null);
   const animRef = useRef<Animation | null>(null);
   const [paletteTick, setPaletteTick] = useState(0);
 
   useEffect(() => {
     return subscribeCoverPalette(() => setPaletteTick((n) => n + 1));
   }, []);
+
+  // Gentle 12fps ambient orb drift via shared rafScheduler (eliminates 240Hz infinite CSS @keyframes
+  // on 78vmax layers in immersive mode; strictly 0 rAF when paused, hidden, or calm).
+  useEffect(() => {
+    let disposed = false;
+
+    const resetOrbs = () => {
+      for (const el of [orb1Ref.current, orb2Ref.current, orb3Ref.current]) {
+        if (!el) continue;
+        el.style.transform = "";
+        el.style.opacity = "";
+      }
+    };
+
+    const shouldDrift = () =>
+      playing &&
+      (typeof document === "undefined" || !document.hidden) &&
+      spatialMotionAllowed(useUiStore.getState().motion);
+
+    const step = (now: number) => {
+      if (disposed || !shouldDrift()) {
+        return false;
+      }
+      const o1 = orb1Ref.current;
+      const o2 = orb2Ref.current;
+      const o3 = orb3Ref.current;
+      if (!o1 && !o2 && !o3) return false;
+
+      if (o1) {
+        const w1 = 0.5 - 0.5 * Math.cos((now * Math.PI) / 20000);
+        o1.style.transform = `translate3d(${(5 * w1).toFixed(2)}vmax, ${(3.5 * w1).toFixed(2)}vmax, 0) scale(${(1 + 0.09 * w1).toFixed(4)})`;
+        o1.style.opacity = (0.88 + 0.12 * w1).toFixed(3);
+      }
+      if (o2) {
+        const w2 = 0.5 - 0.5 * Math.cos((now * Math.PI) / 24000);
+        o2.style.transform = `translate3d(${(-4.5 * w2).toFixed(2)}vmax, ${(-3.2 * w2).toFixed(2)}vmax, 0) scale(${(1.04 - 0.09 * w2).toFixed(4)})`;
+        o2.style.opacity = (0.82 + 0.18 * w2).toFixed(3);
+      }
+      if (o3) {
+        const w3 = 0.5 - 0.5 * Math.cos((now * Math.PI) / 17000);
+        o3.style.transform = `translate3d(${(-3 * w3).toFixed(2)}vmax, ${(4 * w3).toFixed(2)}vmax, 0) scale(${(0.96 + 0.12 * w3).toFixed(4)})`;
+        o3.style.opacity = (0.72 + 0.24 * w3).toFixed(3);
+      }
+      return true;
+    };
+
+    const rafTask = registerRafTask(step, { maxFps: 12 });
+    const sync = () => {
+      if (disposed) return;
+      if (shouldDrift()) {
+        rafTask.wake();
+      } else if (!spatialMotionAllowed(useUiStore.getState().motion)) {
+        resetOrbs();
+      }
+    };
+
+    sync();
+    const unsubUi = useUiStore.subscribe((state, prev) => {
+      if (state.motion !== prev.motion) sync();
+    });
+    document.addEventListener("visibilitychange", sync);
+
+    return () => {
+      disposed = true;
+      rafTask.dispose();
+      unsubUi();
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, [playing, motion]);
 
   useLayoutEffect(() => {
     const el = hostRef.current;
@@ -168,14 +242,15 @@ export function ImmersiveBackdrop({ phase, flipSeq, origin }: ImmersiveBackdropP
       className={styles.backdrop}
       style={vars}
       data-phase={phase}
+      data-playing={playing ? "true" : "false"}
       data-theme={theme}
       data-style={visualStyle}
       data-motion={motion}
       aria-hidden="true"
     >
-      <span className={`${styles.orb} ${styles.orbPrimary}`} />
-      <span className={`${styles.orb} ${styles.orbSecondary}`} />
-      <span className={`${styles.orb} ${styles.orbAccent}`} />
+      <span ref={orb1Ref} className={`${styles.orb} ${styles.orbPrimary}`} />
+      <span ref={orb2Ref} className={`${styles.orb} ${styles.orbSecondary}`} />
+      <span ref={orb3Ref} className={`${styles.orb} ${styles.orbAccent}`} />
       <span className={styles.veil} />
     </div>
   );

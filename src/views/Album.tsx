@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ArtistLinks } from "../components/ArtistLinks";
+import { PlayingBars } from "../components/PlayingBars";
 import { demoAlbumDetail } from "../lib/demoM2";
 import { isTauri } from "../lib/env";
 import {
@@ -350,11 +351,7 @@ export function Album({ id, seedName }: AlbumProps) {
                     <span className={styles.idx}>
                       <span className={styles.idxNum}>
                         {active && playing ? (
-                          <span className={styles.eq} aria-hidden="true">
-                            <i />
-                            <i />
-                            <i />
-                          </span>
+                          <PlayingBars playing={playing} />
                         ) : (
                           String(index + 1).padStart(2, "0")
                         )}

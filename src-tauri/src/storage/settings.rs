@@ -44,6 +44,7 @@ pub const SETTING_KEYS: &[&str] = &[
     "spectrum_release_ms",
     "spectrum_gain",
     "spectrum_smooth3tap",
+    "fps_cap_30",
 ];
 
 /// Schema marker for `sidebar_modules`:
@@ -149,6 +150,7 @@ pub fn settings_to_kv(settings: &AppSettings) -> Vec<(String, String)> {
             "spectrum_smooth3tap",
             Value::from(settings.spectrum_smooth3tap),
         ),
+        ("fps_cap_30", Value::from(settings.fps_cap_30)),
     ];
     pairs
         .into_iter()
@@ -333,6 +335,11 @@ pub fn apply_settings_kv(base: &mut AppSettings, rows: &[(String, String)]) {
                     base.spectrum_smooth3tap = b;
                 }
             }
+            "fps_cap_30" => {
+                if let Some(b) = value.as_bool() {
+                    base.fps_cap_30 = b;
+                }
+            }
             _ => {}
         }
     }
@@ -427,6 +434,7 @@ mod tests {
         assert!((s.spectrum_release_ms - 75.0).abs() < 1e-9);
         assert!((s.spectrum_gain - 1.25).abs() < 1e-9);
         assert!(!s.spectrum_smooth3tap);
+        assert!(!s.fps_cap_30);
     }
 
     #[test]
@@ -477,6 +485,7 @@ mod tests {
             spectrum_release_ms: 110.0,
             spectrum_gain: 1.6,
             spectrum_smooth3tap: true,
+            fps_cap_30: true,
         };
 
         let db = Db::open_in_memory().unwrap();
@@ -525,6 +534,7 @@ mod tests {
         assert!((loaded.spectrum_release_ms - 110.0).abs() < 1e-9);
         assert!((loaded.spectrum_gain - 1.6).abs() < 1e-9);
         assert!(loaded.spectrum_smooth3tap);
+        assert!(loaded.fps_cap_30);
     }
 
     #[test]
@@ -546,6 +556,7 @@ mod tests {
         assert!((loaded.spectrum_release_ms - 75.0).abs() < 1e-9);
         assert!((loaded.spectrum_gain - 1.25).abs() < 1e-9);
         assert!(!loaded.spectrum_smooth3tap);
+        assert!(!loaded.fps_cap_30);
         // Corrupted rows are ignored rather than fatal.
         let mut s = AppSettings::default();
         apply_settings_kv(
@@ -596,6 +607,51 @@ mod tests {
         assert!((legacy.spectrum_release_ms - 75.0).abs() < 1e-9);
         assert!((legacy.spectrum_gain - 1.25).abs() < 1e-9);
         assert!(!legacy.spectrum_smooth3tap);
+        assert!(!legacy.fps_cap_30);
+    }
+
+    #[test]
+    fn fps_cap_30_defaults_false_roundtrips_and_legacy_missing_key_is_false() {
+        assert!(!AppSettings::default().fps_cap_30);
+        assert!(SETTING_KEYS.contains(&"fps_cap_30"));
+
+        // Legacy DB rows without fps_cap_30 fall back safely to false.
+        let db = Db::open_in_memory().unwrap();
+        db.set_setting("theme", "\"deep\"").unwrap();
+        db.set_setting("freeze_on_blur", "false").unwrap();
+        let legacy = load_settings(&db).unwrap();
+        assert_eq!(legacy.theme, "deep");
+        assert!(!legacy.freeze_on_blur);
+        assert!(!legacy.fps_cap_30);
+
+        // true is written as its own key and round-trips through SQLite.
+        let enabled = AppSettings {
+            fps_cap_30: true,
+            ..AppSettings::default()
+        };
+        let kv = settings_to_kv(&enabled);
+        assert!(kv.iter().any(|(k, v)| k == "fps_cap_30" && v == "true"));
+        let saved = save_settings(&db, enabled).unwrap();
+        assert!(saved.fps_cap_30);
+        assert!(load_settings(&db).unwrap().fps_cap_30);
+
+        // Saving false persists the toggle back off and loads false.
+        let saved_off = save_settings(&db, AppSettings::default()).unwrap();
+        assert!(!saved_off.fps_cap_30);
+        assert!(!load_settings(&db).unwrap().fps_cap_30);
+
+        // Wrong-typed/malformed row is ignored, keeping the field unchanged.
+        let mut s = AppSettings::default();
+        apply_settings_kv(&mut s, &[("fps_cap_30".into(), "\"yes\"".into())]);
+        assert!(!s.fps_cap_30);
+
+        // Legacy settings JSON missing the new field defaults to false; explicit true parses.
+        let missing_json: AppSettings =
+            serde_json::from_str(r#"{"theme":"deep"}"#).unwrap();
+        assert!(!missing_json.fps_cap_30);
+        let explicit_true: AppSettings =
+            serde_json::from_str(r#"{"theme":"deep","fps_cap_30":true}"#).unwrap();
+        assert!(explicit_true.fps_cap_30);
     }
 
     #[test]

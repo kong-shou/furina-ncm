@@ -356,6 +356,9 @@ pub struct AppSettings {
     pub spectrum_gain: f64,
     /// Optional 3-tap single-bar smoothing (`[0.10, 0.80, 0.10]`, default `false`).
     pub spectrum_smooth3tap: bool,
+    /// Frontend 30fps power-saving frame cap (`fps_cap_30`, default `false`).
+    #[serde(default)]
+    pub fps_cap_30: bool,
 }
 
 impl Default for AppSettings {
@@ -395,6 +398,7 @@ impl Default for AppSettings {
             spectrum_release_ms: 75.0,
             spectrum_gain: 1.25,
             spectrum_smooth3tap: false,
+            fps_cap_30: false,
         }
     }
 }
@@ -644,4 +648,29 @@ pub struct CloudUploadTask {
     pub song_id: u64,
     pub error: Option<String>,
     pub updated_at: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fps_cap_30_defaults_false_and_serde_roundtrips() {
+        assert!(!AppSettings::default().fps_cap_30);
+
+        // Missing field (legacy frontend payload / persisted config) deserializes as false.
+        let missing: AppSettings = serde_json::from_str(r#"{"theme":"deep"}"#).unwrap();
+        assert!(!missing.fps_cap_30);
+
+        // Explicit true survives serialization and deserialization under the exact key name.
+        let enabled = AppSettings {
+            fps_cap_30: true,
+            ..AppSettings::default()
+        };
+        let json = serde_json::to_value(&enabled).unwrap();
+        assert_eq!(json.get("fps_cap_30").and_then(|v| v.as_bool()), Some(true));
+        let parsed: AppSettings = serde_json::from_value(json).unwrap();
+        assert!(parsed.fps_cap_30);
+        assert_eq!(parsed, enabled);
+    }
 }

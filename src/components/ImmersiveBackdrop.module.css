@@ -6,6 +6,10 @@
   pointer-events: none;
   /* Transparent host so native OceanBackdrop WebGL2 water & Flat theme canvas shine directly through */
   background: transparent;
+}
+
+.backdrop[data-phase="entering"],
+.backdrop[data-phase="exiting"] {
   will-change: clip-path, opacity;
 }
 
@@ -14,8 +18,7 @@
   position: absolute;
   border-radius: 50%;
   pointer-events: none;
-  will-change: transform, opacity;
-  transition: background 600ms ease, opacity 500ms ease;
+  transition: background 600ms ease;
 }
 
 .orbPrimary {
@@ -29,7 +32,7 @@
     var(--imm-glow, rgba(58, 147, 255, 0.12)) 36%,
     transparent 70%
   );
-  animation: orbDriftPrimary 20s ease-in-out infinite alternate;
+  opacity: 0.92;
 }
 
 .orbSecondary {
@@ -42,7 +45,7 @@
     var(--imm-orb-2, rgba(31, 143, 168, 0.2)) 0%,
     transparent 68%
   );
-  animation: orbDriftSecondary 24s ease-in-out infinite alternate;
+  opacity: 0.88;
 }
 
 .orbAccent {
@@ -55,7 +58,7 @@
     var(--imm-orb-3, rgba(222, 192, 124, 0.16)) 0%,
     transparent 66%
   );
-  animation: orbDriftAccent 17s ease-in-out infinite alternate;
+  opacity: 0.82;
 }
 
 /* Light readability veil: preserves native Ocean water / Flat canvas while keeping lyrics crisp */
@@ -88,52 +91,11 @@
   opacity: 0.65;
 }
 
-@keyframes orbDriftPrimary {
-  0% {
-    transform: translate3d(0, 0, 0) scale(1);
-    opacity: 0.88;
-  }
-  100% {
-    transform: translate3d(5vmax, 3.5vmax, 0) scale(1.09);
-    opacity: 1;
-  }
-}
-
-@keyframes orbDriftSecondary {
-  0% {
-    transform: translate3d(0, 0, 0) scale(1.04);
-    opacity: 0.82;
-  }
-  100% {
-    transform: translate3d(-4.5vmax, -3.2vmax, 0) scale(0.95);
-    opacity: 1;
-  }
-}
-
-@keyframes orbDriftAccent {
-  0% {
-    transform: translate3d(0, 0, 0) scale(0.96);
-    opacity: 0.72;
-  }
-  100% {
-    transform: translate3d(-3vmax, 4vmax, 0) scale(1.08);
-    opacity: 0.96;
-  }
-}
-
-.backdrop[data-motion="calm"] .orb {
-  animation: none;
-}
-
 .backdrop[data-motion="calm"] {
   transition: opacity 120ms ease;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .orb {
-    animation: none;
-  }
-
   .backdrop {
     transition: opacity 120ms ease;
   }

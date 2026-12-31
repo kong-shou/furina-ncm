@@ -50,6 +50,9 @@
     0 -10px 34px rgba(168, 232, 255, 0.82),
     0 10px 40px rgba(8, 42, 84, 0.35);
   opacity: 0;
+}
+
+.diveOverlay[data-active="true"] .diveWave {
   will-change: top, opacity;
 }
 

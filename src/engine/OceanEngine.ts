@@ -1,3 +1,5 @@
+import { getGlobalMaxFps } from "../lib/rafScheduler";
+
 export type WaterTheme = "shallows" | "deep";
 export type TimeOfDay = "dawn" | "day" | "sunset" | "night";
 export type WeatherKind = "clear" | "cloudy" | "rain" | "starry";
@@ -93,6 +95,7 @@ export class OceanEngine {
   private uSamplers: (WebGLUniformLocation | null)[] = [];
 
   private rafId: number | null = null;
+  private sleepTimerId: number | null = null;
   private lastFrameTs = 0;
   private elapsed = 2.2;
   private running = false;
@@ -126,12 +129,19 @@ export class OceanEngine {
   }
 
   private getScale(): number {
-    if (this.motion === "calm") return 0.9;
-    return 1.0;
+    if (this.motion === "calm") return 0.4;
+    if (this.motion === "vivid") return 0.6;
+    return 0.5;
+  }
+
+  private getTargetFps(): number {
+    const baseFps = 30;
+    const cap = getGlobalMaxFps();
+    return cap !== null ? Math.min(baseFps, cap) : baseFps;
   }
 
   private getTargetIntervalMs(): number {
-    return this.motion === "vivid" ? 1000 / 60 : 1000 / 30;
+    return 1000 / this.getTargetFps();
   }
 
   private createFallbackTex(unit: number, repeat: boolean): WebGLTexture | null {
@@ -1019,10 +1029,38 @@ export class OceanEngine {
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
 
+  private cancelFrameSchedule(): void {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    if (this.sleepTimerId !== null) {
+      window.clearTimeout(this.sleepTimerId);
+      this.sleepTimerId = null;
+    }
+  }
+
+  private scheduleNextTick(now: number, interval: number): void {
+    if (!this.running || this.rafId !== null || this.sleepTimerId !== null) return;
+    const remaining = this.lastFrameTs + interval - now;
+    if (remaining > 8) {
+      const delay = Math.max(1, Math.floor(remaining - 2));
+      this.sleepTimerId = window.setTimeout(() => {
+        this.sleepTimerId = null;
+        if (this.running && this.rafId === null) {
+          this.rafId = requestAnimationFrame(this.tick);
+        }
+      }, delay);
+      return;
+    }
+    this.rafId = requestAnimationFrame(this.tick);
+  }
+
   private tick = (ts: number): void => {
+    this.rafId = null;
     if (!this.running) return;
     const interval = this.getTargetIntervalMs();
-    if (ts - this.lastFrameTs >= interval - 1) {
+    if (ts - this.lastFrameTs >= interval - 2.5) {
       const dt = Math.min((ts - (this.lastFrameTs || ts)) / 1000, 0.1);
       this.lastFrameTs = ts;
       this.elapsed += dt;
@@ -1035,7 +1073,7 @@ export class OceanEngine {
         this.emitStats();
       }
     }
-    this.rafId = requestAnimationFrame(this.tick);
+    this.scheduleNextTick(ts, interval);
   };
 
   private syncLoop(): void {
@@ -1053,8 +1091,7 @@ export class OceanEngine {
     } else if (!shouldRun && this.running) {
       this.running = false;
       this.currentFps = 0;
-      if (this.rafId !== null) cancelAnimationFrame(this.rafId);
-      this.rafId = null;
+      this.cancelFrameSchedule();
     }
   }
 
@@ -1062,7 +1099,7 @@ export class OceanEngine {
     if (!this.onStats) return;
     const scale = this.getScale();
     this.onStats({
-      fps: this.running ? this.currentFps || (this.motion === "vivid" ? 60 : 30) : 0,
+      fps: this.running ? this.currentFps || this.getTargetFps() : 0,
       frozen: this.frozenByBlur || this.frozenByVisibility || this.motion === "calm",
       res: `${this.canvas.width}×${this.canvas.height}`,
       scale: `${scale.toFixed(2)}x`,
@@ -1072,7 +1109,7 @@ export class OceanEngine {
   public destroy(): void {
     this.destroyed = true;
     this.running = false;
-    if (this.rafId !== null) cancelAnimationFrame(this.rafId);
+    this.cancelFrameSchedule();
     if (this.blurTimer !== null) window.clearTimeout(this.blurTimer);
     window.removeEventListener("resize", this.onResize);
     window.removeEventListener("blur", this.onBlur);

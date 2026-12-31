@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { MotionTier, OceanStats, TimeOfDay, WaterTheme, WeatherKind } from "../engine/OceanEngine";
+import { syncDarkThemeCache } from "../lib/coverPalette";
 import type { SalonMemberId, VisualStyle } from "../lib/models";
 import { computeNavDirection, type NavDirection } from "../lib/motion";
 import {
@@ -167,6 +168,7 @@ export const useUiStore = create<UiState>((set) => ({
   setSalonMember: (salonMember) => set({ salonMember }),
   setTheme: (theme) => {
     setRootData("theme", theme);
+    syncDarkThemeCache(theme === "deep");
     set({ theme });
   },
   setTimeOfDay: (timeOfDay) => {

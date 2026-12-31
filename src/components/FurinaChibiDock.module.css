@@ -74,22 +74,8 @@
   pointer-events: none;
 }
 
-.dock[data-playing="true"] .art {
-  animation: chibiBeat 1.15s ease-in-out infinite;
-}
-
 .dock[data-poked="true"] .art {
   animation: chibiHop 380ms var(--ease-water);
-}
-
-@keyframes chibiBeat {
-  0%,
-  100% {
-    transform: translateY(0) rotate(0deg);
-  }
-  50% {
-    transform: translateY(-3px) rotate(-1.6deg);
-  }
 }
 
 @keyframes chibiHop {

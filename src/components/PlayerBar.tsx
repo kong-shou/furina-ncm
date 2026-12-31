@@ -16,6 +16,7 @@ import { isTauri } from "../lib/env";
 import { getSalonMember, nextSalonMember } from "../lib/furinaFlat";
 import { HEART_MODE_INFO, launchHeartMode } from "../lib/heartMode";
 import { interpolatePositionMs } from "../lib/lyric";
+import { registerRafTask } from "../lib/rafScheduler";
 import {
   formatDuration,
   isLosslessGrade,
@@ -233,8 +234,6 @@ export function PlayerBar() {
   const queue = usePlayerStore((s) => s.queue);
   const queueKind = usePlayerStore((s) => s.queueKind);
   const durationMs = usePlayerStore((s) => s.durationMs);
-  const positionMs = usePlayerStore((s) => s.positionMs);
-  const hostTimestampMs = usePlayerStore((s) => s.hostTimestampMs);
   const mpvLoaded = usePlayerStore((s) => s.mpvLoaded);
   const audioEngine = usePlayerStore((s) => s.audioEngine);
   const streamError = usePlayerStore((s) => s.streamError);
@@ -812,7 +811,8 @@ export function PlayerBar() {
   }, [queueOpen, trackId, mode]);
 
   useEffect(() => {
-    let rafId = 0;
+    let lastRatioStr = "";
+    let lastKnobStr = "";
 
     const syncTrackWidth = () => {
       if (progressRef.current) {
@@ -834,13 +834,19 @@ export function PlayerBar() {
         Date.now()
       );
       const ratio = s.durationMs > 0 ? Math.min(1, Math.max(0, pos / s.durationMs)) : 0;
-      if (fillRef.current) {
-        fillRef.current.style.transform = `scaleX(${ratio.toFixed(4)})`;
+      const ratioStr = ratio.toFixed(4);
+      if (fillRef.current && ratioStr !== lastRatioStr) {
+        lastRatioStr = ratioStr;
+        fillRef.current.style.transform = `scaleX(${ratioStr})`;
       }
       if (knobRef.current) {
         const w = trackWidthRef.current || progressRef.current?.clientWidth || 0;
         if (w > 0) {
-          knobRef.current.style.transform = `translate3d(${(ratio * w).toFixed(1)}px, 0, 0)`;
+          const knobStr = (ratio * w).toFixed(1);
+          if (knobStr !== lastKnobStr) {
+            lastKnobStr = knobStr;
+            knobRef.current.style.transform = `translate3d(${knobStr}px, 0, 0)`;
+          }
         }
       }
       const sec = Math.floor(pos / 1000);
@@ -851,12 +857,18 @@ export function PlayerBar() {
           progressRef.current.setAttribute("aria-valuenow", String(Math.round(pos)));
         }
       }
+      return s.playing && !document.hidden;
     };
+
+    // Progress track moves < 0.3px/frame; 20fps on consolidated rAF stays crisp while minimizing CPU.
+    // Immediate seeks/drags still paint synchronously via store subscription below.
+    const rafTask = registerRafTask(() => paint(), { maxFps: 20 });
 
     let ro: ResizeObserver | null = null;
     if (progressRef.current && typeof ResizeObserver !== "undefined") {
       ro = new ResizeObserver(() => {
         syncTrackWidth();
+        lastKnobStr = "";
         paint();
       });
       ro.observe(progressRef.current);
@@ -864,36 +876,39 @@ export function PlayerBar() {
 
     lastSecRef.current = -1;
     paint();
-    if (playing) {
-      const loop = () => {
-        paint();
-        if (!document.hidden) {
-          rafId = requestAnimationFrame(loop);
-        } else {
-          rafId = 0;
-        }
-      };
-      if (!document.hidden) {
-        rafId = requestAnimationFrame(loop);
-      }
+    if (playing && !document.hidden) {
+      rafTask.wake();
     }
-    const onVisibility = () => {
-      if (!document.hidden && playing && rafId === 0) {
+
+    const unsubProgress = usePlayerStore.subscribe((state, prev) => {
+      if (
+        state.playing !== prev.playing ||
+        state.positionMs !== prev.positionMs ||
+        state.hostTimestampMs !== prev.hostTimestampMs ||
+        state.durationMs !== prev.durationMs ||
+        state.playbackRate !== prev.playbackRate
+      ) {
         paint();
-        rafId = requestAnimationFrame(function resume() {
-          paint();
-          if (!document.hidden) rafId = requestAnimationFrame(resume);
-          else rafId = 0;
-        });
+        if (state.playing && !document.hidden) {
+          rafTask.wake();
+        }
+      }
+    });
+
+    const onVisibility = () => {
+      if (!document.hidden) {
+        paint();
+        if (usePlayerStore.getState().playing) rafTask.wake();
       }
     };
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       document.removeEventListener("visibilitychange", onVisibility);
+      unsubProgress();
       ro?.disconnect();
-      cancelAnimationFrame(rafId);
+      rafTask.dispose();
     };
-  }, [playing, trackId, durationMs, positionMs, hostTimestampMs, playbackRate, isFlat]);
+  }, [playing, trackId, durationMs, playbackRate, isFlat]);
 
   useEffect(() => {
     if (volume > 0.02) earlierVolumeRef.current = volume;
@@ -1358,7 +1373,7 @@ export function PlayerBar() {
               aria-label="播放进度（点击或左右方向键跳转）"
               aria-valuemin={0}
               aria-valuemax={durationMs}
-              aria-valuenow={positionMs}
+              aria-valuenow={0}
               onPointerDown={() => setIsSeeking(true)}
               onPointerUp={() => setIsSeeking(false)}
               onPointerCancel={() => setIsSeeking(false)}

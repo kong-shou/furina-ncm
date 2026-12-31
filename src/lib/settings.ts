@@ -380,6 +380,7 @@ export function sanitizeSettings(input: Partial<AppSettings>): AppSettings {
     auto_dive: Boolean(merged.auto_dive),
     motion,
     freeze_on_blur: Boolean(merged.freeze_on_blur),
+    fps_cap_30: Boolean(merged.fps_cap_30),
     sidebar_modules,
     quality,
     audio_exclusive: Boolean(merged.audio_exclusive),

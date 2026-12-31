@@ -23,6 +23,7 @@ import {
   validateHotkeys,
 } from "../lib/settings";
 import { pushSpectrumParams } from "../lib/spectrumBridge";
+import { setGlobalMaxFps } from "../lib/rafScheduler";
 import { useUiStore } from "./ui";
 
 const DEMO_DEVICE_CATALOG: { id: string; label: string; driver: string; is_auto: boolean }[] = [
@@ -109,6 +110,7 @@ function settingsPayload(state: SettingsState): AppSettings {
     auto_dive: state.auto_dive,
     motion: state.motion,
     freeze_on_blur: state.freeze_on_blur,
+    fps_cap_30: state.fps_cap_30,
     sidebar_modules: [...state.sidebar_modules],
     quality: state.quality,
     audio_exclusive: state.audio_exclusive,
@@ -156,6 +158,7 @@ export function applySettingsRuntime(
   ui.setTimeOfDay(time);
   ui.setWeather(settings.weather);
   ui.setMotion(settings.motion);
+  setGlobalMaxFps(settings.fps_cap_30 ? 30 : null);
   if (opts.animateTheme && ui.theme !== theme) {
     requestThemeSwitch(theme);
   } else {
@@ -284,6 +287,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
           const merged = mergeLoaded(saved);
           set({ ...merged, saving: false, savedAt: Date.now() });
           applyAppearanceToDocument(merged);
+          setGlobalMaxFps(merged.fps_cap_30 ? 30 : null);
           return true;
         } catch (err) {
           if (epoch !== settingsEpoch) return false;

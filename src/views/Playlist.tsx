@@ -3,6 +3,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { AlbumLink } from "../components/AlbumLink";
 import { ArtistLinks } from "../components/ArtistLinks";
 import { FurinaEmptyState } from "../components/FurinaEmptyState";
+import { PlayingBars } from "../components/PlayingBars";
 import { useAnimatedPresence } from "../hooks/useAnimatedPresence";
 import { useSlidingIndicator } from "../hooks/useSlidingIndicator";
 import { MOTION_DURATIONS } from "../lib/motion";
@@ -943,11 +944,7 @@ export function Playlist({ mode }: PlaylistProps) {
                       <>
                         <span className={styles.idxNum}>
                           {active && playing ? (
-                            <span className={styles.eq} aria-hidden="true">
-                              <i />
-                              <i />
-                              <i />
-                            </span>
+                            <PlayingBars playing={playing} />
                           ) : (
                             String(vRow.index + 1).padStart(2, "0")
                           )}

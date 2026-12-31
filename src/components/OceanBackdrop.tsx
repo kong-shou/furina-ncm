@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import { OceanEngine, type MainRectNorm, type WaterTheme } from "../engine/OceanEngine";
 import { registerThemeSwitchHandler, requestThemeSwitch } from "../lib/themeTransition";
+import { useSettingsStore } from "../stores/settings";
 import { useUiStore } from "../stores/ui";
 import styles from "./OceanBackdrop.module.css";
 
@@ -60,7 +61,11 @@ export function OceanBackdrop() {
       motion: initial.motion,
       autoFreeze: initial.freezeOnBlur,
       mainRect: measureMainRect() ?? undefined,
-      onStats: (stats) => useUiStore.getState().setStats(stats),
+      onStats: (stats) => {
+        if (useSettingsStore.getState().show_perf_overlay) {
+          useUiStore.getState().setStats(stats);
+        }
+      },
     });
     engineRef.current = engine;
 

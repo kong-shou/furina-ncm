@@ -21,7 +21,6 @@
   background: currentColor;
   transform-origin: center bottom;
   transform: scaleY(0.28);
-  transition: transform var(--dur-ui) var(--ease-water-flow);
 }
 
 .bar:nth-child(2) {
@@ -32,61 +31,7 @@
   transform: scaleY(0.32);
 }
 
-.bars[data-playing="true"] .bar {
-  will-change: transform;
-}
-
-.bars[data-playing="true"] .bar:nth-child(1) {
-  animation: eqBarA 920ms var(--ease-water-glide) infinite alternate;
-}
-
-.bars[data-playing="true"] .bar:nth-child(2) {
-  animation: eqBarB 760ms var(--ease-water-glide) infinite alternate;
-}
-
-.bars[data-playing="true"] .bar:nth-child(3) {
-  animation: eqBarC 1040ms var(--ease-water-glide) infinite alternate;
-}
-
-@keyframes eqBarA {
-  0% {
-    transform: scaleY(0.26);
-  }
-  50% {
-    transform: scaleY(0.88);
-  }
-  100% {
-    transform: scaleY(0.42);
-  }
-}
-
-@keyframes eqBarB {
-  0% {
-    transform: scaleY(0.5);
-  }
-  55% {
-    transform: scaleY(1);
-  }
-  100% {
-    transform: scaleY(0.34);
-  }
-}
-
-@keyframes eqBarC {
-  0% {
-    transform: scaleY(0.32);
-  }
-  45% {
-    transform: scaleY(0.76);
-  }
-  100% {
-    transform: scaleY(0.94);
-  }
-}
-
 :global(:root[data-motion="calm"]) .bars[data-playing="true"] .bar {
-  animation: none;
-  will-change: auto;
   transform: scaleY(0.65);
 }
 

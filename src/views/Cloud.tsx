@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { FurinaEmptyState } from "../components/FurinaEmptyState";
+import { PlayingBars } from "../components/PlayingBars";
 import { useAnimatedPresence } from "../hooks/useAnimatedPresence";
 import { MOTION_DURATIONS } from "../lib/motion";
 import {
@@ -455,11 +456,7 @@ export function Cloud() {
                   >
                     <span className={styles.rowIdx}>
                       {isCurrent && playing ? (
-                        <span className={styles.playingBars} aria-label="正在播放">
-                          <i />
-                          <i />
-                          <i />
-                        </span>
+                        <PlayingBars playing={playing} />
                       ) : (
                         String(index + 1).padStart(2, "0")
                       )}

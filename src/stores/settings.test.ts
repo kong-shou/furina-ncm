@@ -13,6 +13,7 @@ import {
   type EqConfig,
 } from "../lib/models";
 import { pushSpectrumParams } from "../lib/spectrumBridge";
+import { getGlobalMaxFps, setGlobalMaxFps } from "../lib/rafScheduler";
 import { useSettingsStore } from "./settings";
 
 function setTauriEnv(on: boolean): void {
@@ -220,5 +221,60 @@ describe("settings store · spectrum DSP params sync", () => {
     useSettingsStore.getState().update({ spectrum_gamma: 2.5 });
     expect(useSettingsStore.getState().spectrum_gamma).toBe(2.5);
     expect(invokeMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("settings store · fps_cap_30 runtime sync", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    invokeMock.mockReset();
+    setGlobalMaxFps(null);
+    setTauriEnv(true);
+    resetStoreState();
+  });
+
+  afterEach(() => {
+    setGlobalMaxFps(null);
+    vi.useRealTimers();
+    setTauriEnv(false);
+  });
+
+  it("applies setGlobalMaxFps(30 | null) immediately on hydrate, update, and reset", async () => {
+    const stored = { ...defaultsPayload(), fps_cap_30: true };
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_settings") return stored;
+      if (cmd === "reset_settings") return defaultsPayload();
+      if (cmd === "list_audio_devices") return demoDeviceSnapshot();
+      if (cmd === "save_settings") return { ...defaultsPayload(), fps_cap_30: useSettingsStore.getState().fps_cap_30 };
+      return null;
+    });
+
+    await useSettingsStore.getState().hydrate();
+    expect(useSettingsStore.getState().fps_cap_30).toBe(true);
+    expect(getGlobalMaxFps()).toBe(30);
+
+    useSettingsStore.getState().update({ fps_cap_30: false });
+    expect(useSettingsStore.getState().fps_cap_30).toBe(false);
+    expect(getGlobalMaxFps()).toBeNull();
+
+    useSettingsStore.getState().update({ fps_cap_30: true });
+    expect(getGlobalMaxFps()).toBe(30);
+
+    await useSettingsStore.getState().reset(false);
+    expect(useSettingsStore.getState().fps_cap_30).toBe(false);
+    expect(getGlobalMaxFps()).toBeNull();
+  });
+
+  it("applies fps_cap_30 immediately in browser preview mode without Tauri invoke", async () => {
+    setTauriEnv(false);
+    invokeMock.mockClear();
+
+    useSettingsStore.getState().update({ fps_cap_30: true });
+    expect(useSettingsStore.getState().fps_cap_30).toBe(true);
+    expect(getGlobalMaxFps()).toBe(30);
+    expect(invokeMock).not.toHaveBeenCalled();
+
+    useSettingsStore.getState().update({ fps_cap_30: false });
+    expect(getGlobalMaxFps()).toBeNull();
   });
 });

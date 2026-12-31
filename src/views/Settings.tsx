@@ -251,6 +251,7 @@ export function Settings() {
     DEFAULT_SPECTRUM_PARAMS
   );
   const freezeOnBlur = useSettingsStore((s) => s.freeze_on_blur);
+  const fpsCap30 = useSettingsStore((s) => s.fps_cap_30);
   const sidebarModules = useSettingsStore((s) => s.sidebar_modules);
   const quality = useSettingsStore((s) => s.quality);
   const audioExclusive = useSettingsStore((s) => s.audio_exclusive);
@@ -741,6 +742,19 @@ export function Settings() {
                 </div>
               </div>
             ) : null}
+            <div className={styles.row} data-setting="fps-cap-30">
+              <span className={styles.label}>
+                限制 30 fps
+                <span className={styles.hint}>
+                  将频谱与界面动效上限锁定为 30 fps，进一步降低高刷屏 CPU 与 GPU 占用
+                </span>
+              </span>
+              <Switch
+                label="限制 30 fps"
+                checked={fpsCap30}
+                onChange={(v) => update({ fps_cap_30: v })}
+              />
+            </div>
             <div className={styles.row}>
               <span className={styles.label}>
                 失焦 3 秒自动冻结

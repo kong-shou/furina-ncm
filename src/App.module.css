@@ -28,7 +28,6 @@
   transition:
     opacity 300ms cubic-bezier(0.22, 1, 0.36, 1),
     transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: opacity, transform;
 }
 
 .shell[data-hide-chrome="true"] .sidebar,
@@ -37,6 +36,13 @@
   opacity: 0;
   pointer-events: none;
   transform: scale(0.985);
+}
+
+/* 沉浸播放页遮挡主界面时，暂停隐藏区域内一切循环 CSS 动画（Chibi 摇晃 / 列表 EQ 跳动等） */
+.shell[data-hide-chrome="true"] .sidebar *,
+.shell[data-hide-chrome="true"] .topbar *,
+.shell[data-hide-chrome="true"] .main * {
+  animation-play-state: paused !important;
 }
 
 :global(:root[data-motion="calm"]) .sidebar,

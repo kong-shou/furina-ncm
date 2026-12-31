@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AlbumLink } from "../components/AlbumLink";
 import { ArtistLinks } from "../components/ArtistLinks";
+import { PlayingBars } from "../components/PlayingBars";
 import {
   demoArtistAlbums,
   demoArtistDetail,
@@ -400,11 +401,7 @@ export function Artist({ id, seedName }: ArtistProps) {
                   >
                     <span className={styles.idx}>
                       {active && playing ? (
-                        <span className={styles.eq} aria-hidden="true">
-                          <i />
-                          <i />
-                          <i />
-                        </span>
+                        <PlayingBars playing={playing} />
                       ) : (
                         String(index + 1).padStart(2, "0")
                       )}

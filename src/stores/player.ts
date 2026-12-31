@@ -282,7 +282,20 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
 
     applySnapshot: (snap) => {
       const current = get().currentTrack;
-      const nextTrack = snap.current_track ?? current;
+      const incoming = snap.current_track;
+      const sameTrack =
+        !incoming ||
+        (incoming.id === current.id &&
+          incoming.title === current.title &&
+          incoming.artist === current.artist &&
+          incoming.album === current.album &&
+          incoming.album_id === current.album_id &&
+          incoming.cover_url === current.cover_url &&
+          incoming.liked === current.liked &&
+          incoming.quality_label === current.quality_label &&
+          incoming.duration_ms === current.duration_ms &&
+          incoming.fee === current.fee);
+      const nextTrack = sameTrack ? current : incoming;
       const audioEngine: AudioEngineKind = snap.mpv_loaded
         ? "libmpv"
         : isTauri()
@@ -294,26 +307,38 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         webAudioFallback.setPlaying(false);
       }
       const receivedAt = Date.now();
-      set((prev) => ({
-        playing: snap.playing,
-        positionMs: snap.position_ms,
-        hostTimestampMs: snap.host_timestamp_ms || receivedAt,
-        durationMs: snap.duration_ms || nextTrack.duration_ms || 0,
-        mpvLoaded: snap.mpv_loaded,
-        audioEngine,
-        streamError: snap.stream_error ?? null,
-        streamLevel: snap.stream_level ?? null,
-        volume: typeof snap.volume === "number" ? snap.volume : prev.volume,
-        playbackRate:
-          typeof snap.playback_rate === "number"
-            ? clampPlaybackSpeed(snap.playback_rate)
-            : prev.playbackRate,
-        mode: snap.mode ?? prev.mode,
-        queueKind: snap.queue_kind ?? prev.queueKind,
-        currentTrack: nextTrack,
-        sleepTimer: snap.sleep_timer ?? prev.sleepTimer,
-        sleepTimerSyncedAtMs: snap.sleep_timer ? receivedAt : prev.sleepTimerSyncedAtMs,
-      }));
+      set((prev) => {
+        const incTimer = snap.sleep_timer;
+        const prevTimer = prev.sleepTimer;
+        const sameTimer =
+          !incTimer ||
+          (incTimer.active === prevTimer.active &&
+            incTimer.duration_minutes === prevTimer.duration_minutes &&
+            incTimer.finish_current_track === prevTimer.finish_current_track &&
+            incTimer.waiting_track_end === prevTimer.waiting_track_end &&
+            incTimer.target_timestamp_ms === prevTimer.target_timestamp_ms &&
+            incTimer.remaining_ms === prevTimer.remaining_ms);
+        return {
+          playing: snap.playing,
+          positionMs: snap.position_ms,
+          hostTimestampMs: snap.host_timestamp_ms || receivedAt,
+          durationMs: snap.duration_ms || nextTrack.duration_ms || 0,
+          mpvLoaded: snap.mpv_loaded,
+          audioEngine,
+          streamError: snap.stream_error ?? null,
+          streamLevel: snap.stream_level ?? null,
+          volume: typeof snap.volume === "number" ? snap.volume : prev.volume,
+          playbackRate:
+            typeof snap.playback_rate === "number"
+              ? clampPlaybackSpeed(snap.playback_rate)
+              : prev.playbackRate,
+          mode: snap.mode ?? prev.mode,
+          queueKind: snap.queue_kind ?? prev.queueKind,
+          currentTrack: nextTrack,
+          sleepTimer: sameTimer ? prevTimer : incTimer,
+          sleepTimerSyncedAtMs: !sameTimer ? receivedAt : prev.sleepTimerSyncedAtMs,
+        };
+      });
     },
 
     syncSleepTimerFromCore: async () => {

@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { getGlobalMaxFps } from "../lib/rafScheduler";
 import { useUiStore } from "../stores/ui";
 
 const VS_SRC = `#version 300 es
@@ -137,8 +138,9 @@ export function BannerCaustics({ className }: { className?: string }) {
   const theme = useUiStore((s) => s.theme);
   const motion = useUiStore((s) => s.motion);
   const freezeOnBlur = useUiStore((s) => s.freezeOnBlur);
-  const stateRef = useRef({ theme, motion, freezeOnBlur });
-  stateRef.current = { theme, motion, freezeOnBlur };
+  const occluded = useUiStore((s) => s.immersiveOpen && s.immersivePhase !== "exiting");
+  const stateRef = useRef({ theme, motion, freezeOnBlur, occluded });
+  stateRef.current = { theme, motion, freezeOnBlur, occluded };
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -195,6 +197,7 @@ export function BannerCaustics({ className }: { className?: string }) {
     let elapsed = 2.6;
     let lastTs = performance.now();
     let rafId: number | null = null;
+    let sleepTimerId: number | null = null;
     let frozenByBlur = false;
     let frozenByVisibility = false;
     let blurTimer: number | null = null;
@@ -260,30 +263,67 @@ export function BannerCaustics({ className }: { className?: string }) {
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     };
 
-    const tick = (ts: number) => {
-      if (disposed) return;
-      const { motion: mo } = stateRef.current;
-      if (mo === "calm" || frozenByBlur || frozenByVisibility) {
+    const cancelScheduled = () => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
         rafId = null;
+      }
+      if (sleepTimerId !== null) {
+        window.clearTimeout(sleepTimerId);
+        sleepTimerId = null;
+      }
+    };
+
+    const scheduleNext = (now: number, interval: number) => {
+      if (disposed || rafId !== null || sleepTimerId !== null) return;
+      const remaining = lastTs + interval - now;
+      if (remaining > 8) {
+        const delay = Math.max(1, Math.floor(remaining - 2));
+        sleepTimerId = window.setTimeout(() => {
+          sleepTimerId = null;
+          const { motion: mo, occluded: isOccluded } = stateRef.current;
+          if (!disposed && mo !== "calm" && !frozenByBlur && !frozenByVisibility && !isOccluded && rafId === null) {
+            rafId = requestAnimationFrame(tick);
+          }
+        }, delay);
         return;
       }
-      const interval = mo === "vivid" ? 1000 / 60 : 1000 / 30;
-      if (ts - lastTs >= interval - 1) {
+      rafId = requestAnimationFrame(tick);
+    };
+
+    const tick = (ts: number) => {
+      rafId = null;
+      if (disposed) return;
+      const { motion: mo, occluded: isOccluded } = stateRef.current;
+      if (mo === "calm" || frozenByBlur || frozenByVisibility || isOccluded) {
+        cancelScheduled();
+        return;
+      }
+      const baseFps = mo === "vivid" ? 45 : 30;
+      const globalCap = getGlobalMaxFps();
+      const targetFps = globalCap !== null ? Math.min(baseFps, globalCap) : baseFps;
+      const interval = 1000 / targetFps;
+      if (ts - lastTs >= interval - 2.5) {
         const dt = Math.min((ts - lastTs) / 1000, 0.1);
         lastTs = ts;
         elapsed += dt;
         draw();
       }
-      rafId = requestAnimationFrame(tick);
+      scheduleNext(ts, interval);
     };
 
     const ensureLoop = () => {
+      if (stateRef.current.occluded) {
+        cancelScheduled();
+        return;
+      }
       draw();
       if (
         stateRef.current.motion !== "calm" &&
         !frozenByBlur &&
         !frozenByVisibility &&
-        rafId === null
+        rafId === null &&
+        sleepTimerId === null
       ) {
         lastTs = performance.now();
         rafId = requestAnimationFrame(tick);
@@ -312,8 +352,7 @@ export function BannerCaustics({ className }: { className?: string }) {
       if (blurTimer !== null) window.clearTimeout(blurTimer);
       blurTimer = window.setTimeout(() => {
         frozenByBlur = true;
-        if (rafId !== null) cancelAnimationFrame(rafId);
-        rafId = null;
+        cancelScheduled();
       }, 3000);
     };
 
@@ -335,8 +374,7 @@ export function BannerCaustics({ className }: { className?: string }) {
       if (hidden === frozenByVisibility) return;
       frozenByVisibility = hidden;
       if (hidden) {
-        if (rafId !== null) cancelAnimationFrame(rafId);
-        rafId = null;
+        cancelScheduled();
       } else {
         ensureLoop();
       }
@@ -361,7 +399,7 @@ export function BannerCaustics({ className }: { className?: string }) {
 
     return () => {
       disposed = true;
-      if (rafId !== null) cancelAnimationFrame(rafId);
+      cancelScheduled();
       if (blurTimer !== null) window.clearTimeout(blurTimer);
       window.removeEventListener("resize", onResize);
       window.removeEventListener("blur", onBlur);
@@ -384,7 +422,7 @@ export function BannerCaustics({ className }: { className?: string }) {
 
   useEffect(() => {
     canvasRef.current?.dispatchEvent(new Event("furina-sync"));
-  }, [theme, motion, freezeOnBlur]);
+  }, [theme, motion, freezeOnBlur, occluded]);
 
   return <canvas ref={canvasRef} className={className} aria-hidden="true" />;
 }

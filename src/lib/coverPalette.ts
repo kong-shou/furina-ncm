@@ -24,6 +24,8 @@ interface ExtractedHues {
 interface CacheEntry {
   status: "loading" | "ready" | "fallback";
   hues: ExtractedHues | null;
+  darkTriplet?: CoverColorTriplet;
+  lightTriplet?: CoverColorTriplet;
 }
 
 const SAMPLE_SIZE = 32;
@@ -286,19 +288,66 @@ export function extractPaletteFromRgba(
   return buildThemeTriplet(hues, dark);
 }
 
+let darkThemeCached: boolean | null = null;
+let darkThemeRoot: HTMLElement | null = null;
+let darkThemeObserver: MutationObserver | null = null;
+
+/** Synchronously update the cached dark-theme flag (called by UI store on theme switch). */
+export function syncDarkThemeCache(dark?: boolean): boolean {
+  if (typeof dark === "boolean") {
+    darkThemeCached = dark;
+    if (typeof document !== "undefined") {
+      darkThemeRoot = document.documentElement;
+    }
+    return dark;
+  }
+  if (typeof document === "undefined") {
+    darkThemeCached = false;
+    return false;
+  }
+  darkThemeRoot = document.documentElement;
+  darkThemeCached = darkThemeRoot.dataset.theme === "deep";
+  return darkThemeCached;
+}
+
+/** Cached `data-theme="deep"` check backed by a single MutationObserver on `<html>`. */
 export function isDarkTheme(): boolean {
   if (typeof document === "undefined") return false;
-  return document.documentElement.dataset.theme === "deep";
+  const root = document.documentElement;
+  if (darkThemeCached !== null && darkThemeRoot === root) {
+    return darkThemeCached;
+  }
+  darkThemeRoot = root;
+  darkThemeCached = root.dataset.theme === "deep";
+  if (typeof MutationObserver !== "undefined") {
+    darkThemeObserver?.disconnect();
+    darkThemeObserver = new MutationObserver(() => {
+      darkThemeCached = root.dataset.theme === "deep";
+    });
+    darkThemeObserver.observe(root, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
+  }
+  return darkThemeCached;
 }
+
+let cachedFallbackKey = "";
+let cachedFallbackTriplet: CoverColorTriplet | null = null;
 
 export function fallbackCoverTriplet(el?: Element | null): CoverColorTriplet {
   const base = readSpectrumPalette(el);
-  return {
+  if (cachedFallbackTriplet && cachedFallbackKey === base.key) {
+    return cachedFallbackTriplet;
+  }
+  cachedFallbackKey = base.key;
+  cachedFallbackTriplet = {
     a: base.a,
     b: base.b,
     c: base.c,
     glow: lerpRgb(base.b, base.c, 0.32),
   };
+  return cachedFallbackTriplet;
 }
 
 function setCacheEntry(url: string, entry: CacheEntry): void {
@@ -365,7 +414,12 @@ export function resolveCoverTriplet(
     return fallbackCoverTriplet(el);
   }
   if (entry.status === "ready" && entry.hues) {
-    return buildThemeTriplet(entry.hues, dark);
+    if (dark) {
+      if (!entry.darkTriplet) entry.darkTriplet = buildThemeTriplet(entry.hues, true);
+      return entry.darkTriplet;
+    }
+    if (!entry.lightTriplet) entry.lightTriplet = buildThemeTriplet(entry.hues, false);
+    return entry.lightTriplet;
   }
   return fallbackCoverTriplet(el);
 }
@@ -462,4 +516,10 @@ export function createCoverPaletteAnimator(
 /** Test helper: inject a pre-extracted cache entry or clear the URL cache. */
 export function resetCoverPaletteCache(): void {
   cache.clear();
+  cachedFallbackKey = "";
+  cachedFallbackTriplet = null;
+  darkThemeObserver?.disconnect();
+  darkThemeObserver = null;
+  darkThemeCached = null;
+  darkThemeRoot = null;
 }
