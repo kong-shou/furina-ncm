@@ -1,0 +1,9 @@
+.ringCanvas {
+  position: absolute;
+  inset: calc(var(--ring-bleed, 16px) * -1);
+  width: calc(100% + var(--ring-bleed, 16px) * 2);
+  height: calc(100% + var(--ring-bleed, 16px) * 2);
+  display: block;
+  z-index: 1;
+  pointer-events: none;
+}

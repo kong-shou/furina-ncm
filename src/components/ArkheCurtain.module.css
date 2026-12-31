@@ -1,0 +1,16 @@
+.curtain {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateX(-115%);
+  background: linear-gradient(
+    115deg,
+    transparent 0%,
+    var(--accent) 46%,
+    var(--gold-trim) 50%,
+    transparent 56%
+  );
+  will-change: transform, opacity;
+}

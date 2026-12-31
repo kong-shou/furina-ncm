@@ -1,0 +1,82 @@
+/* FurinaNCM Design Tokens — synced with DESIGN.md (reusable for M1 src/styles/tokens.css) */
+:root {
+  --user-surface-alpha: 0.78;
+  --user-backdrop-blur: 0px; /* 动态背景开启时强制 0px，仅静谧静态模式可开启 */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+  --border-width: 1px;
+  --ease-water: cubic-bezier(0.22, 1, 0.36, 1);
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  --font-mono: "Cascadia Mono", "Consolas", monospace;
+}
+
+:root[data-theme="shallows"] {
+  color-scheme: light;
+  --bg-canvas: #DCEEFF;
+  --bg-sidebar: rgba(203, 228, 250, 0.62);
+  --bg-sidebar-solid: #CBE4FA;
+  --bg-surface: rgba(230, 243, 255, 0.66);
+  --bg-surface-strong: rgba(230, 243, 255, 0.84);
+  --bg-surface-hover: rgba(197, 224, 250, 0.72);
+  --bg-surface-active: rgba(179, 214, 247, 0.82);
+  --bg-panel-glass: rgba(226, 242, 255, 0.56);
+  --bg-playerbar: rgba(210, 236, 255, 0.74);
+  --text-primary: #0F2742;
+  --text-secondary: #3A5A7E;
+  --text-muted: #6F8EAE;
+  --accent: var(--user-accent, #1677E6);
+  --accent-soft: color-mix(in srgb, var(--accent) 15%, transparent);
+  --gold-trim: #C8A86B;
+  --gold-border: rgba(200, 168, 107, 0.48);
+  --border-subtle: rgba(15, 39, 66, 0.10);
+  --heart-active: #E54D6E;
+  --badge-lossless-fg: #967332;
+  --badge-lossless-bg: rgba(200, 168, 107, 0.16);
+  --lyric-passed: var(--accent);
+  --lyric-upcoming: rgba(15, 39, 66, 0.36);
+  --pill-bg: rgba(230, 243, 255, 0.72);
+  --pill-active-bg: var(--accent);
+  --pill-active-fg: #FFFFFF;
+  --shadow-subtle: 0 8px 28px rgba(15, 39, 66, 0.08);
+}
+
+:root[data-theme="deep"] {
+  color-scheme: dark;
+  --bg-canvas: #08111F;
+  --bg-sidebar: rgba(11, 22, 40, 0.58);
+  --bg-sidebar-solid: #0B1628;
+  --bg-surface: rgba(16, 30, 52, 0.58);
+  --bg-surface-strong: rgba(16, 30, 52, 0.80);
+  --bg-surface-hover: rgba(23, 42, 71, 0.74);
+  --bg-surface-active: rgba(30, 55, 92, 0.82);
+  --bg-panel-glass: rgba(11, 22, 40, 0.54);
+  --bg-playerbar: rgba(11, 22, 40, 0.80);
+  --text-primary: #E9F2FC;
+  --text-secondary: #8CA6C7;
+  --text-muted: #557091;
+  --accent: var(--user-accent, #4FA8FF);
+  --accent-soft: color-mix(in srgb, var(--accent) 18%, transparent);
+  --gold-trim: #D8BC82;
+  --gold-border: rgba(216, 188, 130, 0.34);
+  --border-subtle: rgba(233, 242, 252, 0.09);
+  --heart-active: #FF6B8B;
+  --badge-lossless-fg: #E3C78C;
+  --badge-lossless-bg: rgba(216, 188, 130, 0.14);
+  --lyric-passed: color-mix(in srgb, var(--accent) 84%, #FFFFFF);
+  --lyric-upcoming: rgba(233, 242, 252, 0.32);
+  --pill-bg: rgba(16, 30, 52, 0.68);
+  --pill-active-bg: var(--accent);
+  --pill-active-fg: #071324;
+  --shadow-subtle: 0 12px 36px rgba(2, 7, 15, 0.42);
+}
+
+:root[data-motion="calm"] {
+  --user-backdrop-blur: 12px;
+}
+
+:root[data-motion="ripple"],
+:root[data-motion="vivid"] {
+  --user-backdrop-blur: 0px;
+}

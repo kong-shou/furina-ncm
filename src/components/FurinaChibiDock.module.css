@@ -1,0 +1,149 @@
+.dock {
+  position: relative;
+  z-index: 2;
+  flex-shrink: 0;
+  margin-top: 8px;
+  padding: 9px 10px 7px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+  border: 1px solid var(--gold-border);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  outline: none;
+  transition:
+    border-color 160ms ease,
+    transform 160ms var(--ease-water);
+}
+
+.dock:hover,
+.dock:focus-visible {
+  border-color: var(--accent);
+}
+
+.dock:active {
+  transform: scale(0.98);
+}
+
+.speech {
+  position: relative;
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 9px;
+  background: var(--bg-row-glass);
+  border: 1px solid var(--border-subtle);
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--text-primary);
+  text-align: center;
+  min-height: 38px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.speech::after {
+  content: "";
+  position: absolute;
+  bottom: -5px;
+  left: 50%;
+  width: 8px;
+  height: 8px;
+  background: var(--bg-row-glass);
+  border-right: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+  transform: translateX(-50%) rotate(45deg);
+}
+
+.stage {
+  position: relative;
+  width: 112px;
+  height: 92px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.art {
+  width: 104px;
+  height: 90px;
+  object-fit: contain;
+  display: block;
+  pointer-events: none;
+}
+
+.dock[data-playing="true"] .art {
+  animation: chibiBeat 1.15s ease-in-out infinite;
+}
+
+.dock[data-poked="true"] .art {
+  animation: chibiHop 380ms var(--ease-water);
+}
+
+@keyframes chibiBeat {
+  0%,
+  100% {
+    transform: translateY(0) rotate(0deg);
+  }
+  50% {
+    transform: translateY(-3px) rotate(-1.6deg);
+  }
+}
+
+@keyframes chibiHop {
+  0% {
+    transform: scale(1) translateY(0);
+  }
+  35% {
+    transform: scale(1.07, 0.94) translateY(2px);
+  }
+  68% {
+    transform: scale(0.96, 1.05) translateY(-8px);
+  }
+  100% {
+    transform: scale(1) translateY(0);
+  }
+}
+
+.meta {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10px;
+  color: var(--text-muted);
+  padding: 0 2px;
+}
+
+.stateDot {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.stateDot::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+@media (max-height: 680px) {
+  .speech {
+    display: none;
+  }
+
+  .stage {
+    height: 74px;
+  }
+
+  .art {
+    width: 82px;
+    height: 72px;
+  }
+}

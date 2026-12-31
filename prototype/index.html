@@ -1,0 +1,561 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="shallows" data-motion="ripple">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FurinaNCM — 浅澜 / 深海 交互原型</title>
+  <link rel="stylesheet" href="./tokens.css" />
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; height: 100%; overflow: hidden;
+      font-family: var(--font-sans);
+      color: var(--text-primary);
+      background: var(--bg-canvas);
+      user-select: none;
+    }
+
+    /* Background Layer */
+    .ocean-backdrop {
+      position: fixed; inset: 0; z-index: 0; overflow: hidden;
+      pointer-events: none;
+    }
+    #ocean-canvas {
+      width: 100%; height: 100%; display: block;
+      image-rendering: auto;
+    }
+    .cloud-layer {
+      position: fixed; left: 0; right: 0; top: 2%; height: 52%;
+      background: url("../assets/clouds_alpha.webp") center top / cover no-repeat;
+      opacity: 0.72; pointer-events: none; z-index: 1;
+      transition: opacity 420ms var(--ease-water), transform 600ms var(--ease-water);
+      will-change: transform, opacity;
+    }
+    :root[data-theme="deep"] .cloud-layer {
+      opacity: 0; transform: translateY(-28px);
+    }
+    @keyframes cloudDrift {
+      0% { transform: translateX(-1.5%); }
+      50% { transform: translateX(1.5%); }
+      100% { transform: translateX(-1.5%); }
+    }
+    :root[data-theme="shallows"][data-motion="ripple"] .cloud-layer {
+      animation: cloudDrift 42s ease-in-out infinite;
+    }
+    :root[data-theme="shallows"][data-motion="vivid"] .cloud-layer {
+      animation: cloudDrift 22s ease-in-out infinite;
+    }
+
+    /* Dive / Surface Transition Wave Overlay */
+    .dive-overlay {
+      position: fixed; inset: 0; z-index: 50; pointer-events: none;
+      opacity: 0;
+    }
+    .dive-overlay.active { opacity: 1; }
+    .dive-wave-bar {
+      position: absolute; left: -10%; width: 120%; height: 110px;
+      top: 78%; transform: translateY(-50%) rotate(-3.5deg);
+      background: linear-gradient(180deg, rgba(190, 232, 255, 0.0) 0%, rgba(122, 200, 255, 0.78) 48%, rgba(22, 86, 152, 0.92) 100%);
+      filter: drop-shadow(0 -4px 14px rgba(180, 235, 255, 0.85));
+      will-change: transform, top;
+    }
+    .dive-bubble {
+      position: absolute; border-radius: 50%;
+      background: radial-gradient(circle at 30% 30%, rgba(255,255,255,0.9), rgba(140,210,255,0.2));
+      border: 1px solid rgba(255,255,255,0.55);
+      animation: bubbleRise 680ms var(--ease-water) forwards;
+    }
+    @keyframes bubbleRise {
+      0% { transform: translateY(40px) scale(0.6); opacity: 0; }
+      30% { opacity: 0.9; }
+      100% { transform: translateY(-220px) scale(1.1); opacity: 0; }
+    }
+
+    /* App Shell with 1px Champagne Gold Outer Frame */
+    .app-shell {
+      position: relative; z-index: 10;
+      width: 100vw; height: 100vh;
+      display: grid;
+      grid-template-rows: 52px 1fr 76px;
+      grid-template-columns: 210px 1fr 310px;
+      grid-template-areas:
+        "topbar topbar topbar"
+        "sidebar main lyrics"
+        "player player player";
+      border: 1px solid var(--gold-border);
+      background: transparent;
+    }
+
+    .topbar {
+      grid-area: topbar;
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 18px;
+      border-bottom: 1px solid var(--border-subtle);
+      background: var(--bg-panel-glass);
+      backdrop-filter: blur(var(--user-backdrop-blur));
+      -webkit-backdrop-filter: blur(var(--user-backdrop-blur));
+    }
+    .brand {
+      display: flex; align-items: center; gap: 10px;
+      font-weight: 600; letter-spacing: 0.3px; font-size: 14px;
+    }
+    .brand-dot {
+      width: 10px; height: 10px; border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 0 2px var(--gold-border);
+    }
+    .controls-strip {
+      display: flex; align-items: center; gap: 8px; flex-wrap: nowrap;
+    }
+    .seg-group {
+      display: inline-flex; padding: 2px; border-radius: var(--radius-pill);
+      background: var(--pill-bg); border: 1px solid var(--border-subtle);
+    }
+    .seg-btn {
+      border: none; background: transparent; color: var(--text-secondary);
+      padding: 4px 10px; border-radius: var(--radius-pill);
+      font-size: 12px; cursor: pointer; font-family: inherit;
+      transition: background 180ms ease, color 180ms ease;
+    }
+    .seg-btn.active {
+      background: var(--pill-active-bg); color: var(--pill-active-fg);
+      font-weight: 600;
+    }
+    .seg-btn:hover:not(.active) { color: var(--text-primary); }
+    .stats-chip {
+      font-family: var(--font-mono); font-size: 11px;
+      color: var(--text-secondary);
+      padding: 4px 9px; border-radius: var(--radius-pill);
+      background: var(--pill-bg); border: 1px solid var(--border-subtle);
+    }
+
+    /* Sidebar */
+    .sidebar {
+      grid-area: sidebar;
+      padding: 14px 10px;
+      background: var(--bg-sidebar);
+      border-right: 1px solid var(--border-subtle);
+      backdrop-filter: blur(var(--user-backdrop-blur));
+      -webkit-backdrop-filter: blur(var(--user-backdrop-blur));
+      display: flex; flex-direction: column; gap: 4px;
+    }
+    .nav-label {
+      font-size: 11px; color: var(--text-muted);
+      padding: 8px 12px 4px; letter-spacing: 0.5px;
+    }
+    .nav-item {
+      padding: 8px 12px; border-radius: var(--radius-md);
+      font-size: 13px; color: var(--text-secondary);
+      cursor: pointer; display: flex; align-items: center; gap: 8px;
+      transition: background 150ms ease, color 150ms ease;
+    }
+    .nav-item:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
+    .nav-item.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+
+    /* Main Track List */
+    .main {
+      grid-area: main;
+      padding: 20px 24px;
+      overflow-y: auto;
+      display: flex; flex-direction: column; gap: 14px;
+    }
+    .hero-card {
+      display: flex; align-items: center; gap: 18px;
+      padding: 16px 18px; border-radius: var(--radius-lg);
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      backdrop-filter: blur(var(--user-backdrop-blur));
+      -webkit-backdrop-filter: blur(var(--user-backdrop-blur));
+      box-shadow: var(--shadow-subtle);
+    }
+    .hero-cover {
+      width: 88px; height: 88px; border-radius: var(--radius-md);
+      object-fit: cover; flex-shrink: 0;
+      border: 1px solid var(--gold-border);
+    }
+    .hero-meta h1 { margin: 0 0 6px; font-size: 20px; font-weight: 700; }
+    .hero-meta p { margin: 0; font-size: 12.5px; color: var(--text-secondary); }
+    .badge-row { display: flex; gap: 8px; margin-top: 10px; align-items: center; }
+    .badge-gold {
+      font-size: 11px; font-weight: 600; padding: 2px 8px;
+      border-radius: var(--radius-pill);
+      color: var(--badge-lossless-fg);
+      background: var(--badge-lossless-bg);
+      border: 1px solid var(--gold-border);
+    }
+    .badge-soft {
+      font-size: 11px; padding: 2px 8px;
+      border-radius: var(--radius-pill);
+      color: var(--text-secondary);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-panel-glass);
+    }
+
+    .track-table {
+      display: flex; flex-direction: column; gap: 3px;
+    }
+    .track-row {
+      display: grid; grid-template-columns: 36px 1fr 160px 68px 54px;
+      align-items: center; padding: 9px 12px;
+      border-radius: var(--radius-md);
+      font-size: 13px; cursor: pointer;
+      transition: background 140ms ease;
+    }
+    .track-row:hover { background: var(--bg-surface-hover); }
+    .track-row.playing {
+      background: var(--bg-surface-active);
+      border: 1px solid var(--border-subtle);
+    }
+    .track-idx { color: var(--text-muted); font-family: var(--font-mono); font-size: 12px; }
+    .track-row.playing .track-idx { color: var(--accent); font-weight: 700; }
+    .track-title { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .track-sub { font-size: 12px; color: var(--text-secondary); }
+    .track-dur { font-family: var(--font-mono); font-size: 12px; color: var(--text-muted); text-align: right; }
+    .heart-btn {
+      border: none; background: transparent; cursor: pointer;
+      color: var(--text-muted); font-size: 15px; text-align: center;
+    }
+    .heart-btn.active { color: var(--heart-active); }
+
+    /* Lyrics Panel (rAF word-by-word YRC simulation) */
+    .lyrics {
+      grid-area: lyrics;
+      padding: 20px 18px;
+      border-left: 1px solid var(--border-subtle);
+      background: var(--bg-panel-glass);
+      backdrop-filter: blur(var(--user-backdrop-blur));
+      -webkit-backdrop-filter: blur(var(--user-backdrop-blur));
+      display: flex; flex-direction: column; gap: 14px;
+      overflow-y: auto;
+    }
+    .lyrics-head {
+      font-size: 12px; color: var(--text-muted);
+      letter-spacing: 0.4px;
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    .lyric-line {
+      font-size: 16px; line-height: 1.6; font-weight: 500;
+      color: var(--lyric-upcoming);
+      transition: transform 280ms var(--ease-water), font-size 220ms ease;
+    }
+    .lyric-line.active {
+      font-size: 19px; font-weight: 700;
+      background: linear-gradient(90deg, var(--lyric-passed) var(--prog, 0%), var(--lyric-upcoming) var(--prog, 0%));
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+    .lyric-tr {
+      display: block; font-size: 12px; font-weight: 400;
+      color: var(--text-secondary); margin-top: 2px;
+      -webkit-text-fill-color: var(--text-secondary);
+    }
+
+    /* Bottom Player Bar (sits right in the 20% submerged water area in Shallows!) */
+    .playerbar {
+      grid-area: player;
+      display: grid; grid-template-columns: 280px 1fr 220px;
+      align-items: center; padding: 0 18px; gap: 16px;
+      border-top: 1px solid var(--border-subtle);
+      background: var(--bg-playerbar);
+      backdrop-filter: blur(var(--user-backdrop-blur));
+      -webkit-backdrop-filter: blur(var(--user-backdrop-blur));
+    }
+    .now-playing { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .mini-cover {
+      width: 46px; height: 46px; border-radius: var(--radius-sm);
+      object-fit: cover; border: 1px solid var(--gold-border);
+    }
+    .np-title { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .np-artist { font-size: 12px; color: var(--text-secondary); }
+    .transport { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+    .transport-btns { display: flex; align-items: center; gap: 14px; }
+    .icon-btn {
+      border: none; background: transparent; color: var(--text-primary);
+      cursor: pointer; font-size: 15px; padding: 4px 8px; border-radius: 50%;
+    }
+    .play-btn {
+      width: 34px; height: 34px; border-radius: 50%; border: none;
+      background: var(--accent); color: #FFFFFF; font-size: 14px;
+      cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+      box-shadow: 0 4px 12px rgba(22, 119, 230, 0.28);
+    }
+    .progress-wrap {
+      width: 100%; max-width: 440px; display: flex; align-items: center; gap: 8px;
+      font-family: var(--font-mono); font-size: 11px; color: var(--text-secondary);
+    }
+    .progress-bar {
+      flex: 1; height: 4px; border-radius: 999px;
+      background: var(--border-subtle); overflow: hidden; cursor: pointer;
+    }
+    .progress-fill {
+      height: 100%; width: 32%; background: var(--accent);
+      border-radius: 999px;
+    }
+    .right-tools {
+      display: flex; align-items: center; justify-content: flex-end; gap: 10px;
+    }
+  </style>
+</head>
+<body>
+  <div class="ocean-backdrop">
+    <canvas id="ocean-canvas"></canvas>
+  </div>
+  <div class="cloud-layer" aria-hidden="true"></div>
+  <div class="dive-overlay" id="dive-overlay">
+    <div class="dive-wave-bar" id="dive-wave-bar"></div>
+  </div>
+
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span>FurinaNCM · 原型验货</span>
+      </div>
+      <div class="controls-strip">
+        <div class="seg-group" id="theme-group" title="水深双主题（带潜水/上浮水线过渡）">
+          <button class="seg-btn active" data-theme="shallows">浅澜</button>
+          <button class="seg-btn" data-theme="deep">深海</button>
+        </div>
+        <div class="seg-group" id="time-group" title="时间流转（与水深正交）">
+          <button class="seg-btn" data-time="dawn">晨曦</button>
+          <button class="seg-btn active" data-time="day">晴昼</button>
+          <button class="seg-btn" data-time="sunset">落日</button>
+          <button class="seg-btn" data-time="night">星夜</button>
+        </div>
+        <div class="seg-group" id="weather-group" title="天气状态">
+          <button class="seg-btn active" data-weather="clear">晴朗</button>
+          <button class="seg-btn" data-weather="cloudy">多云</button>
+          <button class="seg-btn" data-weather="rain">微雨</button>
+          <button class="seg-btn" data-weather="starry">星晴</button>
+        </div>
+        <div class="seg-group" id="motion-group" title="动效三档（动态背景禁用实时 CSS backdrop-filter）">
+          <button class="seg-btn" data-motion="calm">静谧</button>
+          <button class="seg-btn active" data-motion="ripple">轻涟</button>
+          <button class="seg-btn" data-motion="vivid">灵动</button>
+        </div>
+        <span class="stats-chip" id="stats-chip">0.42x · 30fps</span>
+      </div>
+    </header>
+
+    <aside class="sidebar">
+      <div class="nav-label">探索</div>
+      <div class="nav-item active">每日推荐</div>
+      <div class="nav-item">综合搜索</div>
+      <div class="nav-item">关注动态</div>
+      <div class="nav-label">我的音乐</div>
+      <div class="nav-item">我喜欢的音乐</div>
+      <div class="nav-item">收藏歌单</div>
+      <div class="nav-item">离线曲库</div>
+      <div class="nav-label">偏好</div>
+      <div class="nav-item">音频与主题设置</div>
+    </aside>
+
+    <main class="main">
+      <section class="hero-card">
+        <img class="hero-cover" src="../assets/default_cover.webp" alt="默认封面" />
+        <div class="hero-meta">
+          <h1>轻涟 · La Vaguelette</h1>
+          <p>浅澜：顶部约 80% 晴空与白云，底部约 20% 微倾浸水水线与焦散；深海：全水下丁达尔光束。</p>
+          <div class="badge-row">
+            <span class="badge-gold">Hi-Res 96kHz / 24bit</span>
+            <span class="badge-soft">WASAPI 共享模式</span>
+            <span class="badge-soft">失焦 3s 自动冻结</span>
+          </div>
+        </div>
+      </section>
+
+      <div class="track-table" id="track-table">
+        <div class="track-row playing" data-idx="0">
+          <span class="track-idx">01</span>
+          <span class="track-title">La Vaguelette（轻涟）</span>
+          <span class="track-sub">HOYO-MiX / Cécilia Cara</span>
+          <span class="track-dur">03:42</span>
+          <button class="heart-btn active">♥</button>
+        </div>
+        <div class="track-row" data-idx="1">
+          <span class="track-idx">02</span>
+          <span class="track-title">Rondeau des fleurs et des rapières</span>
+          <span class="track-sub">HOYO-MiX · Fontaine</span>
+          <span class="track-dur">02:58</span>
+          <button class="heart-btn">♡</button>
+        </div>
+        <div class="track-row" data-idx="2">
+          <span class="track-idx">03</span>
+          <span class="track-title">Le spectacle doit continuer</span>
+          <span class="track-sub">HOYO-MiX · Furina Suite</span>
+          <span class="track-dur">04:15</span>
+          <button class="heart-btn active">♥</button>
+        </div>
+        <div class="track-row" data-idx="3">
+          <span class="track-idx">04</span>
+          <span class="track-title">Valse des étoiles sous-marines</span>
+          <span class="track-sub">HOYO-MiX · Thalassa</span>
+          <span class="track-dur">03:19</span>
+          <button class="heart-btn">♡</button>
+        </div>
+      </div>
+    </main>
+
+    <aside class="lyrics">
+      <div class="lyrics-head">
+        <span>页内逐字歌词（YRC · rAF 插值）</span>
+        <span class="badge-gold">纯前端零 IPC</span>
+      </div>
+      <div class="lyric-line" id="ly-0">
+        Si je suis un souffle d'eau
+        <span class="lyric-tr">若我化作一缕清澈水息</span>
+      </div>
+      <div class="lyric-line active" id="ly-1">
+        Ah, si je pouvais vivre dans l'eau
+        <span class="lyric-tr">啊，若我能自由栖于蔚蓝水中</span>
+      </div>
+      <div class="lyric-line" id="ly-2">
+        Le monde serait-il plus beau ?
+        <span class="lyric-tr">这世界是否会更温柔明朗？</span>
+      </div>
+      <div class="lyric-line" id="ly-3">
+        Nous pardonneras-tu, ô chère eau ?
+        <span class="lyric-tr">亲爱的水啊，你可愿宽恕我们？</span>
+      </div>
+      <div class="lyric-line" id="ly-4">
+        Laisse la vaguelette emporter la peine
+        <span class="lyric-tr">让轻柔的涟漪带走所有喧嚣</span>
+      </div>
+    </aside>
+
+    <footer class="playerbar">
+      <div class="now-playing">
+        <img class="mini-cover" src="../assets/default_cover.webp" alt="当前封面" />
+        <div>
+          <div class="np-title" id="np-title">La Vaguelette（轻涟）</div>
+          <div class="np-artist" id="np-artist">HOYO-MiX / Cécilia Cara</div>
+        </div>
+      </div>
+      <div class="transport">
+        <div class="transport-btns">
+          <button class="icon-btn" title="上一首">⏮</button>
+          <button class="play-btn" id="play-btn" title="播放/暂停">❚❚</button>
+          <button class="icon-btn" title="下一首">⏭</button>
+        </div>
+        <div class="progress-wrap">
+          <span id="time-cur">01:12</span>
+          <div class="progress-bar"><div class="progress-fill" id="progress-fill"></div></div>
+          <span>03:42</span>
+        </div>
+      </div>
+      <div class="right-tools">
+        <span class="badge-gold">FLAC</span>
+        <span class="badge-soft">心动模式</span>
+      </div>
+    </footer>
+  </div>
+
+  <script type="module">
+    import { OceanEngine } from "./ocean-engine.js";
+
+    const canvas = document.getElementById("ocean-canvas");
+    const statsChip = document.getElementById("stats-chip");
+    const overlay = document.getElementById("dive-overlay");
+    const waveBar = document.getElementById("dive-wave-bar");
+
+    const engine = new OceanEngine(canvas, {
+      theme: "shallows",
+      timeOfDay: "day",
+      weather: "clear",
+      motion: "ripple",
+      onStats: (s) => {
+        statsChip.textContent = s.frozen
+          ? `${s.scale} · 已冻结(失焦)`
+          : `${s.scale} · ${s.res} · ${s.fps}fps`;
+      }
+    });
+
+    function runDiveTransition(targetTheme) {
+      const isDive = targetTheme === "deep";
+      overlay.classList.add("active");
+      const startTop = isDive ? 82 : -6;
+      const endTop = isDive ? -8 : 80;
+      waveBar.animate(
+        [{ top: `${startTop}%`, opacity: 0.92 }, { top: `${endTop}%`, opacity: 0.2 }],
+        { duration: 620, easing: "cubic-bezier(0.22, 1, 0.36, 1)", fill: "forwards" }
+      );
+      for (let i = 0; i < 4; i++) {
+        const b = document.createElement("div");
+        b.className = "dive-bubble";
+        const sz = 8 + Math.random() * 14;
+        b.style.width = `${sz}px`;
+        b.style.height = `${sz}px`;
+        b.style.left = `${18 + Math.random() * 64}%`;
+        b.style.top = `${55 + Math.random() * 30}%`;
+        overlay.appendChild(b);
+        setTimeout(() => b.remove(), 700);
+      }
+      setTimeout(() => {
+        document.documentElement.dataset.theme = targetTheme;
+        engine.setState({ theme: targetTheme });
+      }, 240);
+      setTimeout(() => overlay.classList.remove("active"), 660);
+    }
+
+    function bindGroup(id, key, onChange) {
+      const group = document.getElementById(id);
+      group.addEventListener("click", (ev) => {
+        const btn = ev.target.closest(".seg-btn");
+        if (!btn) return;
+        group.querySelectorAll(".seg-btn").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        onChange(btn.dataset[key]);
+      });
+    }
+
+    bindGroup("theme-group", "theme", (v) => runDiveTransition(v));
+    bindGroup("time-group", "time", (v) => engine.setState({ timeOfDay: v }));
+    bindGroup("weather-group", "weather", (v) => engine.setState({ weather: v }));
+    bindGroup("motion-group", "motion", (v) => {
+      document.documentElement.dataset.motion = v;
+      engine.setState({ motion: v });
+    });
+
+    // Heart toggle & track selection
+    document.querySelectorAll(".heart-btn").forEach(btn => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        btn.classList.toggle("active");
+        btn.textContent = btn.classList.contains("active") ? "♥" : "♡";
+      });
+    });
+    document.querySelectorAll(".track-row").forEach(row => {
+      row.addEventListener("click", () => {
+        document.querySelectorAll(".track-row").forEach(r => r.classList.remove("playing"));
+        row.classList.add("playing");
+        document.getElementById("np-title").textContent = row.querySelector(".track-title").textContent;
+        document.getElementById("np-artist").textContent = row.querySelector(".track-sub").textContent;
+      });
+    });
+
+    // rAF word-by-word lyric sweep simulation (zero React/IPC)
+    let playing = true;
+    let prog = 32;
+    let lastTs = performance.now();
+    const activeLyric = document.getElementById("ly-1");
+    const progFill = document.getElementById("progress-fill");
+    const playBtn = document.getElementById("play-btn");
+    playBtn.addEventListener("click", () => {
+      playing = !playing;
+      playBtn.textContent = playing ? "❚❚" : "▶";
+    });
+    function lyricLoop(ts) {
+      const dt = (ts - lastTs) / 1000;
+      lastTs = ts;
+      if (playing) {
+        prog = (prog + dt * 11) % 100;
+        activeLyric.style.setProperty("--prog", prog.toFixed(1) + "%");
+        progFill.style.width = (20 + prog * 0.65).toFixed(1) + "%";
+      }
+      requestAnimationFrame(lyricLoop);
+    }
+    requestAnimationFrame(lyricLoop);
+  </script>
+</body>
+</html>

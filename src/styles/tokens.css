@@ -1,0 +1,269 @@
+/* FurinaNCM Design Tokens — Flat Anime (白昼剧场 / 星夜独舞) + Ocean V3 (浅澜 / 深海) */
+:root {
+  --user-surface-alpha: 0.78;
+  --user-backdrop-blur: 0px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+  --border-width: 1px;
+  --ease-water: cubic-bezier(0.22, 1, 0.36, 1);
+  /* Phase 24 — Global Motion System: hydro-damped compositor-only motion curves & tiers */
+  --ease-water-flow: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-water-glide: cubic-bezier(0.2, 0.9, 0.25, 1);
+  --ease-water-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-water-press: cubic-bezier(0.32, 1.42, 0.56, 1);
+  --ease-water-tactile: cubic-bezier(0.32, 1.42, 0.56, 1);
+  --ease-water-exit: cubic-bezier(0.4, 0, 1, 1);
+  --dur-instant: 90ms;
+  --dur-micro: 140ms;
+  --dur-ui: 210ms;
+  --dur-view: 190ms;
+  --dur-modal: 220ms;
+  --dur-exit: 115ms;
+  --dur-indicator: 230ms;
+  --motion-view-shift: 7px;
+  --motion-nav-shift: 12px;
+  --motion-pop-shift: 8px;
+  --motion-pop-scale: 0.965;
+  --motion-cover-scale: 0.965;
+  --motion-lift: -2px;
+  --motion-press: 0.96;
+  --motion-stagger-step: 22ms;
+  --font-sans: "HarmonyOS Sans SC", "MiSans", "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  --font-serif: "Georgia", "Palatino Linotype", "Source Han Serif SC", "Songti SC", serif;
+  --font-mono: "Cascadia Mono", "Consolas", monospace;
+}
+
+:root[data-theme="shallows"] {
+  color-scheme: light;
+  --bg-canvas: #D5E9F8;
+  /* Translucent glass chrome & content cards letting full-window sky, clouds, and 3D ocean shine through */
+  --bg-sidebar: rgba(238, 248, 255, calc(0.22 + var(--user-surface-alpha, 0.78) * 0.74));
+  --bg-topbar: rgba(240, 249, 255, calc(0.16 + var(--user-surface-alpha, 0.78) * 0.66));
+  --bg-lyric-panel: rgba(238, 248, 255, calc(0.30 + var(--user-surface-alpha, 0.78) * 0.82));
+  --bg-playerbar: rgba(232, 247, 255, calc(0.30 + var(--user-surface-alpha, 0.78) * 0.82));
+  --bg-surface: rgba(244, 251, 255, calc(0.34 + var(--user-surface-alpha, 0.78) * 0.64));
+  --bg-surface-hover: rgba(255, 255, 255, 0.62);
+  --bg-surface-active: rgba(186, 224, 255, 0.66);
+  --bg-panel-glass: rgba(240, 250, 255, calc(0.26 + var(--user-surface-alpha, 0.78) * 0.56));
+  --bg-row-glass: rgba(255, 255, 255, calc(var(--user-surface-alpha, 0.78) * 0.62));
+  --bg-modal: rgba(246, 251, 255, 0.985);
+  --bg-popover: rgba(244, 250, 255, 0.975);
+  --row-divider: rgba(20, 68, 118, 0.14);
+  --row-hover: rgba(255, 255, 255, 0.60);
+  --row-active: rgba(22, 119, 230, 0.17);
+  --text-primary: #0D2440;
+  --text-secondary: #1E456E;
+  --text-muted: #33587F;
+  --accent: var(--user-accent, #1677E6);
+  --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
+  --gold-trim: #C8A86B;
+  --gold-border: rgba(196, 162, 94, 0.82);
+  --border-subtle: rgba(20, 68, 118, 0.17);
+  --glass-border: rgba(98, 148, 198, 0.30);
+  --heart-active: #E84A6F;
+  --badge-lossless-fg: #8C6520;
+  --badge-lossless-bg: rgba(246, 250, 255, 0.90);
+  --lyric-passed: var(--accent);
+  --lyric-upcoming: rgba(13, 36, 64, 0.84);
+  --pill-bg: rgba(246, 252, 255, 0.82);
+  --pill-active-bg: var(--accent);
+  --pill-active-fg: #FFFFFF;
+  --shadow-subtle: 0 10px 28px rgba(15, 45, 82, 0.10), 0 1px 0 rgba(255, 255, 255, 0.5) inset;
+}
+
+:root[data-theme="deep"] {
+  color-scheme: dark;
+  --bg-canvas: #0D2038;
+  /* Translucent deep-sea sapphire glass letting overhead Snell's Window & Tyndall God Rays breathe through */
+  --bg-sidebar: rgba(10, 26, 48, calc(0.20 + var(--user-surface-alpha, 0.78) * 0.78));
+  --bg-topbar: rgba(10, 28, 52, calc(0.10 + var(--user-surface-alpha, 0.78) * 0.62));
+  --bg-lyric-panel: rgba(10, 26, 48, calc(0.28 + var(--user-surface-alpha, 0.78) * 0.82));
+  --bg-playerbar: rgba(8, 21, 40, calc(0.28 + var(--user-surface-alpha, 0.78) * 0.82));
+  --bg-surface: rgba(14, 35, 64, calc(0.16 + var(--user-surface-alpha, 0.78) * 0.80));
+  --bg-surface-hover: rgba(34, 68, 112, 0.62);
+  --bg-surface-active: rgba(42, 84, 138, 0.66);
+  --bg-panel-glass: rgba(16, 40, 72, calc(0.18 + var(--user-surface-alpha, 0.78) * 0.66));
+  --bg-row-glass: rgba(118, 186, 255, calc(var(--user-surface-alpha, 0.78) * 0.42));
+  --bg-modal: rgba(12, 27, 49, 0.985);
+  --bg-popover: rgba(13, 30, 54, 0.975);
+  --row-divider: rgba(180, 218, 255, 0.13);
+  --row-hover: rgba(102, 182, 255, 0.16);
+  --row-active: rgba(79, 168, 255, 0.26);
+  --text-primary: #F0F7FF;
+  --text-secondary: #B4D0EC;
+  --text-muted: #86A9CC;
+  --accent: var(--user-accent, #3E9BFF);
+  --accent-soft: color-mix(in srgb, var(--accent) 22%, transparent);
+  --gold-trim: #DEC288;
+  --gold-border: rgba(222, 194, 136, 0.72);
+  --border-subtle: rgba(190, 224, 255, 0.18);
+  --glass-border: rgba(168, 214, 255, 0.26);
+  --heart-active: #FF6B8B;
+  --badge-lossless-fg: #E9CF97;
+  --badge-lossless-bg: rgba(218, 188, 126, 0.20);
+  --lyric-passed: color-mix(in srgb, var(--accent) 84%, #FFFFFF);
+  --lyric-upcoming: rgba(232, 244, 255, 0.74);
+  --pill-bg: rgba(18, 42, 74, 0.64);
+  --pill-active-bg: var(--accent);
+  --pill-active-fg: #FFFFFF;
+  --shadow-subtle: 0 14px 36px rgba(2, 8, 18, 0.44), 0 1px 0 rgba(168, 214, 255, 0.06) inset;
+}
+
+/* 静谧动效档：去掉一切位移/缩放，仅保留极短的透明度过渡 */
+:root[data-motion="calm"] {
+  --user-backdrop-blur: 0px;
+  --dur-instant: 0ms;
+  --dur-micro: 90ms;
+  --dur-ui: 120ms;
+  --dur-view: 110ms;
+  --dur-modal: 130ms;
+  --dur-exit: 80ms;
+  --dur-indicator: 0ms;
+  --motion-view-shift: 0px;
+  --motion-nav-shift: 0px;
+  --motion-pop-shift: 0px;
+  --motion-pop-scale: 1;
+  --motion-cover-scale: 1;
+  --motion-lift: 0px;
+  --motion-press: 1;
+  --motion-stagger-step: 0ms;
+}
+
+:root[data-motion="ripple"] {
+  --user-backdrop-blur: 0px;
+}
+
+:root[data-motion="vivid"] {
+  --user-backdrop-blur: 0px;
+  --dur-micro: 150ms;
+  --dur-ui: 240ms;
+  --dur-view: 230ms;
+  --dur-modal: 260ms;
+  --dur-exit: 125ms;
+  --dur-indicator: 270ms;
+  --motion-view-shift: 10px;
+  --motion-nav-shift: 16px;
+  --motion-pop-shift: 10px;
+  --motion-pop-scale: 0.95;
+  --motion-cover-scale: 0.95;
+  --motion-lift: -3px;
+  --motion-press: 0.94;
+  --motion-stagger-step: 30ms;
+}
+
+@supports (animation-timing-function: linear(0, 1)) {
+  :root[data-motion="ripple"],
+  :root[data-motion="vivid"] {
+    --ease-water-spring: linear(
+      0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%,
+      1.017, 1.036 22%, 1.033 26%, 1.01 34%, 1.001 45%, 1
+    );
+  }
+}
+
+/* =========================================================================
+   Flat Anime Furina Theme — 白昼剧场 (Pneuma Daylight) & 星夜独舞 (Ousia Midnight)
+   Zero real-time backdrop-filter; crisp layered flat fills + 1px Fontaine gilt edges
+   ========================================================================= */
+
+:root[data-style="flat"][data-theme="shallows"] {
+  color-scheme: light;
+  --bg-canvas: #F5FAFF;
+  --bg-sidebar: #EBF5FF;
+  --bg-topbar: #F1F8FF;
+  --bg-lyric-panel: #F7FBFF;
+  --bg-playerbar: #FFFFFF;
+  --bg-surface: #FFFFFF;
+  --bg-surface-hover: #E6F2FF;
+  --bg-surface-active: #D8ECFF;
+  --bg-panel-glass: #FFFFFF;
+  --bg-row-glass: #F0F7FF;
+  --bg-banner-accent: #E2F1FF;
+  --bg-modal: #FFFFFF;
+  --bg-popover: #FFFFFF;
+  --row-divider: #D3E4F6;
+  --row-hover: #E6F2FF;
+  --row-active: #D8ECFF;
+  --text-primary: #142847;
+  --text-secondary: #39587D;
+  --text-muted: #6C89AB;
+  --accent: var(--user-accent, #1C6FE3);
+  --accent-bright: #3A93FF;
+  --accent-soft: #E1F0FF;
+  --gold-trim: #C9A55C;
+  --gold-soft: #FBF5E6;
+  --gold-border: #D9BD82;
+  --border-subtle: #D3E4F6;
+  --border-strong: #B9D4F0;
+  --glass-border: #D9BD82;
+  --heart-active: #E6486E;
+  --badge-lossless-fg: #A87E2A;
+  --badge-lossless-bg: #FBF5E6;
+  --lyric-passed: var(--accent);
+  --lyric-upcoming: rgba(20, 40, 71, 0.74);
+  --pill-bg: #F0F7FF;
+  --pill-active-bg: var(--accent);
+  --pill-active-fg: #FFFFFF;
+  --stripe-color: rgba(28, 111, 227, 0.045);
+  --watermark-opacity: 0.065;
+  --shadow-subtle: 0 12px 30px rgba(17, 45, 84, 0.10);
+}
+
+:root[data-style="flat"][data-theme="deep"] {
+  color-scheme: dark;
+  --bg-canvas: #0F1A2E;
+  --bg-sidebar: #111F37;
+  --bg-topbar: #12213B;
+  --bg-lyric-panel: #122038;
+  --bg-playerbar: #13223C;
+  --bg-surface: #162643;
+  --bg-surface-hover: #1E345B;
+  --bg-surface-active: #223E6E;
+  --bg-panel-glass: #162643;
+  --bg-row-glass: #1A2D4E;
+  --bg-banner-accent: #1D355C;
+  --bg-modal: #182A4A;
+  --bg-popover: #182A4A;
+  --row-divider: #233B61;
+  --row-hover: #1E345B;
+  --row-active: #223E6E;
+  --text-primary: #F0F6FF;
+  --text-secondary: #B0C8E8;
+  --text-muted: #7693BA;
+  --accent: var(--user-accent, #4AA8FF);
+  --accent-bright: #78C3FF;
+  --accent-soft: #1B3863;
+  --gold-trim: #DEC07C;
+  --gold-soft: #26263A;
+  --gold-border: #9E8653;
+  --border-subtle: #233B61;
+  --border-strong: #32507E;
+  --glass-border: #9E8653;
+  --heart-active: #FF6B8E;
+  --badge-lossless-fg: #DEC07C;
+  --badge-lossless-bg: #26263A;
+  --lyric-passed: color-mix(in srgb, var(--accent) 88%, #FFFFFF);
+  --lyric-upcoming: rgba(240, 246, 255, 0.72);
+  --pill-bg: #1A2D4E;
+  --pill-active-bg: var(--accent);
+  --pill-active-fg: #0A182D;
+  --stripe-color: rgba(74, 168, 255, 0.05);
+  --watermark-opacity: 0.085;
+  --shadow-subtle: 0 14px 36px rgba(2, 7, 18, 0.44);
+}
+
+/* Phase 25 — audio spectrum palettes (read by spectrum canvases via getComputedStyle) */
+:root,
+:root[data-theme="shallows"] {
+  --spectrum-a: #2E9BFF;
+  --spectrum-b: #3EC8F5;
+  --spectrum-c: #DFBA6A;
+}
+
+:root[data-theme="deep"] {
+  --spectrum-a: #5CD8FF;
+  --spectrum-b: #5B9BFF;
+  --spectrum-c: #A97BFF;
+}

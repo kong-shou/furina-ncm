@@ -1,0 +1,61 @@
+[package]
+name = "furina-ncm"
+version = "0.1.0"
+license = "MIT"
+description = "FurinaNCM — 轻量、高个性化的网易云音乐 Windows 桌面客户端"
+authors = ["FurinaNCM"]
+edition = "2021"
+rust-version = "1.77.2"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libloading = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+aes = "0.8"
+base64 = "0.22"
+md-5 = "0.10"
+rand = "0.8"
+num-bigint = "0.4"
+hex = "0.4"
+tokio = { version = "1", features = ["time", "sync", "rt", "macros"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+lofty = "0.26"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+  "Foundation",
+  "Storage",
+  "Storage_Streams",
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Media_Audio",
+  "Win32_Security_Cryptography",
+  "Win32_System_Com",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Memory",
+  "Win32_System_Threading",
+  "Win32_System_WinRT",
+  "Win32_UI_Controls_Dialogs",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_Shell_Common",
+  "Win32_UI_WindowsAndMessaging",
+  "Media",
+  "Media_MediaProperties",
+  "Media_Playback",
+  "implement",
+] }
+windows-core = "0.58"
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

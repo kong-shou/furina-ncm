@@ -1,0 +1,90 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font-family: var(--font-sans);
+  color: var(--text-primary);
+  background: var(--bg-canvas);
+  user-select: none;
+}
+
+button {
+  font-family: inherit;
+}
+
+/* ---------- 细滚动条质感（Chromium / WebView2） ---------- */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background-clip: padding-box;
+  background-color: color-mix(in srgb, var(--text-muted) 32%, transparent);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--accent) 50%, transparent);
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* ---------- Phase 24 全局后台暂停：窗口隐藏时自动暂停一切循环 CSS 动效 ---------- */
+:root[data-paused="true"] *,
+:root[data-paused="true"] *::before,
+:root[data-paused="true"] *::after {
+  animation-play-state: paused !important;
+}
+
+/* ---------- Phase 24 动效可访问性：系统减弱动效一律关闭位移与缩放动画 ---------- */
+@media (prefers-reduced-motion: reduce) {
+  :root,
+  :root[data-motion="calm"],
+  :root[data-motion="ripple"],
+  :root[data-motion="vivid"] {
+    --dur-instant: 0ms;
+    --dur-micro: 0ms;
+    --dur-ui: 0ms;
+    --dur-view: 0ms;
+    --dur-modal: 0ms;
+    --dur-exit: 0ms;
+    --dur-indicator: 0ms;
+    --motion-view-shift: 0px;
+    --motion-nav-shift: 0px;
+    --motion-pop-shift: 0px;
+    --motion-pop-scale: 1;
+    --motion-cover-scale: 1;
+    --motion-lift: 0px;
+    --motion-press: 1;
+    --motion-stagger-step: 0ms;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+    scroll-behavior: auto !important;
+  }
+}

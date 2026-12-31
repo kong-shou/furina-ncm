@@ -1,0 +1,2521 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-variant="pneuma">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FurinaNCM · 扁平二次元主题预览（白昼剧场 / 星夜独舞）</title>
+  <style>
+    /* =========================================================================
+       FurinaNCM — Flat Anime Theme Prototype (Pneuma Daylight / Ousia Midnight)
+       Zero real-time backdrop-filter, zero fuzzy SaaS drop shadows.
+       Pure flat layered fills + crisp 1px Fontaine gilt & hydro borders.
+       ========================================================================= */
+
+    :root {
+      --font-sans: "HarmonyOS Sans SC", "MiSans", "Segoe UI Variable Text", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+      --font-serif: "Georgia", "Palatino Linotype", "Source Han Serif SC", "Songti SC", serif;
+      --font-mono: "Cascadia Mono", "Consolas", monospace;
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --radius-lg: 14px;
+      --radius-pill: 999px;
+      --ease-stage: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    /* Variant 1: 白昼剧场（白衣长发日光主题） */
+    :root[data-variant="pneuma"] {
+      color-scheme: light;
+      --bg-stage: #E6F0FA;
+      --bg-canvas: #F5FAFF;
+      --bg-sidebar: #EBF5FF;
+      --bg-topbar: #F1F8FF;
+      --bg-card: #FFFFFF;
+      --bg-card-tint: #F0F7FF;
+      --bg-lyric: #F7FBFF;
+      --bg-player: #FFFFFF;
+      --bg-banner: #FFFFFF;
+      --bg-banner-accent: #E2F1FF;
+      --bg-popover: #FFFFFF;
+      --bg-hover: #E6F2FF;
+      --bg-active: #D8ECFF;
+      --ink-primary: #142847;
+      --ink-secondary: #39587D;
+      --ink-muted: #6C89AB;
+      --accent: #1C6FE3;
+      --accent-bright: #3A93FF;
+      --accent-soft: #E1F0FF;
+      --accent-ink: #FFFFFF;
+      --gold: #C9A55C;
+      --gold-soft: #FBF5E6;
+      --gold-border: #D9BD82;
+      --border: #D3E4F6;
+      --border-strong: #B9D4F0;
+      --heart: #E6486E;
+      --watermark-opacity: 0.065;
+      --stripe-color: rgba(28, 111, 227, 0.045);
+      --frame-shadow: 0 22px 54px rgba(17, 45, 84, 0.14);
+      --bubble-bg: #FFFFFF;
+      --bubble-border: #B8D5F5;
+    }
+
+    /* Variant 2: 星夜独舞（深蓝礼服夜幕主题） */
+    :root[data-variant="ousia"] {
+      color-scheme: dark;
+      --bg-stage: #091120;
+      --bg-canvas: #0F1A2E;
+      --bg-sidebar: #111F37;
+      --bg-topbar: #12213B;
+      --bg-card: #162643;
+      --bg-card-tint: #1A2D4E;
+      --bg-lyric: #122038;
+      --bg-player: #13223C;
+      --bg-banner: #162847;
+      --bg-banner-accent: #1D355C;
+      --bg-popover: #182A4A;
+      --bg-hover: #1E345B;
+      --bg-active: #223E6E;
+      --ink-primary: #F0F6FF;
+      --ink-secondary: #B0C8E8;
+      --ink-muted: #7693BA;
+      --accent: #4AA8FF;
+      --accent-bright: #78C3FF;
+      --accent-soft: #1B3863;
+      --accent-ink: #0A182D;
+      --gold: #DEC07C;
+      --gold-soft: #26263A;
+      --gold-border: #9E8653;
+      --border: #233B61;
+      --border-strong: #32507E;
+      --heart: #FF6B8E;
+      --watermark-opacity: 0.085;
+      --stripe-color: rgba(74, 168, 255, 0.05);
+      --frame-shadow: 0 26px 64px rgba(2, 7, 18, 0.58);
+      --bubble-bg: #1A2E50;
+      --bubble-border: #3B6094;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      font-family: var(--font-sans);
+      background: var(--bg-stage);
+      color: var(--ink-primary);
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+    }
+
+    body {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+      gap: 12px;
+      overflow: hidden;
+    }
+
+    /* ---------- Top Preview Control Strip (outside app frame) ---------- */
+    .preview-toolbar {
+      width: min(1280px, 100%);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 8px 14px;
+      border-radius: var(--radius-md);
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      font-size: 12.5px;
+      color: var(--ink-secondary);
+    }
+
+    .toolbar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .toolbar-tag {
+      padding: 2px 9px;
+      border-radius: var(--radius-pill);
+      background: var(--gold-soft);
+      border: 1px solid var(--gold-border);
+      color: var(--gold);
+      font-size: 11px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    .toolbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .tool-btn {
+      padding: 5px 12px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-card-tint);
+      color: var(--ink-primary);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+    }
+
+    .tool-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .tool-btn[data-active="true"] {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-ink);
+    }
+
+    /* ---------- Desktop App Shell (1280x760 proportional) ---------- */
+    .app-frame {
+      position: relative;
+      width: min(1280px, 100%);
+      height: min(760px, calc(100vh - 82px));
+      min-height: 620px;
+      display: grid;
+      grid-template-rows: 52px minmax(0, 1fr) 74px;
+      grid-template-columns: 212px minmax(0, 1fr) 306px;
+      grid-template-areas:
+        "sidebar topbar topbar"
+        "sidebar main lyrics"
+        "player player player";
+      border-radius: 14px;
+      border: 1px solid var(--gold-border);
+      background: var(--bg-canvas);
+      box-shadow: var(--frame-shadow);
+      overflow: hidden;
+    }
+
+    /* Pneuma / Ousia crisp water-blade transition curtain */
+    .arkhe-curtain {
+      position: absolute;
+      inset: 0;
+      z-index: 90;
+      pointer-events: none;
+      opacity: 0;
+      background: linear-gradient(115deg, transparent 0%, var(--accent) 46%, var(--gold) 50%, transparent 56%);
+      transform: translateX(-115%);
+    }
+
+    .arkhe-curtain.sweeping {
+      animation: arkheSweep 520ms var(--ease-stage) forwards;
+    }
+
+    @keyframes arkheSweep {
+      0% { opacity: 0.92; transform: translateX(-110%); }
+      50% { opacity: 0.85; transform: translateX(0%); }
+      100% { opacity: 0; transform: translateX(115%); }
+    }
+
+    /* ---------- Left Sidebar ---------- */
+    .sidebar {
+      grid-area: sidebar;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      padding: 0 12px 12px;
+      background: var(--bg-sidebar);
+      border-right: 1px solid var(--border);
+      overflow: hidden;
+    }
+
+    /* Subtle flat opera stripe pattern in sidebar */
+    .sidebar::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background-image: repeating-linear-gradient(
+        -45deg,
+        var(--stripe-color) 0px,
+        var(--stripe-color) 1px,
+        transparent 1px,
+        transparent 14px
+      );
+      pointer-events: none;
+    }
+
+    .brand {
+      position: relative;
+      z-index: 2;
+      height: 52px;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 0 6px;
+      flex-shrink: 0;
+    }
+
+    .brand-emblem {
+      width: 28px;
+      height: 28px;
+      display: grid;
+      place-items: center;
+      border-radius: 8px;
+      background: var(--accent);
+      color: var(--accent-ink);
+      border: 1px solid var(--gold-border);
+      flex-shrink: 0;
+    }
+
+    .brand-text {
+      font-size: 16px;
+      font-weight: 800;
+      letter-spacing: 0.3px;
+      color: var(--ink-primary);
+    }
+
+    .nav-list {
+      position: relative;
+      z-index: 2;
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      padding-top: 6px;
+      overflow-y: auto;
+    }
+
+    .nav-btn {
+      position: relative;
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8.5px 12px;
+      border: 1px solid transparent;
+      border-radius: var(--radius-md);
+      background: transparent;
+      color: var(--ink-secondary);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      text-align: left;
+      cursor: pointer;
+      transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+    }
+
+    .nav-btn:hover {
+      background: var(--bg-hover);
+      color: var(--ink-primary);
+    }
+
+    .nav-btn[data-active="true"] {
+      background: var(--bg-card);
+      border-color: var(--gold-border);
+      color: var(--accent);
+    }
+
+    .nav-btn[data-active="true"]::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 7px;
+      bottom: 7px;
+      width: 3px;
+      border-radius: 0 3px 3px 0;
+      background: var(--accent);
+    }
+
+    .nav-btn .nav-diamond {
+      margin-left: auto;
+      font-size: 9px;
+      color: var(--gold);
+      opacity: 0;
+      transition: opacity 150ms ease;
+    }
+
+    .nav-btn[data-active="true"] .nav-diamond {
+      opacity: 1;
+    }
+
+    /* ---------- Sidebar Chibi Furina Corner Stage ---------- */
+    .chibi-dock {
+      position: relative;
+      z-index: 2;
+      flex-shrink: 0;
+      margin-top: 8px;
+      padding: 10px 10px 8px;
+      border-radius: var(--radius-lg);
+      background: var(--bg-card);
+      border: 1px solid var(--gold-border);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      cursor: pointer;
+      transition: border-color 160ms ease, transform 160ms var(--ease-stage);
+    }
+
+    .chibi-dock:hover {
+      border-color: var(--accent);
+    }
+
+    .chibi-dock:active {
+      transform: scale(0.98);
+    }
+
+    .chibi-speech {
+      position: relative;
+      width: 100%;
+      padding: 6px 8px;
+      border-radius: 9px;
+      background: var(--bg-card-tint);
+      border: 1px solid var(--border);
+      font-size: 11px;
+      line-height: 1.42;
+      color: var(--ink-primary);
+      text-align: center;
+      min-height: 42px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .chibi-speech::after {
+      content: "";
+      position: absolute;
+      bottom: -5px;
+      left: 50%;
+      width: 8px;
+      height: 8px;
+      background: var(--bg-card-tint);
+      border-right: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      transform: translateX(-50%) rotate(45deg);
+    }
+
+    .chibi-stage {
+      position: relative;
+      width: 122px;
+      height: 104px;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+    }
+
+    .chibi-stage img,
+    .chibi-stage svg {
+      width: 112px;
+      height: 102px;
+      object-fit: contain;
+      transition: transform 220ms var(--ease-stage);
+    }
+
+    .chibi-dock.playing .chibi-stage svg,
+    .chibi-dock.playing .chibi-stage img {
+      animation: chibiBeat 1.15s ease-in-out infinite;
+    }
+
+    @keyframes chibiBeat {
+      0%, 100% { transform: translateY(0) rotate(0deg); }
+      50% { transform: translateY(-3px) rotate(-1.6deg); }
+    }
+
+    .chibi-dock.poked .chibi-stage svg,
+    .chibi-dock.poked .chibi-stage img {
+      animation: chibiHop 380ms var(--ease-stage);
+    }
+
+    @keyframes chibiHop {
+      0% { transform: scale(1) translateY(0); }
+      35% { transform: scale(1.07, 0.94) translateY(2px); }
+      68% { transform: scale(0.96, 1.05) translateY(-8px); }
+      100% { transform: scale(1) translateY(0); }
+    }
+
+    .chibi-meta {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 10px;
+      color: var(--ink-muted);
+      padding: 0 2px;
+    }
+
+    .chibi-state-dot {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      color: var(--accent);
+      font-weight: 700;
+    }
+
+    .chibi-state-dot::before {
+      content: "";
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--accent);
+    }
+
+    /* Floating hydro sparkle particles when poking chibi or liking track */
+    .sparkle-pop {
+      position: absolute;
+      pointer-events: none;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--gold);
+      animation: popFloat 760ms var(--ease-stage) forwards;
+      z-index: 20;
+    }
+
+    @keyframes popFloat {
+      0% { opacity: 1; transform: translate(0, 0) scale(0.75); }
+      100% { opacity: 0; transform: translate(var(--dx), var(--dy)) scale(1.15); }
+    }
+
+    /* Theme Variant Capsule (Pure names only: 白昼剧场 | 星夜独舞) */
+    .variant-capsule {
+      position: relative;
+      z-index: 2;
+      flex-shrink: 0;
+      margin-top: 8px;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 3px;
+      padding: 3px;
+      border-radius: var(--radius-pill);
+      background: var(--bg-card);
+      border: 1px solid var(--border-strong);
+    }
+
+    .variant-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      padding: 6px 6px;
+      border: none;
+      border-radius: var(--radius-pill);
+      background: transparent;
+      color: var(--ink-secondary);
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: background 180ms ease, color 180ms ease;
+    }
+
+    .variant-btn[data-active="true"] {
+      background: var(--accent);
+      color: var(--accent-ink);
+    }
+
+    /* ---------- Topbar with Blue Drag Guide ---------- */
+    .topbar {
+      grid-area: topbar;
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 0 14px 0 18px;
+      background: var(--bg-topbar);
+      border-bottom: 1px solid var(--border);
+    }
+
+    /* Subtle top edge hydro accent line */
+    .topbar::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 50%;
+      width: 240px;
+      height: 2px;
+      transform: translateX(-50%);
+      background: linear-gradient(90deg, transparent, var(--accent), transparent);
+      opacity: 0.7;
+      pointer-events: none;
+    }
+
+    .top-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .circle-btn {
+      width: 28px;
+      height: 28px;
+      display: grid;
+      place-items: center;
+      border-radius: 50%;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--ink-secondary);
+      cursor: pointer;
+      transition: border-color 140ms ease, color 140ms ease;
+    }
+
+    .circle-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .search-box {
+      position: relative;
+      width: 248px;
+      display: flex;
+      align-items: center;
+    }
+
+    .search-box svg {
+      position: absolute;
+      left: 11px;
+      color: var(--ink-muted);
+      pointer-events: none;
+    }
+
+    .search-input {
+      width: 100%;
+      height: 31px;
+      padding: 0 12px 0 32px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--ink-primary);
+      font-family: inherit;
+      font-size: 12px;
+      outline: none;
+      transition: border-color 150ms ease;
+    }
+
+    .search-input:focus {
+      border-color: var(--accent);
+    }
+
+    /* Interactive Blue Drag Bar Guide */
+    .drag-zone {
+      flex: 1;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: grab;
+      min-width: 90px;
+    }
+
+    .drag-zone:active {
+      cursor: grabbing;
+    }
+
+    .drag-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 14px;
+      border-radius: var(--radius-pill);
+      border: 1px solid transparent;
+      transition: background 180ms ease, border-color 180ms ease, padding 180ms var(--ease-stage);
+    }
+
+    .drag-bar {
+      width: 78px;
+      height: 4px;
+      border-radius: var(--radius-pill);
+      background: linear-gradient(90deg, var(--accent), var(--accent-bright));
+      opacity: 0.72;
+      transition: width 200ms var(--ease-stage), opacity 160ms ease;
+    }
+
+    .drag-hint {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--accent);
+      max-width: 0;
+      opacity: 0;
+      overflow: hidden;
+      white-space: nowrap;
+      transition: max-width 220ms var(--ease-stage), opacity 160ms ease;
+    }
+
+    .drag-zone:hover .drag-pill {
+      background: var(--accent-soft);
+      border-color: var(--border-strong);
+    }
+
+    .drag-zone:hover .drag-bar {
+      width: 44px;
+      opacity: 1;
+    }
+
+    .drag-zone:hover .drag-hint {
+      max-width: 170px;
+      opacity: 1;
+    }
+
+    .drag-zone:active .drag-bar {
+      width: 62px;
+    }
+
+    .top-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .arkhe-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 10px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--gold-border);
+      background: var(--gold-soft);
+      color: var(--ink-primary);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .arkhe-chip span {
+      color: var(--gold);
+    }
+
+    .avatar-btn {
+      width: 30px;
+      height: 30px;
+      border-radius: 50%;
+      border: 1px solid var(--gold-border);
+      background: var(--accent-soft);
+      display: grid;
+      place-items: center;
+      overflow: hidden;
+      cursor: pointer;
+    }
+
+    .win-btns {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      padding-left: 6px;
+      border-left: 1px solid var(--border);
+    }
+
+    .win-btn {
+      width: 26px;
+      height: 26px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--ink-secondary);
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+    }
+
+    .win-btn:hover {
+      background: var(--bg-hover);
+      color: var(--ink-primary);
+    }
+
+    .win-btn.close:hover {
+      background: var(--heart);
+      color: #FFFFFF;
+    }
+
+    /* ---------- Main Stage ---------- */
+    .main {
+      grid-area: main;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-width: 0;
+      min-height: 0;
+      padding: 16px 20px 10px;
+      background: var(--bg-canvas);
+      overflow: hidden;
+    }
+
+    /* Quiet flat architectural watermark behind the tracklist */
+    .stage-watermark {
+      position: absolute;
+      right: -28px;
+      bottom: -36px;
+      width: 340px;
+      height: 340px;
+      opacity: var(--watermark-opacity);
+      color: var(--accent);
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    /* ---------- Pop-out Furina Hero Banner ---------- */
+    .hero-banner {
+      position: relative;
+      z-index: 2;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      min-height: 146px;
+      padding: 18px 24px 18px 24px;
+      margin-top: 8px;
+      border-radius: var(--radius-lg);
+      background: var(--bg-banner);
+      border: 1px solid var(--gold-border);
+      overflow: visible;
+    }
+
+    /* Flat diagonal Fontaine stage ribbon inside banner */
+    .hero-ribbon {
+      position: absolute;
+      inset: 0;
+      border-radius: calc(var(--radius-lg) - 1px);
+      overflow: hidden;
+      pointer-events: none;
+    }
+
+    .hero-ribbon::before {
+      content: "";
+      position: absolute;
+      right: -30px;
+      top: -20px;
+      bottom: -20px;
+      width: 48%;
+      background: var(--bg-banner-accent);
+      transform: skewX(-14deg);
+      border-left: 1px solid var(--gold-border);
+    }
+
+    .hero-ribbon::after {
+      content: "";
+      position: absolute;
+      right: 12px;
+      top: 12px;
+      width: 112px;
+      height: 112px;
+      border-radius: 50%;
+      border: 1px dashed var(--gold-border);
+      opacity: 0.65;
+    }
+
+    .hero-copy {
+      position: relative;
+      z-index: 3;
+      max-width: 60%;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .hero-title {
+      font-family: var(--font-serif);
+      font-size: 25px;
+      font-weight: 700;
+      letter-spacing: 0.4px;
+      color: var(--ink-primary);
+      line-height: 1.2;
+    }
+
+    .hero-sub {
+      font-size: 12.5px;
+      color: var(--ink-secondary);
+      line-height: 1.45;
+    }
+
+    .hero-actions {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      margin-top: 6px;
+    }
+
+    .btn-primary {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 34px;
+      padding: 0 18px;
+      border: none;
+      border-radius: var(--radius-pill);
+      background: var(--accent);
+      color: var(--accent-ink);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: transform 140ms var(--ease-stage), opacity 140ms ease;
+    }
+
+    .btn-primary:hover {
+      transform: translateY(-1px);
+      opacity: 0.94;
+    }
+
+    .btn-outline {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 34px;
+      padding: 0 15px;
+      border: 1px solid var(--gold-border);
+      border-radius: var(--radius-pill);
+      background: var(--bg-card);
+      color: var(--ink-primary);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+    }
+
+    .btn-outline:hover {
+      background: var(--gold-soft);
+      border-color: var(--gold);
+    }
+
+    /* Pop-out Furina Portrait Area */
+    .hero-portrait-wrap {
+      position: absolute;
+      right: 16px;
+      bottom: 0;
+      width: 236px;
+      height: 174px;
+      z-index: 4;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      cursor: pointer;
+    }
+
+    .hero-portrait-wrap svg,
+    .hero-portrait-wrap img {
+      width: 224px;
+      height: 174px;
+      object-fit: contain;
+      object-position: bottom center;
+      transition: transform 240ms var(--ease-stage);
+    }
+
+    .hero-banner:hover .hero-portrait-wrap svg,
+    .hero-banner:hover .hero-portrait-wrap img {
+      transform: translateY(-3px);
+    }
+
+    .hero-quote-pill {
+      position: absolute;
+      right: 168px;
+      top: -16px;
+      z-index: 5;
+      max-width: 192px;
+      padding: 6px 10px;
+      border-radius: 10px 10px 2px 10px;
+      background: var(--bubble-bg);
+      border: 1px solid var(--gold-border);
+      font-size: 10.5px;
+      line-height: 1.38;
+      color: var(--ink-primary);
+      opacity: 0;
+      transform: translateY(4px);
+      pointer-events: none;
+      transition: opacity 180ms ease, transform 180ms var(--ease-stage);
+    }
+
+    .hero-quote-pill.visible,
+    .hero-portrait-wrap:hover + .hero-quote-pill {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    /* ---------- Track Table (Clean Flat Rows) ---------- */
+    .table-wrap {
+      position: relative;
+      z-index: 2;
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      border-radius: var(--radius-lg);
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      overflow: hidden;
+    }
+
+    .table-head {
+      display: grid;
+      grid-template-columns: 38px minmax(0, 2.2fr) minmax(0, 1.15fr) minmax(0, 1.2fr) 54px 36px 76px;
+      gap: 8px;
+      align-items: center;
+      padding: 10px 14px 8px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-card-tint);
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--ink-muted);
+    }
+
+    .table-body {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 4px 6px;
+    }
+
+    .track-row {
+      display: grid;
+      grid-template-columns: 38px minmax(0, 2.2fr) minmax(0, 1.15fr) minmax(0, 1.2fr) 54px 36px 76px;
+      gap: 8px;
+      align-items: center;
+      height: 46px;
+      padding: 0 8px;
+      border-radius: var(--radius-md);
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: background 130ms ease, border-color 130ms ease;
+    }
+
+    .track-row:hover {
+      background: var(--bg-hover);
+    }
+
+    .track-row[data-active="true"] {
+      background: var(--bg-active);
+      border-color: var(--gold-border);
+    }
+
+    .idx {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--ink-muted);
+      text-align: center;
+    }
+
+    .track-row[data-active="true"] .idx {
+      color: var(--accent);
+      font-weight: 700;
+    }
+
+    .song-name {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .track-row[data-active="true"] .song-name {
+      color: var(--accent);
+    }
+
+    .song-sub {
+      font-size: 12px;
+      color: var(--ink-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .dur {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--ink-muted);
+      text-align: right;
+    }
+
+    .heart-btn {
+      position: relative;
+      border: none;
+      background: transparent;
+      font-size: 15px;
+      color: var(--ink-muted);
+      cursor: pointer;
+      transition: transform 140ms var(--ease-stage), color 140ms ease;
+    }
+
+    .heart-btn:hover {
+      transform: scale(1.16);
+    }
+
+    .heart-btn[data-liked="true"] {
+      color: var(--heart);
+    }
+
+    .q-pill {
+      justify-self: end;
+      padding: 2px 7px;
+      border-radius: 5px;
+      font-size: 10px;
+      font-weight: 700;
+      border: 1px solid var(--border-strong);
+      color: var(--ink-secondary);
+      background: var(--bg-card-tint);
+      white-space: nowrap;
+    }
+
+    .q-pill[data-gold="true"] {
+      color: var(--gold);
+      background: var(--gold-soft);
+      border-color: var(--gold-border);
+    }
+
+    /* Empty-state Chibi Showcase (when switching to empty view) */
+    .empty-stage {
+      flex: 1;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      padding: 24px;
+      text-align: center;
+    }
+
+    .empty-stage.active {
+      display: flex;
+    }
+
+    #emptyChibiSlot img {
+      display: block;
+      width: 164px;
+      height: 164px;
+      object-fit: contain;
+      margin: 0 auto;
+      pointer-events: none;
+      filter: drop-shadow(0 6px 10px rgba(28, 111, 227, 0.16));
+    }
+
+    .empty-title {
+      font-family: var(--font-serif);
+      font-size: 17px;
+      font-weight: 700;
+      color: var(--ink-primary);
+    }
+
+    .empty-desc {
+      max-width: 340px;
+      font-size: 12.5px;
+      color: var(--ink-secondary);
+      line-height: 1.55;
+    }
+
+    /* ---------- Right "正在播放" Lyric Panel ---------- */
+    .lyric-panel {
+      grid-area: lyrics;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+      min-height: 0;
+      padding: 14px 18px 0;
+      background: var(--bg-lyric);
+      border-left: 1px solid var(--border);
+      overflow: hidden;
+    }
+
+    .lyric-head {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--ink-secondary);
+      flex-shrink: 0;
+    }
+
+    .opera-seal {
+      font-size: 10.5px;
+      padding: 2px 8px;
+      border-radius: var(--radius-pill);
+      background: var(--gold-soft);
+      border: 1px solid var(--gold-border);
+      color: var(--gold);
+      font-weight: 700;
+    }
+
+    .cover-stage {
+      position: relative;
+      flex-shrink: 0;
+      margin-top: 6px;
+    }
+
+    /* Mini Furina Top Hat perched on the album frame corner */
+    .mini-hat-pin {
+      position: absolute;
+      top: -15px;
+      right: -12px;
+      width: 44px;
+      height: 36px;
+      z-index: 4;
+      transform: rotate(14deg);
+      pointer-events: none;
+    }
+
+    /* Subtle vinyl peek behind flat gold-trimmed cover */
+    .vinyl-peek {
+      position: absolute;
+      top: 14px;
+      right: -16px;
+      width: 172px;
+      height: 172px;
+      border-radius: 50%;
+      background: radial-gradient(circle, var(--gold) 0 14%, #1A263A 15% 48%, #263956 49% 50%, #162235 51% 100%);
+      border: 1px solid var(--gold-border);
+      z-index: 1;
+      transition: transform 280ms var(--ease-stage);
+    }
+
+    .app-frame.is-playing .vinyl-peek {
+      animation: vinylSpin 14s linear infinite;
+    }
+
+    @keyframes vinylSpin {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+
+    .cover-frame {
+      position: relative;
+      z-index: 2;
+      padding: 5px;
+      border-radius: 14px;
+      background: var(--bg-card);
+      border: 1px solid var(--gold-border);
+    }
+
+    .cover-img {
+      display: block;
+      width: 192px;
+      height: 192px;
+      border-radius: 10px;
+      object-fit: cover;
+      background: var(--bg-banner-accent);
+    }
+
+    .now-title {
+      font-family: var(--font-serif);
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--ink-primary);
+      text-align: center;
+      margin-top: 2px;
+    }
+
+    .now-artist {
+      font-size: 12px;
+      color: var(--ink-secondary);
+      text-align: center;
+      margin-top: -6px;
+    }
+
+    .lyric-lines {
+      width: 100%;
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      padding: 6px 4px 48px;
+      text-align: center;
+    }
+
+    .l-line {
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: var(--ink-muted);
+      transition: color 200ms ease, transform 200ms var(--ease-stage);
+    }
+
+    .l-line.active {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--accent);
+      padding: 5px 12px;
+      border-radius: var(--radius-md);
+      background: var(--accent-soft);
+      border: 1px solid var(--border-strong);
+    }
+
+    .l-tr {
+      display: block;
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--ink-secondary);
+      margin-top: 2px;
+    }
+
+    /* Peeking Chibi Furina perched at the bottom of the lyric column */
+    .peeking-chibi {
+      position: absolute;
+      bottom: -4px;
+      right: 16px;
+      width: 104px;
+      height: 62px;
+      z-index: 4;
+      cursor: pointer;
+      transition: transform 200ms var(--ease-stage);
+    }
+
+    .peeking-chibi:hover {
+      transform: translateY(-5px);
+    }
+
+    .peeking-chibi svg,
+    .peeking-chibi img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      object-position: center bottom;
+      pointer-events: none;
+    }
+
+    /* ---------- Bottom Player Bar with Salon Solitaire Progress ---------- */
+    .player-bar {
+      grid-area: player;
+      position: relative;
+      display: grid;
+      grid-template-columns: 270px minmax(0, 1fr) 292px;
+      align-items: center;
+      gap: 14px;
+      padding: 0 18px;
+      background: var(--bg-player);
+      border-top: 1px solid var(--border);
+    }
+
+    .player-now {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .mini-cover {
+      width: 44px;
+      height: 44px;
+      padding: 2px;
+      border-radius: 9px;
+      border: 1px solid var(--gold-border);
+      background: var(--bg-card-tint);
+      flex-shrink: 0;
+      overflow: hidden;
+    }
+
+    .mini-cover img {
+      width: 100%;
+      height: 100%;
+      border-radius: 6px;
+      object-fit: cover;
+      display: block;
+    }
+
+    .player-meta {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .player-title {
+      font-size: 13px;
+      font-weight: 700;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .player-sub {
+      font-size: 11px;
+      color: var(--ink-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .transport {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
+    }
+
+    .ctrl-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .icon-btn {
+      width: 28px;
+      height: 28px;
+      border: none;
+      border-radius: 50%;
+      background: transparent;
+      color: var(--ink-secondary);
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+    }
+
+    .icon-btn:hover {
+      background: var(--bg-hover);
+      color: var(--accent);
+    }
+
+    .play-circle {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      border: 1px solid var(--gold-border);
+      background: var(--accent);
+      color: var(--accent-ink);
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      transition: transform 140ms var(--ease-stage);
+    }
+
+    .play-circle:hover {
+      transform: scale(1.06);
+    }
+
+    .progress-row {
+      width: 100%;
+      max-width: 490px;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+
+    .time-label {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--ink-muted);
+      min-width: 34px;
+      text-align: center;
+    }
+
+    .salon-track {
+      position: relative;
+      flex: 1;
+      height: 22px;
+      display: flex;
+      align-items: center;
+      cursor: pointer;
+    }
+
+    .salon-rail {
+      width: 100%;
+      height: 4px;
+      border-radius: var(--radius-pill);
+      background: var(--border);
+      overflow: hidden;
+    }
+
+    .salon-fill {
+      height: 100%;
+      width: 34%;
+      background: linear-gradient(90deg, var(--accent), var(--gold));
+      border-radius: var(--radius-pill);
+    }
+
+    /* Salon Solitaire miniature mascot riding the playback knob (ringless silhouette) */
+    .salon-rider {
+      position: absolute;
+      left: 34%;
+      top: 50%;
+      transform: translate(-50%, -58%);
+      width: 34px;
+      height: 34px;
+      display: grid;
+      place-items: center;
+      background: transparent;
+      border: none;
+      pointer-events: none;
+      transition: transform 140ms var(--ease-stage);
+    }
+
+    .salon-rider img {
+      width: 32px;
+      height: 32px;
+      object-fit: contain;
+      display: block;
+      filter: drop-shadow(0 2px 5px rgba(15, 26, 46, 0.24));
+    }
+
+    .salon-track:hover .salon-rider {
+      transform: translate(-50%, -64%) scale(1.14);
+    }
+
+    .player-tools {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+      position: relative;
+    }
+
+    .salon-switch-btn {
+      padding: 4px 8px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border);
+      background: var(--bg-card-tint);
+      color: var(--ink-secondary);
+      font-family: inherit;
+      font-size: 10.5px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .salon-switch-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .quality-anchor {
+      position: relative;
+    }
+
+    .quality-btn {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 3px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--gold-border);
+      background: var(--gold-soft);
+      color: var(--gold);
+      cursor: pointer;
+      line-height: 1.15;
+    }
+
+    .quality-btn strong {
+      font-size: 10.5px;
+    }
+
+    .quality-btn small {
+      font-family: var(--font-mono);
+      font-size: 8.5px;
+      opacity: 0.9;
+    }
+
+    .quality-popover {
+      position: absolute;
+      right: 0;
+      bottom: 46px;
+      width: 214px;
+      padding: 8px;
+      border-radius: 12px;
+      background: var(--bg-popover);
+      border: 1px solid var(--gold-border);
+      display: none;
+      flex-direction: column;
+      gap: 3px;
+      z-index: 40;
+      box-shadow: var(--frame-shadow);
+    }
+
+    .quality-popover.open {
+      display: flex;
+    }
+
+    .q-pop-head {
+      padding: 4px 8px 6px;
+      border-bottom: 1px solid var(--border);
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--ink-secondary);
+      display: flex;
+      justify-content: space-between;
+    }
+
+    .q-option {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 9px;
+      border: 1px solid transparent;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--ink-primary);
+      font-family: inherit;
+      font-size: 12px;
+      cursor: pointer;
+      text-align: left;
+    }
+
+    .q-option:hover {
+      background: var(--bg-hover);
+    }
+
+    .q-option[data-selected="true"] {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+      font-weight: 700;
+    }
+
+    .q-option small {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--ink-muted);
+    }
+
+    /* ---------- Doubao Asset Sheet Drawer ---------- */
+    .asset-modal-mask {
+      position: fixed;
+      inset: 0;
+      background: rgba(8, 17, 32, 0.56);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      z-index: 100;
+    }
+
+    .asset-modal-mask.open {
+      display: flex;
+    }
+
+    .asset-modal {
+      width: min(760px, 100%);
+      max-height: 85vh;
+      overflow-y: auto;
+      padding: 20px 22px;
+      border-radius: 16px;
+      background: var(--bg-card);
+      border: 1px solid var(--gold-border);
+      color: var(--ink-primary);
+    }
+
+    .asset-modal h2 {
+      font-family: var(--font-serif);
+      font-size: 19px;
+      margin-bottom: 6px;
+    }
+
+    .asset-modal p {
+      font-size: 12.5px;
+      color: var(--ink-secondary);
+      margin-bottom: 14px;
+      line-height: 1.5;
+    }
+
+    .asset-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .asset-card {
+      padding: 12px;
+      border-radius: var(--radius-md);
+      background: var(--bg-card-tint);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .asset-card strong {
+      font-size: 13px;
+      color: var(--ink-primary);
+    }
+
+    .asset-card code {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--accent);
+    }
+
+    .asset-card span {
+      font-size: 11.5px;
+      color: var(--ink-secondary);
+      line-height: 1.45;
+    }
+
+    .modal-foot {
+      margin-top: 14px;
+      display: flex;
+      justify-content: flex-end;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Preview Switch Bar -->
+  <div class="preview-toolbar">
+    <div class="toolbar-left">
+      <span class="toolbar-tag">扁平二次元新主题原型</span>
+      <span>点立绘 / 戳左下角 Q 版芙芙 / 切换「白昼剧场 · 星夜独舞」/ 切换沙龙成员滑块 / 测试音质弹层与空态贴纸</span>
+    </div>
+    <div class="toolbar-actions">
+      <button class="tool-btn" id="btnToggleEmpty" type="button">查看空态 Q 版</button>
+      <button class="tool-btn" id="btnOpenAssets" type="button">豆包生图清单 (7 槽位)</button>
+    </div>
+  </div>
+
+  <!-- App Shell -->
+  <div class="app-frame is-playing" id="appFrame">
+    <div class="arkhe-curtain" id="arkheCurtain" aria-hidden="true"></div>
+
+    <!-- Left Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand-emblem" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 3c3.6 4.6 6.2 7.8 6.2 11a6.2 6.2 0 1 1-12.4 0C5.8 10.8 8.4 7.6 12 3Z"/>
+          </svg>
+        </span>
+        <span class="brand-text">FurinaNCM</span>
+      </div>
+
+      <nav class="nav-list" aria-label="主导航">
+        <button class="nav-btn" data-nav="daily" data-active="true" type="button">
+          <span>每日推荐</span><span class="nav-diamond">◆</span>
+        </button>
+        <button class="nav-btn" data-nav="liked" data-active="false" type="button">
+          <span>我喜欢</span><span class="nav-diamond">◆</span>
+        </button>
+        <button class="nav-btn" data-nav="playlists" data-active="false" type="button">
+          <span>收藏夹</span><span class="nav-diamond">◆</span>
+        </button>
+        <button class="nav-btn" data-nav="following" data-active="false" type="button">
+          <span>关注</span><span class="nav-diamond">◆</span>
+        </button>
+        <button class="nav-btn" data-nav="search" data-active="false" type="button">
+          <span>搜索</span><span class="nav-diamond">◆</span>
+        </button>
+        <button class="nav-btn" data-nav="offline" data-active="false" type="button">
+          <span>下载管理</span><span class="nav-diamond">◆</span>
+        </button>
+        <button class="nav-btn" data-nav="cloud" data-active="false" type="button">
+          <span>音乐云盘</span><span class="nav-diamond">◆</span>
+        </button>
+        <button class="nav-btn" data-nav="settings" data-active="false" type="button">
+          <span>个性化</span><span class="nav-diamond">◆</span>
+        </button>
+      </nav>
+
+      <!-- Chibi Furina Interactive Corner -->
+      <div class="chibi-dock playing" id="chibiDock" title="点击戳戳芙芙">
+        <div class="chibi-speech" id="chibiSpeech">♪ 跟着节拍挥舞指挥棒，这场演出绝不能冷场！</div>
+        <div class="chibi-stage" id="chibiStage">
+          <!-- Auto-loads ../assets/furina_flat/chibi_play.webp when Doubao generates it; crisp SVG fallback shown now -->
+        </div>
+        <div class="chibi-meta">
+          <span class="chibi-state-dot" id="chibiStateLabel">打节拍中</span>
+          <span>点我互动</span>
+        </div>
+      </div>
+
+      <!-- Pure Theme Variant Switch -->
+      <div class="variant-capsule" role="group" aria-label="扁平主题切换">
+        <button class="variant-btn" id="btnPneuma" data-active="true" type="button">✦ 白昼剧场</button>
+        <button class="variant-btn" id="btnOusia" data-active="false" type="button">☾ 星夜独舞</button>
+      </div>
+    </aside>
+
+    <!-- Topbar -->
+    <header class="topbar">
+      <div class="top-left">
+        <button class="circle-btn" type="button" aria-label="后退">‹</button>
+        <button class="circle-btn" type="button" aria-label="前进">›</button>
+        <div class="search-box">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/>
+          </svg>
+          <input class="search-input" type="search" placeholder="搜索音乐、歌手、歌单..." />
+        </div>
+      </div>
+
+      <!-- Blue Drag Bar Guide -->
+      <div class="drag-zone" id="dragZone" title="按住拖动窗口 · 双击最大化 / 还原">
+        <div class="drag-pill">
+          <span class="drag-bar"></span>
+          <span class="drag-hint" id="dragHint">按住拖动 · 双击最大化</span>
+        </div>
+      </div>
+
+      <div class="top-right">
+        <button class="arkhe-chip" id="arkheChip" type="button" title="点击切换白昼剧场 / 星夜独舞">
+          <span id="arkheGlyph">✦</span>
+          <strong id="arkheText">白昼剧场</strong>
+        </button>
+        <button class="avatar-btn" type="button" title="芙宁娜">
+          <svg viewBox="0 0 36 36" width="28" height="28">
+            <circle cx="18" cy="18" r="18" fill="#DDF0FF"/>
+            <path d="M8 22c0-7 4-13 10-13s10 6 10 13" fill="#EEF6FF"/>
+            <circle cx="18" cy="19" r="7.5" fill="#FFEBE0"/>
+            <path d="M10 17c1-6 4-9 8-9s7 3 8 9c-3-2-5-2-8-1-3-1-5-1-8 1Z" fill="#F2F7FF"/>
+            <circle cx="15" cy="19.5" r="1.4" fill="#1C6FE3"/>
+            <circle cx="21" cy="19.5" r="1.4" fill="#7AC8FF"/>
+            <path d="M15.5 23q2.5 1.6 5 0" fill="none" stroke="#C76A7C" stroke-width="1.2" stroke-linecap="round"/>
+          </svg>
+        </button>
+        <div class="win-btns">
+          <button class="win-btn" type="button" aria-label="最小化">—</button>
+          <button class="win-btn" id="btnMaxMock" type="button" aria-label="最大化">□</button>
+          <button class="win-btn close" type="button" aria-label="关闭">×</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main View -->
+    <main class="main">
+      <!-- Quiet Fontaine Hydro Crest Watermark -->
+      <svg class="stage-watermark" viewBox="0 0 240 240" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+        <circle cx="120" cy="120" r="96" stroke-dasharray="6 6"/>
+        <circle cx="120" cy="120" r="72"/>
+        <path d="M120 34c24 30 42 54 42 82a42 42 0 1 1-84 0c0-28 18-52 42-82Z"/>
+        <path d="M120 12v22M120 206v22M12 120h22M206 120h22"/>
+        <path d="M80 126q40-26 80 0q-40 26-80 0Z"/>
+      </svg>
+
+      <!-- Pop-out Furina Portrait Banner -->
+      <section class="hero-banner">
+        <div class="hero-ribbon" aria-hidden="true"></div>
+        <div class="hero-copy">
+          <h1 class="hero-title" id="bannerTitle">今日剧目 · 每日歌曲推荐</h1>
+          <p class="hero-sub" id="bannerSub">欧庇克莱歌剧院今日曲单已就绪，点击右侧芙芙立绘解锁舞台评语。</p>
+          <div class="hero-actions">
+            <button class="btn-primary" id="btnPlayAll" type="button">▶ 播放全部</button>
+            <button class="btn-outline" id="btnHeartMode" type="button">♡ 心动模式</button>
+          </div>
+        </div>
+
+        <div class="hero-portrait-wrap" id="heroPortrait" title="点击与芙芙互动"></div>
+        <div class="hero-quote-pill" id="heroQuote">哼哼～今天歌单的压轴曲目可是我亲自挑的，快按下播放键吧！</div>
+      </section>
+
+      <!-- Track List Card -->
+      <section class="table-wrap">
+        <div class="table-head" id="tableHead">
+          <span>#</span>
+          <span>歌曲</span>
+          <span>歌手</span>
+          <span>专辑</span>
+          <span style="text-align:right">时长</span>
+          <span style="text-align:center">红心</span>
+          <span style="text-align:right">音质</span>
+        </div>
+        <div class="table-body" id="trackList"></div>
+
+        <!-- Chibi Empty State Preview -->
+        <div class="empty-stage" id="emptyStage">
+          <div id="emptyChibiSlot"></div>
+          <div class="empty-title">舞台后台暂时空空如也</div>
+          <p class="empty-desc">「呜……盘子和小歌单都空着呢，快去搜几首华丽的乐章填满欧庇克莱歌剧院吧！」</p>
+          <button class="btn-primary" id="btnLeaveEmpty" type="button">回到今日剧目</button>
+        </div>
+      </section>
+    </main>
+
+    <!-- Right Lyric Panel -->
+    <aside class="lyric-panel">
+      <div class="lyric-head">
+        <span>正在播放</span>
+        <span class="opera-seal" id="operaSeal">白昼剧场</span>
+      </div>
+
+      <div class="cover-stage">
+        <!-- Mini Top Hat Ornament -->
+        <svg class="mini-hat-pin" viewBox="0 0 64 52" aria-hidden="true">
+          <ellipse cx="32" cy="40" rx="28" ry="8" fill="#1C3F7A" stroke="#C9A55C" stroke-width="2"/>
+          <path d="M16 38 L20 12 Q32 6 44 12 L48 38 Z" fill="#183464" stroke="#C9A55C" stroke-width="2"/>
+          <path d="M18 30 Q32 35 46 30" fill="none" stroke="#4AA8FF" stroke-width="4"/>
+          <circle cx="43" cy="28" r="5" fill="#7FD4FF" stroke="#FFFFFF" stroke-width="1.5"/>
+          <path d="M31 19 l3-6 l3 6 l-3 3 z" fill="#DEC07C"/>
+        </svg>
+
+        <div class="vinyl-peek" aria-hidden="true"></div>
+        <div class="cover-frame">
+          <img class="cover-img" src="../assets/default_cover.webp" alt="封面" onerror="this.style.background='linear-gradient(135deg,#9CD3FF,#1C6FE3)'" />
+        </div>
+      </div>
+
+      <div class="now-title" id="nowTitle">轻涟 (La Vaguelette)</div>
+      <div class="now-artist" id="nowArtist">HOYO-MiX / Cécilia Cara</div>
+
+      <div class="lyric-lines" id="lyricLines">
+        <div class="l-line">Si je suis un souffle d'eau<span class="l-tr">若我化作一缕清澈水息</span></div>
+        <div class="l-line">Ah, si je pouvais vivre dans l'eau<span class="l-tr">啊，若我能自由栖于蔚蓝水中</span></div>
+        <div class="l-line active">♪ Le monde serait-il plus beau ? ♪<span class="l-tr">这世界是否会更温柔明朗？</span></div>
+        <div class="l-line">Nous pardonneras-tu, ô chère eau ?<span class="l-tr">亲爱的水啊，你可愿宽恕我们？</span></div>
+      </div>
+
+      <!-- Peeking Chibi Furina at Bottom of Lyric Panel -->
+      <div class="peeking-chibi" id="peekingChibi" title="偷偷听歌的芙芙"></div>
+    </aside>
+
+    <!-- Bottom Player Bar -->
+    <footer class="player-bar">
+      <div class="player-now">
+        <div class="mini-cover">
+          <img src="../assets/default_cover.webp" alt="" />
+        </div>
+        <div class="player-meta">
+          <div class="player-title" id="barTitle">轻涟 (La Vaguelette)</div>
+          <div class="player-sub" id="barSub">HOYO-MiX / Cécilia Cara</div>
+        </div>
+        <button class="heart-btn" id="barHeart" data-liked="true" type="button" title="红心">♥</button>
+      </div>
+
+      <div class="transport">
+        <div class="ctrl-row">
+          <button class="icon-btn" id="btnPrev" type="button" title="上一首">⏮</button>
+          <button class="play-circle" id="btnPlayPause" type="button" title="播放 / 暂停">⏸</button>
+          <button class="icon-btn" id="btnNext" type="button" title="下一首">⏭</button>
+        </div>
+        <div class="progress-row">
+          <span class="time-label" id="curTime">01:26</span>
+          <div class="salon-track" id="salonTrack" title="拖动或点击跳转进度">
+            <div class="salon-rail"><div class="salon-fill" id="salonFill"></div></div>
+            <div class="salon-rider" id="salonRider"></div>
+          </div>
+          <span class="time-label" id="totTime">04:15</span>
+        </div>
+      </div>
+
+      <div class="player-tools">
+        <button class="salon-switch-btn" id="btnSalonCycle" type="button" title="切换进度条领跑小伙伴">
+          🐙 乌瑟勋爵
+        </button>
+
+        <div class="quality-anchor">
+          <button class="quality-btn" id="btnQuality" type="button" title="选择偏好音质">
+            <strong id="qMain">Hi-Res 无损</strong>
+            <small id="qSpec">24bit/96kHz</small>
+          </button>
+          <div class="quality-popover" id="qualityPopover">
+            <div class="q-pop-head">
+              <span>选择播放音质</span>
+              <span style="color:var(--accent)">实播 Hi-Res</span>
+            </div>
+            <button class="q-option" data-q="jymaster" data-label="超清母带" data-spec="24bit/192kHz" type="button">
+              <span>超清母带</span><small>24bit/192kHz</small>
+            </button>
+            <button class="q-option" data-q="hires" data-label="Hi-Res 无损" data-spec="24bit/96kHz" data-selected="true" type="button">
+              <span>Hi-Res 无损</span><small>24bit/96kHz</small>
+            </button>
+            <button class="q-option" data-q="lossless" data-label="无损 FLAC" data-spec="16bit/44.1kHz" type="button">
+              <span>无损 FLAC</span><small>16bit/44.1kHz</small>
+            </button>
+            <button class="q-option" data-q="exhigh" data-label="极高音质" data-spec="320kbps" type="button">
+              <span>极高音质</span><small>320kbps</small>
+            </button>
+            <button class="q-option" data-q="standard" data-label="标准音质" data-spec="128kbps" type="button">
+              <span>标准音质</span><small>128kbps</small>
+            </button>
+          </div>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Doubao Illustration Manifest Modal -->
+  <div class="asset-modal-mask" id="assetModal">
+    <div class="asset-modal">
+      <h2>豆包批量生图清单 · 扁平二次元芙芙主题（7 槽位）</h2>
+      <p>当前原型已先用矢量预览图完整呈现排版与动效；主人确认这套布局与巧思满意后，本喵立刻派豆包按以下清单生成高精度透明底二次元立绘/Q版并自动抠图落盘至 <code>assets/furina_flat/</code>，本预览页刷新即可无缝替换为豆包成图：</p>
+      <div class="asset-grid">
+        <div class="asset-card">
+          <strong>1. 白昼剧场 · 白衣长发半身立绘（破框 Banner）</strong>
+          <code>assets/furina_flat/hero_day.webp</code>
+          <span>白衣长发芙宁娜，轻扬指挥棒微笑回眸，干净扁平赛璐璐二次元画风，纯净单色背景便于精准抠出透明底，用于「白昼剧场」顶部破框立绘。</span>
+        </div>
+        <div class="asset-card">
+          <strong>2. 星夜独舞 · 深蓝礼服半身立绘（破框 Banner）</strong>
+          <code>assets/furina_flat/hero_night.webp</code>
+          <span>深蓝礼服短发戴水蓝礼帽芙宁娜，单手扶帽檐俏皮眨眼，扁平赛璐璐画风，用于「星夜独舞」顶部破框立绘。</span>
+        </div>
+        <div class="asset-card">
+          <strong>3. 侧边栏 Q 版 · 播放打节拍态</strong>
+          <code>assets/furina_flat/chibi_play.webp</code>
+          <span>二头身软萌 Q 版芙芙，戴枫丹金边耳机、手握迷你指挥棒跟着音乐蹦跳打节拍，周围点缀两颗扁平水蓝音符。</span>
+        </div>
+        <div class="asset-card">
+          <strong>4. 侧边栏 Q 版 · 暂停吃蛋糕态</strong>
+          <code>assets/furina_flat/chibi_pause.webp</code>
+          <span>二头身 Q 版芙芙，乖巧端着一块草莓蓝莓小蛋糕开心眯眼偷吃，播放暂停时自动切换。</span>
+        </div>
+        <div class="asset-card">
+          <strong>5. 侧边栏 Q 版 · 戳戳傲娇互动态</strong>
+          <code>assets/furina_flat/chibi_poke.webp</code>
+          <span>二头身 Q 版芙芙，被戳后脸红嘟嘴比小猫爪/叉腰骄傲表情，点击互动瞬间触发。</span>
+        </div>
+        <div class="asset-card">
+          <strong>6. 歌词栏底边 · 扒框偷看 Q 版</strong>
+          <code>assets/furina_flat/chibi_peek.webp</code>
+          <span>趴在横线边缘露出半个小脑袋、大眼睛亮晶晶、两只小手搭在边框上偷看歌词的 Q 版芙芙。</span>
+        </div>
+        <div class="asset-card" style="grid-column: 1 / -1">
+          <strong>7. 空状态贴纸 + 沙龙三小只迷你徽章组</strong>
+          <code>assets/furina_flat/chibi_empty.webp + salon_badges.webp</code>
+          <span>空歌单/空下载时捧着空盘子委屈眨眼的 Q 版芙芙 + 乌瑟勋爵（高礼帽章鱼）、海薇玛夫人（蝴蝶结海马）、谢贝蕾妲小姐（白蕾丝帽重甲蟹）、众水的歌者（水精灵）4 枚扁平圆形进度条滑块徽章。</span>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn-primary" id="btnCloseAssets" type="button">知道了</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // =========================================================================
+    // Interactive Prototype Logic + Auto-load Doubao Artwork When Available
+    // =========================================================================
+
+    const TRACKS = [
+      { id: 1, title: "轻涟 (La Vaguelette)", artist: "HOYO-MiX / Cécilia Cara", album: "枫丹交响原声集", dur: "04:15", secs: 255, quality: "Hi-Res", gold: true, liked: true },
+      { id: 2, title: "Rondeau des fleurs et des rapières", artist: "HOYO-MiX", album: "Fontaine OST", dur: "02:58", secs: 178, quality: "FLAC", gold: true, liked: true },
+      { id: 3, title: "Le spectacle doit continuer", artist: "HOYO-MiX / 芙宁娜", album: "Furina Suite", dur: "03:46", secs: 226, quality: "超清母带", gold: true, liked: false },
+      { id: 4, title: "Lumière sur les eaux", artist: "HOYO-MiX", album: "Fontaine · Aquabus", dur: "03:24", secs: 204, quality: "Hi-Res", gold: true, liked: true },
+      { id: 5, title: "Valse des étoiles sous-marines", artist: "HOYO-MiX", album: "Thalassa", dur: "03:19", secs: 199, quality: "FLAC", gold: true, liked: false },
+      { id: 6, title: "Les fontaines de la Cour", artist: "HOYO-MiX / 宴宁", album: "枫丹庭院午后", dur: "03:06", secs: 186, quality: "极高", gold: false, liked: true },
+      { id: 7, title: "Théâtre de l'Opéra Épiclèse", artist: "HOYO-MiX", album: "Opera Epiclese", dur: "04:01", secs: 241, quality: "Hi-Res", gold: true, liked: false }
+    ];
+
+    const QUOTES_PNEUMA = [
+      "哼哼～今天歌单的压轴曲目可是我亲自挑的，快按下播放键吧！",
+      "白昼的阳光洒在欧庇克莱歌剧院上，最适合配一杯红茶和好听的弦乐啦。",
+      "这首曲子的高潮段落超级华丽，一定要戴好耳机听完哦！",
+      "只要音乐还在响，舞台的帷幕就永远不会落下～"
+    ];
+
+    const QUOTES_OUSIA = [
+      "星夜剧场开演！乌瑟勋爵已经就位，快把音量调大一点吧～",
+      "嘘——深蓝帷幕下的独舞时间，这首歌只放给你一个人听哦。",
+      "哼，居然敢戳本水神的礼帽？那今天必须多听三首我的歌单才行！",
+      "灯光亮起的瞬间，连节拍都会在歌剧院里闪闪发光呢♪"
+    ];
+
+    const CHIBI_LINES = {
+      play: [
+        "♪ 跟着节拍挥舞指挥棒，这场演出绝不能冷场！",
+        "♪ 旋律流淌起来了～沙龙成员们全员跟紧进度条！",
+        "♪ 哼哼，这个音质听起来简直像坐在歌剧院第一排！"
+      ],
+      pause: [
+        "暂停一下～先偷吃一口草莓小蛋糕再继续演出吧！",
+        "中场休息时间！可不许把我晾在这里太久哦～",
+        "小蛋糕补充体力中……随时准备重新登台！"
+      ],
+      poke: [
+        "哇！干嘛突然戳我的帽子啦，发型会乱掉的！",
+        "哼哼～被你发现我在偷偷打拍子啦？才没有害羞呢！",
+        "再戳一下就罚你把《轻涟》再循环一遍哦♪"
+      ],
+      like: [
+        "有眼光！这首我也超喜欢的，已经偷偷记进心动剧目啦♥",
+        "叮咚～枫丹红心印章盖章成功！"
+      ]
+    };
+
+    const SALON_MEMBERS = [
+      { id: "usher", label: "🐙 乌瑟勋爵", color: "#4A8CFF", hat: "#183464", icon: "octopus" },
+      { id: "chevalmarin", label: "🐎 海薇玛夫人", color: "#5EC9F8", hat: "#C9A55C", icon: "seahorse" },
+      { id: "crabaletta", label: "🦀 谢贝蕾妲小姐", color: "#52B0F5", hat: "#205096", icon: "crab" },
+      { id: "singer", label: "💧 众水的歌者", color: "#7ED8FF", hat: "#E2C37E", icon: "singer" }
+    ];
+
+    let state = {
+      variant: "pneuma",
+      playing: true,
+      activeId: 1,
+      progress: 0.34,
+      salonIdx: 0,
+      emptyPreview: false,
+      maximized: false
+    };
+
+    // Crisp cel-shaded SVG fallback portraits (replaced automatically if assets/furina_flat/*.webp exists)
+    function svgHero(variant) {
+      const isDark = variant === "ousia";
+      const coat = isDark ? "#1B3B78" : "#F3F8FF";
+      const coatStroke = isDark ? "#7CC4FF" : "#1C6FE3";
+      const hair = "#EDF5FF";
+      const hairShade = isDark ? "#8BB4E8" : "#BBD8FA";
+      const ribbon = isDark ? "#4AA8FF" : "#1C6FE3";
+      const eyeL = "#1B56B5";
+      const eyeR = "#78D2FF";
+      const hatFill = isDark ? "#142A54" : "#224B8F";
+      return `
+        <svg viewBox="0 0 240 190" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="haloGrad" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="${isDark ? "#4AA8FF" : "#78C3FF"}" stop-opacity="0.28"/>
+              <stop offset="100%" stop-color="#C9A55C" stop-opacity="0.16"/>
+            </linearGradient>
+          </defs>
+          <!-- Flat theatrical halo ring -->
+          <circle cx="126" cy="96" r="68" fill="url(#haloGrad)" stroke="#C9A55C" stroke-width="1.2"/>
+          <path d="M52 132 q16-24 44-16" fill="none" stroke="${ribbon}" stroke-width="1.5" stroke-dasharray="4 4"/>
+          <path d="M188 54 l5 11 l11 5 l-11 5 l-5 11 l-5-11 l-11-5 l11-5 z" fill="#DEC07C"/>
+          <!-- Back hair (long for Pneuma, breezy bob for Ousia) -->
+          ${isDark
+            ? `<path d="M84 82 Q72 130 88 158 Q126 168 164 156 Q178 128 166 82 Z" fill="${hairShade}" stroke="#39587D" stroke-width="1.6"/>`
+            : `<path d="M78 82 Q54 136 68 188 L184 188 Q196 136 172 82 Z" fill="${hairShade}" stroke="#39587D" stroke-width="1.6"/>`
+          }
+          <!-- Coat / Opera Jacket -->
+          <path d="M68 190 Q78 134 126 130 Q174 134 184 190 Z" fill="${coat}" stroke="${coatStroke}" stroke-width="2"/>
+          <path d="M106 133 L126 172 L146 133" fill="#FFFFFF" stroke="#C9A55C" stroke-width="1.5"/>
+          <!-- Fontaine Bow Tie -->
+          <path d="M126 142 L108 134 L112 152 Z M126 142 L144 134 L140 152 Z" fill="${ribbon}" stroke="#C9A55C" stroke-width="1.2"/>
+          <circle cx="126" cy="143" r="4.5" fill="#7FD8FF" stroke="#C9A55C" stroke-width="1.4"/>
+          <!-- Neck & Face -->
+          <rect x="118" y="114" width="16" height="20" rx="6" fill="#FFE8DC"/>
+          <path d="M95 84 Q95 124 126 126 Q157 124 157 84 Q157 54 126 54 Q95 54 95 84 Z" fill="#FFF0E7" stroke="#6C7F9C" stroke-width="1.5"/>
+          <!-- Blush -->
+          <ellipse cx="107" cy="103" rx="6" ry="3.2" fill="#FF9EB5" opacity="0.45"/>
+          <ellipse cx="145" cy="103" rx="6" ry="3.2" fill="#FF9EB5" opacity="0.45"/>
+          <!-- Heterochromia Droplet Eyes -->
+          <ellipse cx="112" cy="95" rx="6.5" ry="7.8" fill="${eyeL}"/>
+          <circle cx="112" cy="97" r="3" fill="#7AD4FF"/>
+          <circle cx="114.5" cy="91.5" r="2.2" fill="#FFFFFF"/>
+          ${isDark
+            ? `<path d="M133 95 Q140 89 147 95" fill="none" stroke="#1E3A66" stroke-width="2.6" stroke-linecap="round"/>`
+            : `<ellipse cx="140" cy="95" rx="6.5" ry="7.8" fill="${eyeR}"/><circle cx="140" cy="97" r="3" fill="#1C5EC9"/><circle cx="142.5" cy="91.5" r="2.2" fill="#FFFFFF"/>`
+          }
+          <!-- Playful Smile -->
+          <path d="M120 110 Q126 116 132 110" fill="none" stroke="#C9657B" stroke-width="1.9" stroke-linecap="round"/>
+          <!-- Front Hair Bangs + Ahoge -->
+          <path d="M90 88 Q94 46 126 46 Q158 46 162 88 Q149 72 138 82 Q128 66 116 82 Q103 70 90 88 Z" fill="${hair}" stroke="#39587D" stroke-width="1.6"/>
+          <path d="M126 46 Q132 28 144 34 Q134 38 131 47" fill="none" stroke="#39587D" stroke-width="1.8" stroke-linecap="round"/>
+          <!-- Iconic Asymmetric Mini Top Hat -->
+          <g transform="translate(128, 12) rotate(14)">
+            <ellipse cx="26" cy="36" rx="28" ry="7.5" fill="${hatFill}" stroke="#C9A55C" stroke-width="1.8"/>
+            <path d="M10 34 L14 8 Q26 2 38 8 L42 34 Z" fill="${hatFill}" stroke="#C9A55C" stroke-width="1.8"/>
+            <path d="M12 27 Q26 32 40 27" fill="none" stroke="#4AA8FF" stroke-width="4.5"/>
+            <circle cx="38" cy="24" r="5" fill="#82DBFF" stroke="#FFFFFF" stroke-width="1.4"/>
+            <path d="M24 14 l2.5-6 l2.5 6 l-2.5 3 z" fill="#E6C984"/>
+          </g>
+          <!-- Conductor Baton / Hydro Sparkle -->
+          <line x1="60" y1="158" x2="36" y2="108" stroke="#C9A55C" stroke-width="2.6" stroke-linecap="round"/>
+          <circle cx="35" cy="106" r="5" fill="#7BD6FF" stroke="#FFFFFF" stroke-width="1.5"/>
+        </svg>`;
+    }
+
+    function svgChibi(mode) {
+      const isPause = mode === "pause";
+      const isPoke = mode === "poke";
+      return `
+        <svg viewBox="0 0 130 112" xmlns="http://www.w3.org/2000/svg">
+          <!-- Cute floating note or cake -->
+          ${!isPause && !isPoke ? `<text x="96" y="30" font-size="16" fill="#1C6FE3" font-weight="700">♪</text><text x="16" y="34" font-size="13" fill="#C9A55C" font-weight="700">✦</text>` : ""}
+          ${isPoke ? `<text x="96" y="28" font-size="15" fill="#E6486E" font-weight="700">💢</text><text x="16" y="30" font-size="14" fill="#C9A55C" font-weight="700">!</text>` : ""}
+          <!-- Chibi Body -->
+          <path d="M40 106 Q44 78 65 76 Q86 78 90 106 Z" fill="#1E4B94" stroke="#C9A55C" stroke-width="1.8"/>
+          <path d="M55 78 L65 96 L75 78 Z" fill="#FFFFFF"/>
+          <circle cx="65" cy="84" r="3.5" fill="#7DD8FF"/>
+          <!-- Chibi Big Round Head -->
+          <circle cx="65" cy="52" r="28" fill="#FFF0E7" stroke="#39587D" stroke-width="1.8"/>
+          <!-- Hair -->
+          <path d="M36 52 Q36 20 65 20 Q94 20 94 52 Q84 38 74 46 Q65 34 56 46 Q46 38 36 52 Z" fill="#F0F7FF" stroke="#39587D" stroke-width="1.7"/>
+          <!-- Blush -->
+          <ellipse cx="48" cy="59" rx="5.5" ry="3" fill="#FF96B0" opacity="${isPoke ? "0.78" : "0.5"}"/>
+          <ellipse cx="82" cy="59" rx="5.5" ry="3" fill="#FF96B0" opacity="${isPoke ? "0.78" : "0.5"}"/>
+          <!-- Eyes -->
+          ${isPause
+            ? `<path d="M48 53 Q53 47 58 53 M72 53 Q77 47 82 53" fill="none" stroke="#1B4D9E" stroke-width="2.4" stroke-linecap="round"/>`
+            : isPoke
+              ? `<path d="M49 50 L57 54 L49 58 M81 50 L73 54 L81 58" fill="none" stroke="#1B4D9E" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>`
+              : `<circle cx="53" cy="53" r="5" fill="#1C6FE3"/><circle cx="54.5" cy="51" r="1.8" fill="#FFF"/><circle cx="77" cy="53" r="5" fill="#6ECBFF"/><circle cx="78.5" cy="51" r="1.8" fill="#FFF"/>`
+          }
+          <!-- Mouth -->
+          ${isPoke
+            ? `<circle cx="65" cy="64" r="3.2" fill="#E67A92"/>`
+            : `<path d="M60 63 Q65 68 70 63" fill="none" stroke="#C9657B" stroke-width="2" stroke-linecap="round"/>`
+          }
+          <!-- Mini Hat -->
+          <g transform="translate(62, 2) rotate(12)">
+            <ellipse cx="18" cy="24" rx="18" ry="5" fill="#183464" stroke="#C9A55C" stroke-width="1.5"/>
+            <path d="M8 23 L11 6 Q18 2 25 6 L28 23 Z" fill="#183464" stroke="#C9A55C" stroke-width="1.5"/>
+            <circle cx="24" cy="17" r="3.5" fill="#7FD8FF"/>
+          </g>
+          <!-- Prop: Cake when paused, Headphones/Baton when playing -->
+          ${isPause ? `
+            <g transform="translate(76, 76)">
+              <path d="M2 22 L28 22 L24 8 L6 8 Z" fill="#FFF7EB" stroke="#C9A55C" stroke-width="1.5"/>
+              <path d="M5 14 L25 14" stroke="#FF8CA8" stroke-width="3"/>
+              <circle cx="15" cy="6" r="4" fill="#E6486E"/>
+            </g>` : `
+            <path d="M35 52 A31 31 0 0 1 95 52" fill="none" stroke="#C9A55C" stroke-width="2.2" opacity="0.7"/>
+            <rect x="31" y="45" width="7" height="15" rx="3.5" fill="#1C6FE3" stroke="#C9A55C" stroke-width="1.2"/>
+            <rect x="92" y="45" width="7" height="15" rx="3.5" fill="#1C6FE3" stroke="#C9A55C" stroke-width="1.2"/>`
+          }
+        </svg>`;
+    }
+
+    function svgPeek() {
+      return `
+        <svg viewBox="0 0 110 66" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="55" cy="46" r="24" fill="#FFF0E7" stroke="#39587D" stroke-width="1.8"/>
+          <path d="M30 46 Q32 18 55 18 Q78 18 80 46 Q71 35 63 41 Q55 31 47 41 Q39 35 30 46 Z" fill="#EFF7FF" stroke="#39587D" stroke-width="1.6"/>
+          <circle cx="45" cy="46" r="4.2" fill="#1C6FE3"/><circle cx="46.5" cy="44.3" r="1.5" fill="#FFF"/>
+          <circle cx="65" cy="46" r="4.2" fill="#6ECBFF"/><circle cx="66.5" cy="44.3" r="1.5" fill="#FFF"/>
+          <ellipse cx="38" cy="52" rx="4" ry="2.2" fill="#FF9EB5" opacity="0.55"/>
+          <ellipse cx="72" cy="52" rx="4" ry="2.2" fill="#FF9EB5" opacity="0.55"/>
+          <!-- Tiny paws gripping the bottom edge -->
+          <ellipse cx="33" cy="59" rx="7" ry="4.5" fill="#FFF0E7" stroke="#39587D" stroke-width="1.5"/>
+          <ellipse cx="77" cy="59" rx="7" ry="4.5" fill="#FFF0E7" stroke="#39587D" stroke-width="1.5"/>
+          <g transform="translate(56, 2) rotate(12)">
+            <ellipse cx="13" cy="18" rx="14" ry="4" fill="#183464" stroke="#C9A55C" stroke-width="1.4"/>
+            <path d="M6 17 L8 5 Q13 2 18 5 L20 17 Z" fill="#183464" stroke="#C9A55C" stroke-width="1.4"/>
+          </g>
+        </svg>`;
+    }
+
+    function svgEmpty() {
+      return `
+        <svg viewBox="0 0 150 120" width="144" height="114" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="75" cy="60" r="48" fill="#E1F0FF" stroke="#C9A55C" stroke-width="1.2" stroke-dasharray="5 5"/>
+          <circle cx="75" cy="52" r="24" fill="#FFF0E7" stroke="#39587D" stroke-width="1.8"/>
+          <path d="M50 52 Q52 24 75 24 Q98 24 100 52 Q90 40 82 46 Q75 37 68 46 Q60 40 50 52 Z" fill="#F0F7FF" stroke="#39587D" stroke-width="1.6"/>
+          <circle cx="65" cy="53" r="4.4" fill="#1C6FE3"/><circle cx="66.2" cy="51.2" r="1.6" fill="#FFF"/>
+          <circle cx="85" cy="53" r="4.4" fill="#6ECBFF"/><circle cx="86.2" cy="51.2" r="1.6" fill="#FFF"/>
+          <path d="M71 63 Q75 60 79 63" fill="none" stroke="#C9657B" stroke-width="1.8" stroke-linecap="round"/>
+          <!-- Empty cake plate -->
+          <ellipse cx="75" cy="92" rx="30" ry="9" fill="#FFFFFF" stroke="#C9A55C" stroke-width="1.8"/>
+          <ellipse cx="75" cy="92" rx="18" ry="4.5" fill="none" stroke="#D3E4F6" stroke-width="1.2"/>
+          <text x="108" y="34" font-size="14" fill="#6C89AB">…</text>
+        </svg>`;
+    }
+
+    function svgSalonIcon(member) {
+      if (member.icon === "octopus") {
+        return `<svg viewBox="0 0 24 24" width="18" height="18"><circle cx="12" cy="13" r="6" fill="${member.color}"/><path d="M7 18q2 3 4 0q2 3 4 0q2 3 3-1" fill="none" stroke="${member.color}" stroke-width="2" stroke-linecap="round"/><rect x="8" y="4" width="8" height="5" rx="1.5" fill="${member.hat}" stroke="#C9A55C" stroke-width="1"/><circle cx="10" cy="13" r="1" fill="#FFF"/><circle cx="14" cy="13" r="1" fill="#FFF"/></svg>`;
+      }
+      if (member.icon === "seahorse") {
+        return `<svg viewBox="0 0 24 24" width="18" height="18"><path d="M13 5c3 0 5 2 5 5 0 2-1.5 3-3 4 2 1.5 2 4.5-.5 6-2 1-4.5 0-4.5-2" fill="none" stroke="${member.color}" stroke-width="3.2" stroke-linecap="round"/><circle cx="14.5" cy="8.5" r="1.2" fill="#FFF"/><path d="M9 5l3-2 2 2" fill="none" stroke="#C9A55C" stroke-width="1.5"/></svg>`;
+      }
+      if (member.icon === "crab") {
+        return `<svg viewBox="0 0 24 24" width="18" height="18"><ellipse cx="12" cy="14" rx="6.5" ry="5" fill="${member.color}"/><path d="M6 12 L3 8 M18 12 L21 8" stroke="${member.hat}" stroke-width="2.2" stroke-linecap="round"/><circle cx="10" cy="13" r="1" fill="#FFF"/><circle cx="14" cy="13" r="1" fill="#FFF"/><path d="M9 9 l3-3 l3 3" fill="none" stroke="#C9A55C" stroke-width="1.4"/></svg>`;
+      }
+      return `<svg viewBox="0 0 24 24" width="18" height="18"><path d="M12 4c3 4 5.5 7 5.5 10.5a5.5 5.5 0 1 1-11 0C6.5 11 9 8 12 4Z" fill="${member.color}" stroke="#C9A55C" stroke-width="1.4"/><circle cx="12" cy="14" r="2" fill="#FFF"/></svg>`;
+    }
+
+    // Helper: try loading Doubao PNG/WebP first, cleanly keep cel-shaded SVG until generated
+    function mountArt(container, assetPath, fallbackSvg) {
+      container.innerHTML = fallbackSvg;
+      const img = new Image();
+      img.onload = () => {
+        img.alt = "Furina artwork";
+        container.innerHTML = "";
+        container.appendChild(img);
+      };
+      img.src = assetPath;
+    }
+
+    function spawnSparkles(el, symbols = ["✦", "💧", "♪"]) {
+      const rect = el.getBoundingClientRect();
+      for (let i = 0; i < 3; i++) {
+        const s = document.createElement("span");
+        s.className = "sparkle-pop";
+        s.textContent = symbols[i % symbols.length];
+        s.style.left = `${rect.width * (0.28 + i * 0.22)}px`;
+        s.style.top = `${rect.height * 0.3}px`;
+        s.style.setProperty("--dx", `${(i - 1) * 24}px`);
+        s.style.setProperty("--dy", `${-26 - Math.random() * 18}px`);
+        el.appendChild(s);
+        setTimeout(() => s.remove(), 780);
+      }
+    }
+
+    function formatTime(sec) {
+      const s = Math.max(0, Math.floor(sec));
+      const m = String(Math.floor(s / 60)).padStart(2, "0");
+      const r = String(s % 60).padStart(2, "0");
+      return `${m}:${r}`;
+    }
+
+    function renderTracks() {
+      const list = document.getElementById("trackList");
+      list.innerHTML = TRACKS.map((t, i) => `
+        <div class="track-row" data-id="${t.id}" data-active="${t.id === state.activeId}">
+          <span class="idx">${t.id === state.activeId && state.playing ? "▶" : String(i + 1).padStart(2, "0")}</span>
+          <span class="song-name">${t.title}</span>
+          <span class="song-sub">${t.artist}</span>
+          <span class="song-sub">${t.album}</span>
+          <span class="dur">${t.dur}</span>
+          <button class="heart-btn" data-like-id="${t.id}" data-liked="${t.liked}" type="button">${t.liked ? "♥" : "♡"}</button>
+          <span class="q-pill" data-gold="${t.gold}">${t.quality}</span>
+        </div>
+      `).join("");
+    }
+
+    function syncNowPlaying() {
+      const t = TRACKS.find((x) => x.id === state.activeId) || TRACKS[0];
+      document.getElementById("nowTitle").textContent = t.title;
+      document.getElementById("nowArtist").textContent = t.artist;
+      document.getElementById("barTitle").textContent = t.title;
+      document.getElementById("barSub").textContent = t.artist;
+      document.getElementById("totTime").textContent = t.dur;
+      document.getElementById("curTime").textContent = formatTime(t.secs * state.progress);
+      const barHeart = document.getElementById("barHeart");
+      barHeart.dataset.liked = String(t.liked);
+      barHeart.textContent = t.liked ? "♥" : "♡";
+    }
+
+    function syncProgress() {
+      const pct = `${(state.progress * 100).toFixed(1)}%`;
+      document.getElementById("salonFill").style.width = pct;
+      document.getElementById("salonRider").style.left = pct;
+      const t = TRACKS.find((x) => x.id === state.activeId) || TRACKS[0];
+      document.getElementById("curTime").textContent = formatTime(t.secs * state.progress);
+    }
+
+    function syncSalon() {
+      const m = SALON_MEMBERS[state.salonIdx];
+      document.getElementById("btnSalonCycle").textContent = m.label;
+      mountArt(
+        document.getElementById("salonRider"),
+        `../assets/furina_flat/salon_${m.id}.webp`,
+        svgSalonIcon(m)
+      );
+    }
+
+    function syncChibi(overrideMode) {
+      const dock = document.getElementById("chibiDock");
+      const stage = document.getElementById("chibiStage");
+      const speech = document.getElementById("chibiSpeech");
+      const label = document.getElementById("chibiStateLabel");
+      const mode = overrideMode || (state.playing ? "play" : "pause");
+      dock.classList.toggle("playing", state.playing && mode !== "poke");
+      const asset = mode === "pause"
+        ? "../assets/furina_flat/chibi_pause.webp"
+        : mode === "poke"
+          ? "../assets/furina_flat/chibi_poke.webp"
+          : "../assets/furina_flat/chibi_play.webp";
+      mountArt(stage, asset, svgChibi(mode));
+      const pool = CHIBI_LINES[mode] || CHIBI_LINES.play;
+      speech.textContent = pool[Math.floor(Math.random() * pool.length)];
+      label.textContent = mode === "poke" ? "傲娇互动中" : mode === "pause" ? "偷吃蛋糕中" : "打节拍中";
+    }
+
+    function setVariant(next, animate = true) {
+      if (state.variant === next && animate) return;
+      const apply = () => {
+        state.variant = next;
+        document.documentElement.dataset.variant = next;
+        const isOusia = next === "ousia";
+        document.getElementById("btnPneuma").dataset.active = String(!isOusia);
+        document.getElementById("btnOusia").dataset.active = String(isOusia);
+        document.getElementById("arkheGlyph").textContent = isOusia ? "☾" : "✦";
+        document.getElementById("arkheText").textContent = isOusia ? "星夜独舞" : "白昼剧场";
+        document.getElementById("operaSeal").textContent = isOusia ? "星夜独舞" : "白昼剧场";
+        document.getElementById("bannerTitle").textContent = isOusia
+          ? "星夜独舞 · 每日歌曲推荐"
+          : "白昼剧场 · 每日歌曲推荐";
+        mountArt(
+          document.getElementById("heroPortrait"),
+          isOusia ? "../assets/furina_flat/hero_night.webp" : "../assets/furina_flat/hero_day.webp",
+          svgHero(next)
+        );
+        state.salonIdx = isOusia ? 0 : 3;
+        syncSalon();
+      };
+
+      if (!animate) {
+        apply();
+        return;
+      }
+      const curtain = document.getElementById("arkheCurtain");
+      curtain.classList.remove("sweeping");
+      void curtain.offsetWidth;
+      curtain.classList.add("sweeping");
+      setTimeout(apply, 220);
+    }
+
+    // Event bindings
+    document.getElementById("btnPneuma").addEventListener("click", () => setVariant("pneuma"));
+    document.getElementById("btnOusia").addEventListener("click", () => setVariant("ousia"));
+    document.getElementById("arkheChip").addEventListener("click", () =>
+      setVariant(state.variant === "pneuma" ? "ousia" : "pneuma")
+    );
+
+    document.getElementById("btnPlayPause").addEventListener("click", () => {
+      state.playing = !state.playing;
+      document.getElementById("appFrame").classList.toggle("is-playing", state.playing);
+      document.getElementById("btnPlayPause").textContent = state.playing ? "⏸" : "▶";
+      renderTracks();
+      syncChibi();
+    });
+
+    document.getElementById("btnPrev").addEventListener("click", () => {
+      const i = TRACKS.findIndex((t) => t.id === state.activeId);
+      state.activeId = TRACKS[(i - 1 + TRACKS.length) % TRACKS.length].id;
+      state.progress = 0.08;
+      renderTracks();
+      syncNowPlaying();
+      syncProgress();
+    });
+
+    document.getElementById("btnNext").addEventListener("click", () => {
+      const i = TRACKS.findIndex((t) => t.id === state.activeId);
+      state.activeId = TRACKS[(i + 1) % TRACKS.length].id;
+      state.progress = 0.08;
+      renderTracks();
+      syncNowPlaying();
+      syncProgress();
+    });
+
+    document.getElementById("trackList").addEventListener("click", (e) => {
+      const likeBtn = e.target.closest("[data-like-id]");
+      if (likeBtn) {
+        const id = Number(likeBtn.dataset.likeId);
+        const t = TRACKS.find((x) => x.id === id);
+        if (t) {
+          t.liked = !t.liked;
+          renderTracks();
+          syncNowPlaying();
+          if (t.liked) {
+            spawnSparkles(likeBtn, ["♥", "✦", "💧"]);
+            document.getElementById("chibiSpeech").textContent = CHIBI_LINES.like[Math.floor(Math.random() * CHIBI_LINES.like.length)];
+          }
+        }
+        return;
+      }
+      const row = e.target.closest(".track-row");
+      if (row) {
+        state.activeId = Number(row.dataset.id);
+        state.playing = true;
+        state.progress = 0.12;
+        document.getElementById("appFrame").classList.add("is-playing");
+        document.getElementById("btnPlayPause").textContent = "⏸";
+        renderTracks();
+        syncNowPlaying();
+        syncProgress();
+        syncChibi();
+      }
+    });
+
+    document.getElementById("barHeart").addEventListener("click", (e) => {
+      const t = TRACKS.find((x) => x.id === state.activeId);
+      if (!t) return;
+      t.liked = !t.liked;
+      renderTracks();
+      syncNowPlaying();
+      if (t.liked) spawnSparkles(e.currentTarget, ["♥", "✦", "💧"]);
+    });
+
+    document.getElementById("chibiDock").addEventListener("click", () => {
+      const dock = document.getElementById("chibiDock");
+      dock.classList.remove("poked");
+      void dock.offsetWidth;
+      dock.classList.add("poked");
+      syncChibi("poke");
+      spawnSparkles(dock);
+      clearTimeout(window._pokeTimer);
+      window._pokeTimer = setTimeout(() => syncChibi(), 2200);
+    });
+
+    let quoteTimer = null;
+    document.getElementById("heroPortrait").addEventListener("click", () => {
+      const pool = state.variant === "ousia" ? QUOTES_OUSIA : QUOTES_PNEUMA;
+      const pill = document.getElementById("heroQuote");
+      pill.textContent = pool[Math.floor(Math.random() * pool.length)];
+      pill.classList.add("visible");
+      spawnSparkles(document.getElementById("heroPortrait"), ["✦", "♪", "💧"]);
+      clearTimeout(quoteTimer);
+      quoteTimer = setTimeout(() => pill.classList.remove("visible"), 3200);
+    });
+
+    document.getElementById("peekingChibi").addEventListener("click", (e) => {
+      spawnSparkles(e.currentTarget, ["♪", "♥", "✦"]);
+    });
+
+    document.getElementById("btnSalonCycle").addEventListener("click", () => {
+      state.salonIdx = (state.salonIdx + 1) % SALON_MEMBERS.length;
+      syncSalon();
+    });
+
+    const salonTrack = document.getElementById("salonTrack");
+    salonTrack.addEventListener("click", (e) => {
+      const r = salonTrack.getBoundingClientRect();
+      state.progress = Math.max(0.02, Math.min(0.98, (e.clientX - r.left) / r.width));
+      syncProgress();
+    });
+
+    // Quality selector popover
+    const qPop = document.getElementById("qualityPopover");
+    document.getElementById("btnQuality").addEventListener("click", (e) => {
+      e.stopPropagation();
+      qPop.classList.toggle("open");
+    });
+    qPop.addEventListener("click", (e) => {
+      const opt = e.target.closest(".q-option");
+      if (!opt) return;
+      qPop.querySelectorAll(".q-option").forEach((el) => (el.dataset.selected = "false"));
+      opt.dataset.selected = "true";
+      document.getElementById("qMain").textContent = opt.dataset.label;
+      document.getElementById("qSpec").textContent = opt.dataset.spec;
+      qPop.classList.remove("open");
+    });
+    document.addEventListener("click", () => qPop.classList.remove("open"));
+
+    // Nav tabs & Empty chibi preview toggle
+    function setEmptyMode(on) {
+      state.emptyPreview = on;
+      document.getElementById("btnToggleEmpty").dataset.active = String(on);
+      document.getElementById("tableHead").style.display = on ? "none" : "grid";
+      document.getElementById("trackList").style.display = on ? "none" : "block";
+      document.getElementById("emptyStage").classList.toggle("active", on);
+    }
+
+    document.getElementById("btnToggleEmpty").addEventListener("click", () => setEmptyMode(!state.emptyPreview));
+    document.getElementById("btnLeaveEmpty").addEventListener("click", () => setEmptyMode(false));
+
+    document.querySelectorAll(".nav-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".nav-btn").forEach((b) => (b.dataset.active = "false"));
+        btn.dataset.active = "true";
+        setEmptyMode(btn.dataset.nav === "offline" || btn.dataset.nav === "cloud");
+      });
+    });
+
+    // Double-click drag bar mock maximize feedback
+    document.getElementById("dragZone").addEventListener("dblclick", () => {
+      state.maximized = !state.maximized;
+      document.getElementById("dragHint").textContent = state.maximized ? "按住拖动 · 双击还原窗口" : "按住拖动 · 双击最大化";
+    });
+
+    // Asset sheet modal
+    const modal = document.getElementById("assetModal");
+    document.getElementById("btnOpenAssets").addEventListener("click", () => modal.classList.add("open"));
+    document.getElementById("btnCloseAssets").addEventListener("click", () => modal.classList.remove("open"));
+    modal.addEventListener("click", (e) => { if (e.target === modal) modal.classList.remove("open"); });
+
+    // Initial mount
+    setVariant("pneuma", false);
+    renderTracks();
+    syncNowPlaying();
+    syncProgress();
+    syncSalon();
+    syncChibi();
+    mountArt(document.getElementById("peekingChibi"), "../assets/furina_flat/chibi_peek.webp", svgPeek());
+    mountArt(document.getElementById("emptyChibiSlot"), "../assets/furina_flat/chibi_empty.webp", svgEmpty());
+  </script>
+</body>
+</html>

@@ -1,0 +1,6 @@
+[env]
+# Keep Rust test temp files inside the crate's own build directory. On Windows the
+# host TEMP directory may be ACL-restricted for the test process (or a sandboxed
+# runner), which caused unrelated fs tests to fail with PermissionDenied.
+TEMP = { value = "target", relative = true, force = true }
+TMP = { value = "target", relative = true, force = true }

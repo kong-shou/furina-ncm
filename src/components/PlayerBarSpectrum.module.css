@@ -1,0 +1,49 @@
+.spectrumCanvas {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: var(--spectrum-bar-bottom, 13px);
+  width: 100%;
+  height: 16px;
+  display: block;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.waveCanvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+  z-index: -1;
+}
+
+.playRipple {
+  position: absolute;
+  inset: 0;
+  display: block;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.playRippleRing {
+  position: absolute;
+  inset: 0;
+  display: block;
+  border-radius: 50%;
+  border: 1.8px solid color-mix(in srgb, var(--accent) 64%, #ffffff);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 46%, transparent);
+  opacity: 0;
+  transform: scale(1);
+  transform-origin: 50% 50%;
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+
+.playRippleRing[data-thin="true"] {
+  border-width: 1px;
+  box-shadow: none;
+}
+

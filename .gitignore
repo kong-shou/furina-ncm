@@ -1,0 +1,33 @@
+# Dependencies
+node_modules/
+dist/
+.pnpm-store/
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/libs/*.dll
+src-tauri/gen/schemas/
+installer/out/
+
+# Python caches
+__pycache__/
+*.pyc
+
+# Local-only SeedLine project log (contains machine-specific paths)
+.project-log/
+
+# Raw scratch / temp assets & visual check captures
+assets/raw/
+assets/hq/*_raw.png
+assets/furina_flat/raw/
+assets/furina_flat/refs/
+assets/furina_flat/qa/
+assets/feedback_phase13/
+visual-checks/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

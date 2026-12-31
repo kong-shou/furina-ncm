@@ -1,0 +1,3906 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>FurinaNCM · 音频频谱 DSP A/B/C 实时对比实验室</title>
+<style>
+  :root {
+    --bg-abyss: #050915;
+    --bg-deep: #091124;
+    --bg-panel: #0d1730;
+    --bg-panel-hi: #122042;
+    --bg-chip: #0a1329;
+    --gold: #e6c989;
+    --gold-soft: rgba(230, 201, 137, 0.24);
+    --gold-strong: rgba(230, 201, 137, 0.56);
+    --line-subtle: rgba(142, 174, 232, 0.14);
+    --text-main: #eef4ff;
+    --text-sub: #9cb2d9;
+    --text-dim: #667da8;
+    --accent-rose: #d946ef;
+    --accent-ice: #38bdf8;
+    --accent-gold: #eab308;
+    --ok: #34d399;
+    --warn: #fbbf24;
+    --bad: #fb7185;
+    --radius-lg: 14px;
+    --radius-md: 10px;
+    --radius-sm: 7px;
+    --font-sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, ui-monospace, monospace;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    min-height: 100%;
+    background:
+      radial-gradient(1100px 620px at 14% -8%, rgba(36, 82, 174, 0.28), transparent 62%),
+      radial-gradient(900px 540px at 88% 4%, rgba(124, 58, 237, 0.18), transparent 58%),
+      radial-gradient(800px 460px at 50% 105%, rgba(14, 116, 144, 0.20), transparent 62%),
+      linear-gradient(180deg, #050915 0%, #070e20 48%, #040813 100%);
+    color: var(--text-main);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.45;
+    overflow-x: hidden;
+  }
+
+  /* Subtle starry night dots without heavy filters */
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 0;
+    background-image:
+      radial-gradient(1px 1px at 11% 18%, rgba(255, 248, 225, 0.45), transparent),
+      radial-gradient(1.2px 1.2px at 27% 9%, rgba(186, 230, 253, 0.42), transparent),
+      radial-gradient(1px 1px at 44% 22%, rgba(255, 248, 225, 0.35), transparent),
+      radial-gradient(1.4px 1.4px at 68% 12%, rgba(230, 201, 137, 0.48), transparent),
+      radial-gradient(1px 1px at 83% 26%, rgba(216, 180, 254, 0.40), transparent),
+      radial-gradient(1.2px 1.2px at 92% 7%, rgba(186, 230, 253, 0.38), transparent),
+      radial-gradient(1px 1px at 19% 76%, rgba(186, 230, 253, 0.25), transparent),
+      radial-gradient(1px 1px at 77% 84%, rgba(230, 201, 137, 0.28), transparent);
+  }
+
+  .app {
+    position: relative;
+    z-index: 1;
+    max-width: 1580px;
+    margin: 0 auto;
+    padding: 14px 18px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  /* Top Header */
+  .topbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 14px;
+    padding: 11px 16px;
+    background: linear-gradient(180deg, rgba(16, 28, 58, 0.94), rgba(10, 18, 39, 0.94));
+    border: 1px solid var(--gold-soft);
+    border-radius: var(--radius-lg);
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+  }
+
+  .brand-crest {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    border: 1px solid var(--gold-strong);
+    background: radial-gradient(circle at 32% 28%, #1e3a78, #08122b 72%);
+    display: grid;
+    place-items: center;
+    color: var(--gold);
+    font-size: 16px;
+    flex-shrink: 0;
+  }
+
+  .brand-title {
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    color: var(--text-main);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .brand-badge {
+    font-size: 10.5px;
+    font-family: var(--font-mono);
+    font-weight: 600;
+    color: var(--gold);
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--gold-soft);
+    background: rgba(230, 201, 137, 0.08);
+  }
+
+  .brand-sub {
+    font-size: 11.5px;
+    color: var(--text-sub);
+  }
+
+  .top-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .seg-group {
+    display: inline-flex;
+    align-items: center;
+    background: var(--bg-chip);
+    border: 1px solid var(--gold-soft);
+    border-radius: 999px;
+    padding: 3px;
+    gap: 2px;
+  }
+
+  .seg-btn {
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-sub);
+    padding: 5px 12px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+  }
+
+  .seg-btn:hover {
+    color: var(--text-main);
+    background: rgba(142, 174, 232, 0.08);
+  }
+
+  .seg-btn.active {
+    background: linear-gradient(180deg, rgba(35, 58, 114, 0.95), rgba(21, 37, 78, 0.95));
+    color: var(--gold);
+    border-color: var(--gold-strong);
+  }
+
+  .swatch {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    display: inline-block;
+    border: 1px solid rgba(255, 255, 255, 0.45);
+  }
+
+  .swatch-rose { background: linear-gradient(135deg, #8b5cf6, #ec4899); }
+  .swatch-ice  { background: linear-gradient(135deg, #0284c7, #bae6fd); }
+  .swatch-gold { background: linear-gradient(135deg, #b45309, #fef08a); }
+
+  /* Control Deck: Sources + Transport + Hot-Switch */
+  .deck {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 15px;
+    background: linear-gradient(180deg, rgba(13, 23, 48, 0.94), rgba(9, 16, 35, 0.94));
+    border: 1px solid var(--gold-soft);
+    border-radius: var(--radius-lg);
+  }
+
+  .deck-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .source-pills {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    flex: 1;
+  }
+
+  .deck-label {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--gold);
+    margin-right: 4px;
+    white-space: nowrap;
+  }
+
+  .track-btn {
+    border: 1px solid var(--line-subtle);
+    background: rgba(8, 15, 33, 0.9);
+    color: var(--text-sub);
+    padding: 6px 11px;
+    border-radius: var(--radius-sm);
+    font-size: 12px;
+    cursor: pointer;
+    transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .track-btn:hover {
+    border-color: var(--gold-soft);
+    color: var(--text-main);
+  }
+
+  .track-btn.active {
+    border-color: var(--gold);
+    background: rgba(230, 201, 137, 0.12);
+    color: var(--text-main);
+    font-weight: 600;
+  }
+
+  .track-tag {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(142, 174, 232, 0.12);
+    color: var(--gold);
+  }
+
+  .file-zone {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 12px;
+    border-radius: var(--radius-sm);
+    border: 1px dashed var(--gold-strong);
+    background: rgba(230, 201, 137, 0.06);
+    color: var(--gold);
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 600;
+    transition: background-color 0.15s ease;
+    white-space: nowrap;
+  }
+
+  .file-zone:hover {
+    background: rgba(230, 201, 137, 0.14);
+  }
+
+  .file-zone input {
+    display: none;
+  }
+
+  /* Transport Row */
+  .transport {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 12px;
+    padding-top: 8px;
+    border-top: 1px solid var(--line-subtle);
+  }
+
+  .play-btn {
+    border: 1px solid var(--gold);
+    background: linear-gradient(180deg, #274285, #172856);
+    color: #fff8e7;
+    padding: 7px 16px;
+    border-radius: 999px;
+    font-size: 12.5px;
+    font-weight: 700;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 96px;
+    justify-content: center;
+    transition: transform 0.1s ease, background-color 0.15s ease;
+  }
+
+  .play-btn:hover {
+    background: linear-gradient(180deg, #3253a3, #1e346e);
+  }
+
+  .play-btn:active {
+    transform: scale(0.98);
+  }
+
+  .play-btn.playing {
+    background: linear-gradient(180deg, #3c2f74, #221b4a);
+    border-color: #f0d79a;
+  }
+
+  .icon-btn {
+    border: 1px solid var(--line-subtle);
+    background: var(--bg-chip);
+    color: var(--text-sub);
+    padding: 6px 10px;
+    border-radius: var(--radius-sm);
+    font-size: 11.5px;
+    cursor: pointer;
+    transition: border-color 0.15s ease, color 0.15s ease;
+  }
+
+  .icon-btn:hover {
+    border-color: var(--gold-soft);
+    color: var(--text-main);
+  }
+
+  .icon-btn.active {
+    border-color: var(--gold);
+    color: var(--gold);
+    background: rgba(230, 201, 137, 0.10);
+  }
+
+  .progress-wrap {
+    flex: 1;
+    min-width: 200px;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+
+  .time-txt {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-sub);
+    min-width: 42px;
+    text-align: center;
+  }
+
+  input[type="range"] {
+    -webkit-appearance: none;
+    appearance: none;
+    background: transparent;
+    cursor: pointer;
+  }
+
+  .seek-slider {
+    flex: 1;
+    height: 18px;
+  }
+
+  .vol-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-sub);
+    font-size: 11.5px;
+  }
+
+  .vol-slider {
+    width: 82px;
+    height: 18px;
+  }
+
+  input[type="range"]::-webkit-slider-runnable-track {
+    height: 5px;
+    border-radius: 999px;
+    background: linear-gradient(90deg, rgba(230, 201, 137, 0.32), rgba(56, 189, 248, 0.28));
+    border: 1px solid rgba(230, 201, 137, 0.18);
+  }
+
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 13px;
+    height: 13px;
+    margin-top: -5px;
+    border-radius: 50%;
+    background: var(--gold);
+    border: 2px solid #091124;
+  }
+
+  input[type="range"]::-moz-range-track {
+    height: 5px;
+    border-radius: 999px;
+    background: rgba(230, 201, 137, 0.28);
+  }
+
+  input[type="range"]::-moz-range-thumb {
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    background: var(--gold);
+    border: 2px solid #091124;
+  }
+
+  .status-pill {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-sub);
+    background: rgba(6, 11, 24, 0.85);
+    border: 1px solid var(--line-subtle);
+    border-radius: 999px;
+    padding: 4px 10px;
+    max-width: 280px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Instant Hot-Switch Bar */
+  .hotswitch-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--line-subtle);
+  }
+
+  .hotswitch-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .hot-btn {
+    border: 1px solid var(--line-subtle);
+    background: rgba(8, 15, 33, 0.9);
+    color: var(--text-sub);
+    padding: 5px 12px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: all 0.14s ease;
+  }
+
+  .hot-btn:hover {
+    color: var(--text-main);
+    border-color: var(--gold-soft);
+  }
+
+  .hot-btn.active {
+    color: #fff9ec;
+    border-color: var(--gold);
+    background: linear-gradient(180deg, rgba(43, 66, 126, 0.95), rgba(22, 37, 78, 0.95));
+  }
+
+  .kbd {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    padding: 0 5px;
+    border-radius: 4px;
+    border: 1px solid rgba(230, 201, 137, 0.25);
+    color: var(--gold);
+    background: rgba(230, 201, 137, 0.08);
+  }
+
+  .hint-inline {
+    font-size: 11px;
+    color: var(--text-dim);
+  }
+
+  /* Main Stage Grid */
+  .stage {
+    display: grid;
+    gap: 12px;
+  }
+
+  .stage.mode-quad {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .stage.mode-single {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  @media (max-width: 980px) {
+    .stage.mode-quad {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  .card {
+    background: linear-gradient(180deg, rgba(14, 24, 52, 0.94) 0%, rgba(8, 15, 34, 0.96) 100%);
+    border: 1px solid var(--gold-soft);
+    border-radius: var(--radius-lg);
+    padding: 12px 14px 13px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    position: relative;
+    transition: border-color 0.16s ease;
+  }
+
+  .card.focused-ring {
+    border-color: var(--gold);
+  }
+
+  .stage.mode-single .card {
+    display: none;
+  }
+
+  .stage.mode-single .card.is-active {
+    display: flex;
+    padding: 16px 18px 18px;
+  }
+
+  .card-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .card-title-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .card-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--text-main);
+  }
+
+  .mode-pill {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--gold-strong);
+    color: var(--gold);
+    background: rgba(230, 201, 137, 0.1);
+  }
+
+  .mode-pill.legacy {
+    border-color: rgba(148, 163, 184, 0.45);
+    color: #cbd5e1;
+    background: rgba(148, 163, 184, 0.1);
+  }
+
+  .mode-pill.mode-a {
+    border-color: rgba(56, 189, 248, 0.55);
+    color: #7dd3fc;
+    background: rgba(56, 189, 248, 0.1);
+  }
+
+  .mode-pill.mode-b {
+    border-color: rgba(192, 132, 252, 0.6);
+    color: #e9d5ff;
+    background: rgba(168, 85, 247, 0.14);
+  }
+
+  .mode-pill.mode-c {
+    border-color: rgba(230, 201, 137, 0.72);
+    color: #fde68a;
+    background: rgba(234, 179, 8, 0.14);
+  }
+
+  .card-desc {
+    font-size: 11.5px;
+    color: var(--text-sub);
+  }
+
+  .card-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .mini-btn {
+    border: 1px solid var(--line-subtle);
+    background: rgba(7, 13, 29, 0.9);
+    color: var(--text-sub);
+    padding: 4px 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    cursor: pointer;
+  }
+
+  .mini-btn:hover {
+    border-color: var(--gold);
+    color: var(--gold);
+  }
+
+  /* Body layout inside card: adapts between Quad & Single Focus */
+  .card-body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .stage.mode-single .card.is-active .card-body {
+    display: grid;
+    grid-template-columns: minmax(420px, 1.18fr) minmax(320px, 0.82fr);
+    gap: 18px;
+    align-items: center;
+  }
+
+  @media (max-width: 1060px) {
+    .stage.mode-single .card.is-active .card-body {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  .visual-col {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    align-items: center;
+  }
+
+  .ring-box {
+    width: 100%;
+    height: 296px;
+    position: relative;
+    border-radius: var(--radius-md);
+    background:
+      radial-gradient(circle at 50% 50%, rgba(25, 48, 102, 0.34) 0%, rgba(9, 16, 36, 0.72) 56%, rgba(5, 9, 21, 0.9) 100%);
+    border: 1px solid rgba(230, 201, 137, 0.14);
+    overflow: hidden;
+  }
+
+  .stage.mode-single .card.is-active .ring-box {
+    height: 492px;
+  }
+
+  .ring-canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  .ring-compass {
+    position: absolute;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: rgba(230, 201, 137, 0.56);
+    pointer-events: none;
+    letter-spacing: 0.04em;
+  }
+  .ring-compass.top { top: 6px; left: 50%; transform: translateX(-50%); }
+  .ring-compass.bottom { bottom: 5px; left: 50%; transform: translateX(-50%); }
+  .ring-compass.left { left: 8px; top: 50%; transform: translateY(-50%); }
+  .ring-compass.right { right: 8px; top: 50%; transform: translateY(-50%); }
+
+  .bar-box {
+    width: 100%;
+    height: 62px;
+    border-radius: var(--radius-sm);
+    background: rgba(5, 10, 24, 0.88);
+    border: 1px solid rgba(142, 174, 232, 0.14);
+    overflow: hidden;
+    position: relative;
+  }
+
+  .stage.mode-single .card.is-active .bar-box {
+    height: 88px;
+  }
+
+  .bar-canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  /* Telemetry Column */
+  .telemetry-col {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .stage.mode-single .card.is-active .kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 9px;
+  }
+
+  .kpi {
+    background: rgba(6, 12, 27, 0.88);
+    border: 1px solid var(--line-subtle);
+    border-radius: var(--radius-sm);
+    padding: 6px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .stage.mode-single .card.is-active .kpi {
+    padding: 10px 12px;
+  }
+
+  .kpi-label {
+    font-size: 10.5px;
+    color: var(--text-dim);
+    white-space: nowrap;
+  }
+
+  .kpi-val {
+    font-family: var(--font-mono);
+    font-size: 14px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-main);
+  }
+
+  .stage.mode-single .card.is-active .kpi-val {
+    font-size: 20px;
+  }
+
+  .kpi-val.ok { color: var(--ok); }
+  .kpi-val.warn { color: var(--warn); }
+  .kpi-val.bad { color: var(--bad); }
+
+  /* 4-Region Band Distribution */
+  .region-panel {
+    background: rgba(6, 12, 27, 0.85);
+    border: 1px solid var(--line-subtle);
+    border-radius: var(--radius-sm);
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .panel-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--text-sub);
+    font-weight: 600;
+  }
+
+  .region-bars {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 7px;
+  }
+
+  .stage.mode-single .card.is-active .region-bars {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .reg-item {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .reg-meta {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 4px;
+    font-size: 10.5px;
+    color: var(--text-sub);
+  }
+
+  .reg-meta strong {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-main);
+  }
+
+  .reg-track {
+    height: 7px;
+    border-radius: 999px;
+    background: rgba(142, 174, 232, 0.12);
+    overflow: hidden;
+  }
+
+  .stage.mode-single .card.is-active .reg-track {
+    height: 9px;
+  }
+
+  .reg-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 999px;
+    transition: width 0.08s linear;
+  }
+
+  .reg-fill.r0 { background: linear-gradient(90deg, #f43f5e, #fb7185); }
+  .reg-fill.r1 { background: linear-gradient(90deg, #f59e0b, #fcd34d); }
+  .reg-fill.r2 { background: linear-gradient(90deg, #38bdf8, #93c5fd); }
+  .reg-fill.r3 { background: linear-gradient(90deg, #a855f7, #f0abfc); }
+
+  /* Mode C Mid/Side Ratio Panel */
+  .ms-panel {
+    background: rgba(10, 18, 40, 0.92);
+    border: 1px solid var(--gold-soft);
+    border-radius: var(--radius-sm);
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .ms-track {
+    height: 10px;
+    border-radius: 999px;
+    background: rgba(56, 189, 248, 0.25);
+    overflow: hidden;
+    display: flex;
+    border: 1px solid rgba(230, 201, 137, 0.22);
+  }
+
+  .ms-mid-fill {
+    height: 100%;
+    background: linear-gradient(90deg, #d97706, #fde047);
+    width: 50%;
+    transition: width 0.08s linear;
+  }
+
+  .ms-side-fill {
+    height: 100%;
+    background: linear-gradient(90deg, #38bdf8, #c084fc);
+    flex: 1;
+  }
+
+  .ms-subgrid {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--text-sub);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ms-mid-txt { color: #fde68a; font-weight: 700; }
+  .ms-side-txt { color: #7dd3fc; font-weight: 700; }
+
+  /* Single-mode extra DSP notes */
+  .dsp-notes {
+    display: none;
+    background: rgba(6, 12, 27, 0.85);
+    border: 1px solid var(--line-subtle);
+    border-radius: var(--radius-sm);
+    padding: 10px 12px;
+    font-size: 12px;
+    color: var(--text-sub);
+    line-height: 1.55;
+  }
+
+  .stage.mode-single .card.is-active .dsp-notes {
+    display: block;
+  }
+
+  .dsp-notes ul {
+    padding-left: 16px;
+    margin-top: 5px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .dsp-notes li strong {
+    color: var(--gold);
+  }
+
+  /* Drag-and-drop overlay */
+  .drop-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 99;
+    background: rgba(5, 9, 21, 0.88);
+    display: none;
+    place-items: center;
+    padding: 24px;
+  }
+
+  .drop-overlay.visible {
+    display: grid;
+  }
+
+  .drop-box {
+    width: min(520px, 92vw);
+    padding: 42px 28px;
+    border-radius: 18px;
+    border: 2px dashed var(--gold);
+    background: rgba(13, 23, 48, 0.96);
+    text-align: center;
+    color: var(--gold);
+  }
+
+  .drop-box h2 {
+    font-size: 18px;
+    margin-bottom: 6px;
+  }
+
+  .drop-box p {
+    font-size: 12.5px;
+    color: var(--text-sub);
+  }
+
+  .footer-note {
+    text-align: center;
+    font-size: 11px;
+    color: var(--text-dim);
+    padding-top: 2px;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- Header -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-crest" aria-hidden="true">✦</div>
+      <div>
+        <div class="brand-title">
+          FurinaNCM · 音频频谱 DSP A/B/C 实时对比实验室
+          <span class="brand-badge">PCM Radix-2 FFT · 0 依赖</span>
+        </div>
+        <div class="brand-sub">真实立体声 PCM 同源驱动 · Legacy vs A(止血提速) vs B(Log64三速+Pseudo-HPSS) vs C(B+Mid/Side声场分层)</div>
+      </div>
+    </div>
+
+    <div class="top-actions">
+      <div class="seg-group" role="group" aria-label="视图布局">
+        <button class="seg-btn active" id="btnViewQuad" type="button">2×2 四模式同屏</button>
+        <button class="seg-btn" id="btnViewSingle" type="button">单模式放大</button>
+      </div>
+
+      <div class="seg-group" role="group" aria-label="配色方案">
+        <button class="seg-btn active" data-palette="rose" type="button"><span class="swatch swatch-rose"></span>粉紫</button>
+        <button class="seg-btn" data-palette="ice" type="button"><span class="swatch swatch-ice"></span>冰蓝</button>
+        <button class="seg-btn" data-palette="gold" type="button"><span class="swatch swatch-gold"></span>流金</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Control Deck -->
+  <section class="deck" aria-label="音源与播放控制">
+    <div class="deck-row">
+      <div class="source-pills" id="synthTrackBar">
+        <span class="deck-label">内置立体声测试曲</span>
+        <button class="track-btn active" data-track="0" type="button"><span class="track-tag">188 BPM</span> 强底鼓响度墙</button>
+        <button class="track-btn" data-track="1" type="button"><span class="track-tag">120 BPM</span> 四件套 Funk/摇滚</button>
+        <button class="track-btn" data-track="2" type="button"><span class="track-tag">C 演示</span> 立体声双吉他 + 中置底鼓人声</button>
+        <button class="track-btn" data-track="3" type="button"><span class="track-tag">动态间歇</span> 轻柔钢琴清唱</button>
+      </div>
+
+      <label class="file-zone" title="支持 WAV / MP3 / FLAC / OGG，也可直接拖拽文件到窗口">
+        <span>＋ 选择 / 拖入本地音频</span>
+        <input id="fileInput" type="file" accept="audio/*,.wav,.mp3,.flac,.ogg,.m4a,.aac" />
+      </label>
+    </div>
+
+    <div class="transport">
+      <button class="play-btn" id="btnPlay" type="button">▶ 播放对比</button>
+      <button class="icon-btn active" id="btnLoop" type="button" title="循环播放">循环: 开</button>
+
+      <div class="progress-wrap">
+        <span class="time-txt" id="txtCurTime">0:00</span>
+        <input class="seek-slider" id="seekSlider" type="range" min="0" max="1000" value="0" step="1" aria-label="播放进度" />
+        <span class="time-txt" id="txtDurTime">0:00</span>
+      </div>
+
+      <div class="vol-wrap">
+        <button class="icon-btn" id="btnMute" type="button" title="静音切换">🔊</button>
+        <input class="vol-slider" id="volSlider" type="range" min="0" max="100" value="72" step="1" aria-label="音量" />
+      </div>
+
+      <div class="status-pill" id="statusPill">就绪 · 点击播放开始 4 路实时对比</div>
+    </div>
+
+    <div class="hotswitch-row">
+      <div class="hotswitch-group" id="hotSwitchBar">
+        <span class="deck-label">热切开关</span>
+        <button class="hot-btn" data-mode="legacy" type="button"><span class="kbd">1</span> Legacy 旧版</button>
+        <button class="hot-btn" data-mode="a" type="button"><span class="kbd">2</span> A · 止血提速</button>
+        <button class="hot-btn" data-mode="b" type="button"><span class="kbd">3</span> B · Log64三速+HPSS</button>
+        <button class="hot-btn active" data-mode="c" type="button"><span class="kbd">4</span> C · B+Mid/Side</button>
+      </div>
+      <span class="hint-inline">快捷键：<span class="kbd">Space</span> 播放/暂停 · <span class="kbd">1</span>-<span class="kbd">4</span> 瞬切算法 · <span class="kbd">V</span> 单屏/2×2 切换</span>
+    </div>
+  </section>
+
+  <!-- 4-Mode Stage -->
+  <main class="stage mode-quad" id="stageGrid">
+    <!-- Legacy Card -->
+    <article class="card" data-card="legacy">
+      <div class="card-head">
+        <div class="card-title-wrap">
+          <div class="card-title"><span class="mode-pill legacy">LEGACY</span> 旧版基线 · 48带 ERB + S×D + 30fps双滞后</div>
+          <div class="card-desc">8192/4096 双窗 · P15/P35/P85 慢统计 · 5点SG+高斯 · 30fps后端+前端二次IIR</div>
+        </div>
+        <div class="card-actions">
+          <button class="mini-btn" data-focus="legacy" type="button">单屏放大</button>
+        </div>
+      </div>
+
+      <div class="card-body">
+        <div class="visual-col">
+          <div class="ring-box">
+            <canvas class="ring-canvas" id="ring-legacy"></canvas>
+            <span class="ring-compass top">12点 · 低频皇冠</span>
+            <span class="ring-compass left">9点 · 中频镜像</span>
+            <span class="ring-compass right">3点 · 中频镜像</span>
+            <span class="ring-compass bottom">6点 · 高频轻盈</span>
+          </div>
+          <div class="bar-box">
+            <canvas class="bar-canvas" id="bar-legacy"></canvas>
+          </div>
+        </div>
+
+        <div class="telemetry-col">
+          <div class="kpi-grid">
+            <div class="kpi"><span class="kpi-label">均高 Mean</span><span class="kpi-val" id="m-legacy-mean">0.00</span></div>
+            <div class="kpi"><span class="kpi-label">P90 分位</span><span class="kpi-val" id="m-legacy-p90">0.00</span></div>
+            <div class="kpi"><span class="kpi-label">顶格率 &gt;0.90</span><span class="kpi-val" id="m-legacy-peg">0.0%</span></div>
+            <div class="kpi"><span class="kpi-label">低频拍间落差</span><span class="kpi-val" id="m-legacy-exc">0.00</span></div>
+          </div>
+
+          <div class="region-panel">
+            <div class="panel-hdr"><span>四段频带能量分布 (48-band ERB)</span><span id="m-legacy-fps">30Hz 采样</span></div>
+            <div class="region-bars">
+              <div class="reg-item">
+                <div class="reg-meta"><span>32-120Hz 底鼓</span><strong id="r-legacy-0">0%</strong></div>
+                <div class="reg-track"><div class="reg-fill r0" id="rf-legacy-0"></div></div>
+              </div>
+              <div class="reg-item">
+                <div class="reg-meta"><span>120-250Hz 贝斯</span><strong id="r-legacy-1">0%</strong></div>
+                <div class="reg-track"><div class="reg-fill r1" id="rf-legacy-1"></div></div>
+              </div>
+              <div class="reg-item">
+                <div class="reg-meta"><span>300-3kHz 人声</span><strong id="r-legacy-2">0%</strong></div>
+                <div class="reg-track"><div class="reg-fill r2" id="rf-legacy-2"></div></div>
+              </div>
+              <div class="reg-item">
+                <div class="reg-meta"><span>3-16kHz 军鼓踩镲</span><strong id="r-legacy-3">0%</strong></div>
+                <div class="reg-track"><div class="reg-fill r3" id="rf-legacy-3"></div></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="dsp-notes">
+            <strong>Legacy 架构特征（对照组）</strong>
+            <ul>
+              <li><strong>双分辨 8192/4096 ERB 48 带</strong>：低频窗长达 170ms，高速鼓点容易拖尾粘连。</li>
+              <li><strong>S×D 慢统计 + 5点 SG/Gaussian</strong>：在响度墙下各频段容易被拉高挤压并平滑成“面包片”。</li>
+              <li><strong>30fps 推送 + 前端二次 IIR</strong>：双重时间滤波造成约 55–80ms 视觉滞后与拍间落差塌陷。</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </article>
+
+    <!-- Mode A Card -->
+    <article class="card" data-card="a">
+      <div class="card-head">
+        <div class="card-title-wrap">
+          <div class="card-title"><span class="mode-pill mode-a">MODE A</span> 止血提速 · 48带 + 60fps去糊 + 全局AGC</div>
+          <div class="card-desc">单级 60fps 响应 · 全局慢 AGC · +4 dB/oct 倾斜 · 42 dB 动态窗</div>
+        </div>
+        <div class="card-actions">
+          <button class="mini-btn" data-focus="a" type="button">单屏放大</button>
+        </div>
+      </div>
+
+      <div class="card-body">
+        <div class="visual-col">
+          <div class="ring-box">
+            <canvas class="ring-canvas" id="ring-a"></canvas>
+            <span class="ring-compass top">12点 · 低频皇冠</span>
+            <span class="ring-compass left">9点 · 中频镜像</span>
+            <span class="ring-compass right">3点 · 中频镜像</span>
+            <span class="ring-compass bottom">6点 · 高频轻盈</span>
+          </div>
+          <div class="bar-box">
+            <canvas class="bar-canvas" id="bar-a"></canvas>
+          </div>
+        </div>
+
+        <div class="telemetry-col">
+          <div class="kpi-grid">
+            <div class="kpi"><span class="kpi-label">均高 Mean</span><span class="kpi-val" id="m-a-mean">0.00</span></div>
+            <div class="kpi"><span class="kpi-label">P90 分位</span><span class="kpi-val" id="m-a-p90">0.00</span></div>
+            <div class="kpi"><span class="kpi-label">顶格率 &gt;0.90</span><span class="kpi-val" id="m-a-peg">0.0%</span></div>
+            <div class="kpi"><span class="kpi-label">低频拍间落差</span><span class="kpi-val" id="m-a-exc">0.00</span></div>
+          </div>
+
+          <div class="region-panel">
+            <div class="panel-hdr"><span>四段频带能量分布 (48-band ERB)</span><span>60Hz 直通</span></div>
+            <div class="region-bars">
+              <div class="reg-item">
+                <div class="reg-meta"><span>32-120Hz 底鼓</span><strong id="r-a-0">0%</strong></div>
+                <div class="reg-track"><div class="reg-fill r0" id="rf-a-0"></div></div>
+              </div>
+              <div class="reg-item">
+                <div class="reg-meta"><span>120-250Hz 贝斯</span><strong id="r-a-1">0%</strong></div>
+                <div class="reg-track"><div class="reg-fill r1" id="rf-a-1"></div></div>
+              </div>
+              <div class="reg-item">
+                <div class="reg-meta"><span>300-3kHz 人声</span><strong id="r-a-2">0%</strong></div>
+                <div class="reg-track"><div class="reg-fill r2" id="rf-a-2"></div></div>
+              </div>
+              <div class="reg-item">
+                <div class="reg-meta"><span>3-16kHz 军鼓踩镲</span><strong id="r-a-3">0%</strong></div>
+                <div class="reg-track"><div class="reg-fill r3" id="rf-a-3"></div></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="dsp-notes">
+            <strong>Mode A 架构特征（低风险止血方案）</strong>
+            <ul>
+              <li><strong>移除 30fps 瓶颈与 5 点 SG 糊化</strong>：60fps 单级快响应，显著恢复瞬态跟手度。</li>
+              <li><strong>全局标量慢 AGC + 42 dB 动态窗</strong>：保留真实频谱比例，避免每带独立顶满。</li>
+              <li><strong>+4 dB/oct 心理声学倾斜</strong>：补偿自然音乐粉红斜率，高频踩镲与泛音清晰可读。</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </article>
+
+    <!-- Mode B Card -->
+    <article class="card" data-card="b">
+      <div class="card-head">
+        <div class="card-title-wrap">
+          <div class="card-title"><span class="mode-pill mode-b">MODE B</span> Log64 三速 + Pseudo-HPSS + CAVA弹道</div>
+          <div class="card-desc">64带对数(32-250Hz≈21带) · 2048zp4096/2048/1024三速 · 0.58持续+0.42瞬态 · 重力回落</div>
+        </div>
+        <div class="card-actions">
+          <button class="mini-btn" data-focus="b" type="button">单屏放大</button>
+        </div>
+      </div>
+
+      <div class="card-body">
+        <div class="visual-col">
+          <div class="ring-box">
+            <canvas class="ring-canvas" id="ring-b"></canvas>
+            <span class="ring-compass top">12点 · 低频皇冠</span>
+            <span class="ring-compass left">9点 · 中频镜像</span>
+            <span class="ring-compass right">3点 · 中频镜像</span>
+            <span class="ring-compass bottom">6点 · 高频轻盈</span>
+          </div>
+          <div class="bar-box">
+            <canvas class="bar-canvas" id="bar-b"></canvas>
+          </div>
+        </div>
+
+        <div class="telemetry-col">
+          <div class="kpi-grid">
+            <div class="kpi"><span class="kpi-label">均高 Mean</span><span class="kpi-val" id="m-b-mean">0.00</span></div>
+            <div class="kpi"><span class="kpi-label">P90 分位</span><span class="kpi-val" id="m-b-p90">0.00</span></div>
+            <div class="kpi"><span class="kpi-label">顶格率 &gt;0.90</span><span class="kpi-val" id="m-b-peg">0.0%</span></div>
+            <div class="kpi"><span class="kpi-label">低频拍间落差</span><span class="kpi-val" id="m-b-exc">0.00</span></div>
+          </div>
+
+          <div class="region-panel">
+            <div class="panel-hdr"><span>四段频带能量分布 (64-band Log · 低频21带)</span><span>3-Speed + HPSS</span></div>
+            <div class="region-bars">
+              <div class="reg-item">
+                <div class="reg-meta"><span>32-120Hz 底鼓</span><strong id="r-b-0">0%</strong></div>
+                <div class="reg-track"><div class="reg-fill r0" id="rf-b-0"></div></div>
+              </div>
+              <div class="reg-item">
+                <div class="reg-meta"><span>120-250Hz 贝斯</span><strong id="r-b-1">0%</strong></div>
+                <div class="reg-track"><div class="reg-fill r1" id="rf-b-1"></div></div>
+              </div>
+              <div class="reg-item">
+                <div class="reg-meta"><span>300-3kHz 人声</span><strong id="r-b-2">0%</strong></div>
+                <div class="reg-track"><div class="reg-fill r2" id="rf-b-2"></div></div>
+              </div>
+              <div class="reg-item">
+                <div class="reg-meta"><span>3-16kHz 军鼓踩镲</span><strong id="r-b-3">0%</strong></div>
+                <div class="reg-track"><div class="reg-fill r3" id="rf-b-3"></div></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="dsp-notes">
+            <strong>Mode B 架构特征（高辨识度音乐可视化）</strong>
+            <ul>
+              <li><strong>64 带纯对数刻度</strong>：32–250 Hz 占据 ~21 带，底鼓与贝斯走线分离度大幅提升。</li>
+              <li><strong>三速窗</strong>：低频 2048 零填 4096（高频率分辨率+短时延）、中频 2048、高频 1024（21ms 超快瞬态）。</li>
+              <li><strong>Pseudo-HPSS + CAVA 重力</strong>：持续层 0.58 + 快慢包络差瞬态层 0.42，响度墙下依然能呼吸回落。</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </article>
+
+    <!-- Mode C Card -->
+    <article class="card is-active focused-ring" data-card="c">
+      <div class="card-head">
+        <div class="card-title-wrap">
+          <div class="card-title"><span class="mode-pill mode-c">MODE C</span> B + Mid/Side 声场分层 · 皇冠锚定与宽声像</div>
+          <div class="card-desc">Mid=(L+R)/2 驱动12点低频皇冠与中置人声 · Side=(L-R)/2 增强3/9点与高频宽声像</div>
+        </div>
+        <div class="card-actions">
+          <button class="mini-btn" data-focus="c" type="button">单屏放大</button>
+        </div>
+      </div>
+
+      <div class="card-body">
+        <div class="visual-col">
+          <div class="ring-box">
+            <canvas class="ring-canvas" id="ring-c"></canvas>
+            <span class="ring-compass top">12点 · Mid 低频皇冠</span>
+            <span class="ring-compass left">9点 · Side 声场翼</span>
+            <span class="ring-compass right">3点 · Side 声场翼</span>
+            <span class="ring-compass bottom">6点 · Side 宽高频</span>
+          </div>
+          <div class="bar-box">
+            <canvas class="bar-canvas" id="bar-c"></canvas>
+          </div>
+        </div>
+
+        <div class="telemetry-col">
+          <div class="kpi-grid">
+            <div class="kpi"><span class="kpi-label">均高 Mean</span><span class="kpi-val" id="m-c-mean">0.00</span></div>
+            <div class="kpi"><span class="kpi-label">P90 分位</span><span class="kpi-val" id="m-c-p90">0.00</span></div>
+            <div class="kpi"><span class="kpi-label">顶格率 &gt;0.90</span><span class="kpi-val" id="m-c-peg">0.0%</span></div>
+            <div class="kpi"><span class="kpi-label">低频拍间落差</span><span class="kpi-val" id="m-c-exc">0.00</span></div>
+          </div>
+
+          <!-- Real-time Mid/Side Ratio Bar -->
+          <div class="ms-panel">
+            <div class="panel-hdr">
+              <span>实时 Mid / Side 声场比例条</span>
+              <span><span class="ms-mid-txt" id="msMidPct">MID 100%</span> · <span class="ms-side-txt" id="msSidePct">SIDE 0%</span></span>
+            </div>
+            <div class="ms-track">
+              <div class="ms-mid-fill" id="msMidFill"></div>
+              <div class="ms-side-fill"></div>
+            </div>
+            <div class="ms-subgrid">
+              <span>低频 Side: <strong id="msLowSide">0%</strong></span>
+              <span>中频(3/9点) Side: <strong id="msMidSide">0%</strong></span>
+              <span>高频 Side: <strong id="msHighSide">0%</strong></span>
+            </div>
+          </div>
+
+          <div class="region-panel">
+            <div class="panel-hdr"><span>四段频带能量分布 (64-band Log · Mid/Side)</span><span>Stereo Stratified</span></div>
+            <div class="region-bars">
+              <div class="reg-item">
+                <div class="reg-meta"><span>32-120Hz 底鼓</span><strong id="r-c-0">0%</strong></div>
+                <div class="reg-track"><div class="reg-fill r0" id="rf-c-0"></div></div>
+              </div>
+              <div class="reg-item">
+                <div class="reg-meta"><span>120-250Hz 贝斯</span><strong id="r-c-1">0%</strong></div>
+                <div class="reg-track"><div class="reg-fill r1" id="rf-c-1"></div></div>
+              </div>
+              <div class="reg-item">
+                <div class="reg-meta"><span>300-3kHz 人声</span><strong id="r-c-2">0%</strong></div>
+                <div class="reg-track"><div class="reg-fill r2" id="rf-c-2"></div></div>
+              </div>
+              <div class="reg-item">
+                <div class="reg-meta"><span>3-16kHz 军鼓踩镲</span><strong id="r-c-3">0%</strong></div>
+                <div class="reg-track"><div class="reg-fill r3" id="rf-c-3"></div></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="dsp-notes">
+            <strong>Mode C 架构特征（声场空间分层增强）</strong>
+            <ul>
+              <li><strong>Mid = (L+R)/2 锚定核心</strong>：12 点低频皇冠与中置人声主干由 Mid 稳定驱动，不因极宽声像发虚。</li>
+              <li><strong>Side = (L-R)/2 扩展侧翼</strong>：双吉他、立体声合成器与宽声像踩镲进入时，3/9 点与 6 点泛起高辨识度舒展翼。</li>
+              <li><strong>零额外算力浪费</strong>：利用复数打包 <code>Z = Mid + i·Side</code> 单次三速 FFT 同步精确解算 Mid/Side 与总功率。</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </article>
+  </main>
+
+  <div class="footer-note">
+    FurinaNCM Prototype · 纯前端单文件 HTML · 真实立体声 PCM 自实现 Radix-2 FFT（无 AnalyserNode.getByteFrequencyData 依赖）· 支持 file:// 直接双击打开
+  </div>
+</div>
+
+<!-- Drag & Drop Overlay -->
+<div class="drop-overlay" id="dropOverlay">
+  <div class="drop-box">
+    <h2>松手即可加载本地立体声音频</h2>
+    <p>支持 WAV / MP3 / FLAC / OGG · 使用 Web Audio decodeAudioData 解码原始立体声 PCM</p>
+  </div>
+</div>
+
+<script>
+(() => {
+  "use strict";
+
+  // =========================================================================
+  // 1. Constants & Math Helpers
+  // =========================================================================
+  const TAU = Math.PI * 2;
+  const PI = Math.PI;
+  const RING_CAP = 16384;
+  const RING_MASK = RING_CAP - 1;
+  const LOG10_INV = 1 / Math.LN10;
+
+  function clamp(v, lo, hi) {
+    return v < lo ? lo : v > hi ? hi : v;
+  }
+
+  function clamp01(v) {
+    return v <= 0 ? 0 : v >= 1 ? 1 : v;
+  }
+
+  function smoothstep(e0, e1, x) {
+    if (Math.abs(e1 - e0) < 1e-6) return x >= e1 ? 1 : 0;
+    const t = clamp01((x - e0) / (e1 - e0));
+    return t * t * (3 - 2 * t);
+  }
+
+  function expAlpha(dt, tau) {
+    if (tau <= 1e-5) return 1;
+    return clamp01(1 - Math.exp(-dt / tau));
+  }
+
+  function softTop(u, knee, cap) {
+    if (u <= knee) return u > 0 ? u : 0;
+    const span = Math.max(1e-4, cap - knee);
+    return knee + span * (1 - Math.exp(-(u - knee) / span));
+  }
+
+  function hzToErb(hz) {
+    return 21.4 * Math.log(1 + 0.00437 * hz) * LOG10_INV;
+  }
+
+  function erbToHz(erb) {
+    return (Math.pow(10, erb / 21.4) - 1) / 0.00437;
+  }
+
+  function log10(x) {
+    return Math.log(x) * LOG10_INV;
+  }
+
+  function log2(x) {
+    return Math.log(x) * Math.LOG2E;
+  }
+
+  function percentile(arr, len, p, scratch) {
+    if (len <= 0) return 0;
+    for (let i = 0; i < len; i++) scratch[i] = arr[i];
+    // Insertion sort is fast for small rolling buffers (<= 240), fallback to Array.sort if larger
+    if (len <= 160) {
+      for (let i = 1; i < len; i++) {
+        const key = scratch[i];
+        let j = i - 1;
+        while (j >= 0 && scratch[j] > key) {
+          scratch[j + 1] = scratch[j];
+          j--;
+        }
+        scratch[j + 1] = key;
+      }
+    } else {
+      const sub = scratch.subarray(0, len);
+      sub.sort();
+    }
+    const idx = clamp(Math.round((len - 1) * clamp01(p)), 0, len - 1);
+    return scratch[idx];
+  }
+
+  function rgba(rgb, a) {
+    return `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${clamp01(a).toFixed(3)})`;
+  }
+
+  function formatTime(sec) {
+    if (!Number.isFinite(sec) || sec < 0) return "0:00";
+    const s = Math.floor(sec);
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${m}:${r < 10 ? "0" : ""}${r}`;
+  }
+
+  // =========================================================================
+  // 2. Self-Implemented In-Place Radix-2 Cooley-Tukey FFT
+  // =========================================================================
+  class Radix2FFT {
+    constructor(n) {
+      if ((n & (n - 1)) !== 0 || n < 2) {
+        throw new Error(`FFT size must be power of two: ${n}`);
+      }
+      this.n = n;
+      const bits = Math.round(log2(n));
+      this.bitrev = new Uint32Array(n);
+      for (let i = 0; i < n; i++) {
+        let x = i;
+        let r = 0;
+        for (let b = 0; b < bits; b++) {
+          r = (r << 1) | (x & 1);
+          x >>>= 1;
+        }
+        this.bitrev[i] = r;
+      }
+      const half = n >> 1;
+      this.twRe = new Float32Array(half);
+      this.twIm = new Float32Array(half);
+      for (let k = 0; k < half; k++) {
+        const ang = (-TAU * k) / n;
+        this.twRe[k] = Math.cos(ang);
+        this.twIm[k] = Math.sin(ang);
+      }
+    }
+
+    process(re, im) {
+      const n = this.n;
+      const bitrev = this.bitrev;
+      for (let i = 0; i < n; i++) {
+        const j = bitrev[i];
+        if (i < j) {
+          const tr = re[i]; re[i] = re[j]; re[j] = tr;
+          const ti = im[i]; im[i] = im[j]; im[j] = ti;
+        }
+      }
+      const twRe = this.twRe;
+      const twIm = this.twIm;
+      for (let len = 2; len <= n; len <<= 1) {
+        const half = len >> 1;
+        const step = n / len;
+        for (let start = 0; start < n; start += len) {
+          for (let k = 0; k < half; k++) {
+            const twIdx = k * step;
+            const wr = twRe[twIdx];
+            const wi = twIm[twIdx];
+            const ia = start + k;
+            const ib = ia + half;
+            const br = re[ib];
+            const bi = im[ib];
+            const vr = br * wr - bi * wi;
+            const vi = br * wi + bi * wr;
+            const ur = re[ia];
+            const ui = im[ia];
+            re[ia] = ur + vr;
+            im[ia] = ui + vi;
+            re[ib] = ur - vr;
+            im[ib] = ui - vi;
+          }
+        }
+      }
+    }
+  }
+
+  function makeHannWindow(len) {
+    const w = new Float32Array(len);
+    let s2 = 0;
+    for (let i = 0; i < len; i++) {
+      const v = 0.5 * (1 - Math.cos((TAU * i) / len));
+      w[i] = v;
+      s2 += v * v;
+    }
+    return { win: w, s2 };
+  }
+
+  function makeBlackmanHarrisWindow(len) {
+    const w = new Float32Array(len);
+    let s2 = 0;
+    for (let i = 0; i < len; i++) {
+      const p = (TAU * i) / len;
+      const v = 0.35875 - 0.48829 * Math.cos(p) + 0.14128 * Math.cos(2 * p) - 0.01168 * Math.cos(3 * p);
+      w[i] = v;
+      s2 += v * v;
+    }
+    return { win: w, s2 };
+  }
+
+  // DC blocker + 30Hz HPF + 16kHz LPF (lightweight per-channel conditioner)
+  class ChannelConditioner {
+    constructor(sr) {
+      this.r = Math.exp((-TAU * 7.64) / Math.max(8000, sr));
+      this.px = 0;
+      this.py = 0;
+      this.hpf = this._makeBiquadHP(sr, 28, 0.7071);
+      this.lpf = this._makeBiquadLP(sr, Math.min(16500, sr * 0.44), 0.7071);
+    }
+    _makeBiquadHP(sr, fc, q) {
+      const w0 = (TAU * clamp(fc, 5, sr * 0.45)) / sr;
+      const c = Math.cos(w0);
+      const a = Math.sin(w0) / (2 * q);
+      const a0 = 1 + a;
+      return { b0: (1 + c) * 0.5 / a0, b1: -(1 + c) / a0, b2: (1 + c) * 0.5 / a0, a1: -2 * c / a0, a2: (1 - a) / a0, z1: 0, z2: 0 };
+    }
+    _makeBiquadLP(sr, fc, q) {
+      const w0 = (TAU * clamp(fc, 5, sr * 0.45)) / sr;
+      const c = Math.cos(w0);
+      const a = Math.sin(w0) / (2 * q);
+      const a0 = 1 + a;
+      return { b0: (1 - c) * 0.5 / a0, b1: (1 - c) / a0, b2: (1 - c) * 0.5 / a0, a1: -2 * c / a0, a2: (1 - a) / a0, z1: 0, z2: 0 };
+    }
+    _stepBiq(b, x) {
+      const y = b.b0 * x + b.z1;
+      b.z1 = b.b1 * x - b.a1 * y + b.z2;
+      b.z2 = b.b2 * x - b.a2 * y;
+      return y;
+    }
+    reset() {
+      this.px = 0; this.py = 0;
+      this.hpf.z1 = 0; this.hpf.z2 = 0;
+      this.lpf.z1 = 0; this.lpf.z2 = 0;
+    }
+    process(x) {
+      const d = x - this.px + this.r * this.py;
+      this.px = x;
+      this.py = d;
+      return this._stepBiq(this.lpf, this._stepBiq(this.hpf, d));
+    }
+  }
+
+  // Band table helper: returns centerHz and fractional bin spans for given FFT sizes
+  function makeBandBinSpan(f0, f1, sr, fftSize) {
+    const df = sr / fftSize;
+    const half = fftSize >> 1;
+    const bf0 = clamp(f0 / df, 1, half - 2);
+    const bf1 = clamp(f1 / df, bf0 + 0.12, half - 1);
+    const lo = Math.max(1, Math.floor(bf0 - 0.5));
+    const hi = Math.min(half - 1, Math.ceil(bf1 + 0.5));
+    return { bf0, bf1, lo, hi };
+  }
+
+  function integratePower(power, span, normPow) {
+    let sum = 0;
+    for (let k = span.lo; k <= span.hi; k++) {
+      const u = Math.min(k + 0.5, span.bf1) - Math.max(k - 0.5, span.bf0);
+      if (u > 0) sum += u * power[k];
+    }
+    return sum * normPow;
+  }
+
+  // =========================================================================
+  // 3. Shared Multi-Resolution Stereo + Mid/Side FFT Analysis Hub
+  // =========================================================================
+  class SharedSpectralHub {
+    constructor(sr) {
+      this.sr = sr;
+      this.ringL = new Float32Array(RING_CAP);
+      this.ringR = new Float32Array(RING_CAP);
+      this.ringPos = 0;
+      this.condL = new ChannelConditioner(sr);
+      this.condR = new ChannelConditioner(sr);
+      this.rms20Sq = 0;
+      this.rmsAlpha = 1 - Math.exp(-1 / (0.020 * sr));
+
+      // FFT plans
+      this.fft8192 = new Radix2FFT(8192);
+      this.fft4096 = new Radix2FFT(4096);
+      this.fft2048 = new Radix2FFT(2048);
+      this.fft1024 = new Radix2FFT(1024);
+
+      // Windows + exact Parseval power normalizers
+      const bh8192 = makeBlackmanHarrisWindow(8192);
+      this.winBH8192 = bh8192.win;
+      this.normPow8192 = 1 / (0.25 * 8192 * bh8192.s2);
+
+      const h4096 = makeHannWindow(4096);
+      this.winH4096 = h4096.win;
+      this.normPow4096 = 1 / (0.25 * 4096 * h4096.s2);
+
+      const h2048 = makeHannWindow(2048);
+      this.winH2048 = h2048.win;
+      // 2048 Hann zero-padded into 4096 FFT: Parseval power sum = 0.25 * 4096 * s2(2048)
+      this.normPow2048ZP4096 = 1 / (0.25 * 4096 * h2048.s2);
+      this.normPow2048 = 1 / (0.25 * 2048 * h2048.s2);
+
+      const h1024 = makeHannWindow(1024);
+      this.winH1024 = h1024.win;
+      this.normPow1024 = 1 / (0.25 * 1024 * h1024.s2);
+
+      // Scratch buffers
+      this.re8192 = new Float32Array(8192);
+      this.im8192 = new Float32Array(8192);
+      this.re4096 = new Float32Array(4096);
+      this.im4096 = new Float32Array(4096);
+      this.re2048 = new Float32Array(2048);
+      this.im2048 = new Float32Array(2048);
+      this.re1024 = new Float32Array(1024);
+      this.im1024 = new Float32Array(1024);
+
+      // Power spectra outputs
+      this.powStereo8192 = new Float32Array(4096);
+      this.powStereo4096 = new Float32Array(2048);
+
+      // 3-speed Mid / Side / Total stereo power spectra (shared by Mode B & Mode C)
+      this.powMidZP4096 = new Float32Array(2048);
+      this.powSideZP4096 = new Float32Array(2048);
+      this.powTotZP4096 = new Float32Array(2048);
+
+      this.powMid2048 = new Float32Array(1024);
+      this.powSide2048 = new Float32Array(1024);
+      this.powTot2048 = new Float32Array(1024);
+
+      this.powMid1024 = new Float32Array(512);
+      this.powSide1024 = new Float32Array(512);
+      this.powTot1024 = new Float32Array(512);
+
+      this.frameCounter = 0;
+    }
+
+    reset() {
+      this.ringL.fill(0);
+      this.ringR.fill(0);
+      this.ringPos = 0;
+      this.condL.reset();
+      this.condR.reset();
+      this.rms20Sq = 0;
+      this.frameCounter = 0;
+    }
+
+    pushStereoSlice(left, right, startIdx, count) {
+      const len = left.length;
+      const ringL = this.ringL;
+      const ringR = this.ringR;
+      let pos = this.ringPos;
+      const alpha = this.rmsAlpha;
+      let rmsSq = this.rms20Sq;
+      for (let i = 0; i < count; i++) {
+        const idx = startIdx + i;
+        const sl = idx >= 0 && idx < len ? left[idx] : 0;
+        const sr = idx >= 0 && idx < len ? right[idx] : 0;
+        const cl = this.condL.process(sl);
+        const cr = this.condR.process(sr);
+        ringL[pos] = cl;
+        ringR[pos] = cr;
+        pos = (pos + 1) & RING_MASK;
+        const p = 0.5 * (cl * cl + cr * cr);
+        rmsSq += alpha * (p - rmsSq);
+      }
+      this.ringPos = pos;
+      this.rms20Sq = rmsSq;
+    }
+
+    pushSilence(count) {
+      const ringL = this.ringL;
+      const ringR = this.ringR;
+      let pos = this.ringPos;
+      for (let i = 0; i < count; i++) {
+        ringL[pos] = 0;
+        ringR[pos] = 0;
+        pos = (pos + 1) & RING_MASK;
+      }
+      this.ringPos = pos;
+      this.rms20Sq *= Math.exp(-count / (0.020 * this.sr));
+    }
+
+    // Complex-packed stereo power FFT: Z = L*w + i*R*w -> P[k] = 0.25 * (|Z[k]|^2 + |Z[N-k]|^2)
+    _computeStereoPower(plan, win, re, im, outPow) {
+      const n = win.length;
+      const start = (this.ringPos - n) & RING_MASK;
+      const ringL = this.ringL;
+      const ringR = this.ringR;
+      for (let i = 0; i < n; i++) {
+        const idx = (start + i) & RING_MASK;
+        const w = win[i];
+        re[i] = ringL[idx] * w;
+        im[i] = ringR[idx] * w;
+      }
+      plan.process(re, im);
+      const half = n >> 1;
+      outPow[0] = 0.5 * (re[0] * re[0] + im[0] * im[0]);
+      for (let k = 1; k < half; k++) {
+        const nk = n - k;
+        const a = re[k] * re[k] + im[k] * im[k];
+        const b = re[nk] * re[nk] + im[nk] * im[nk];
+        outPow[k] = 0.25 * (a + b);
+      }
+    }
+
+    // Exact Mid/Side dual-real packed FFT:
+    // Z = Mid*w + i*Side*w, Mid=(L+R)/2, Side=(L-R)/2
+    // |X_Mid[k]|^2 = 0.25 * ((re[k]+re[N-k])^2 + (im[k]-im[N-k])^2)
+    // |X_Side[k]|^2 = 0.25 * ((im[k]+im[N-k])^2 + (re[k]-re[N-k])^2)
+    // And |X_Mid|^2 + |X_Side|^2 == (|X_L|^2 + |X_R|^2) / 2 identically!
+    _computeMidSidePower(plan, win, fftSize, re, im, outMid, outSide, outTot) {
+      const winLen = win.length;
+      const start = (this.ringPos - winLen) & RING_MASK;
+      const ringL = this.ringL;
+      const ringR = this.ringR;
+      for (let i = 0; i < winLen; i++) {
+        const idx = (start + i) & RING_MASK;
+        const w = win[i];
+        const l = ringL[idx];
+        const r = ringR[idx];
+        re[i] = 0.5 * (l + r) * w;
+        im[i] = 0.5 * (l - r) * w;
+      }
+      for (let i = winLen; i < fftSize; i++) {
+        re[i] = 0;
+        im[i] = 0;
+      }
+      plan.process(re, im);
+      const half = fftSize >> 1;
+      outMid[0] = re[0] * re[0];
+      outSide[0] = im[0] * im[0];
+      outTot[0] = outMid[0] + outSide[0];
+      for (let k = 1; k < half; k++) {
+        const nk = fftSize - k;
+        const a = re[k], b = im[k];
+        const c = re[nk], d = im[nk];
+        const mr = a + c;
+        const mi = b - d;
+        const sr = b + d;
+        const si = a - c;
+        const pm = 0.25 * (mr * mr + mi * mi);
+        const ps = 0.25 * (sr * sr + si * si);
+        outMid[k] = pm;
+        outSide[k] = ps;
+        outTot[k] = pm + ps;
+      }
+    }
+
+    computeSpectra(needLegacy8192) {
+      this.frameCounter++;
+      if (needLegacy8192) {
+        this._computeStereoPower(this.fft8192, this.winBH8192, this.re8192, this.im8192, this.powStereo8192);
+      }
+      this._computeStereoPower(this.fft4096, this.winH4096, this.re4096, this.im4096, this.powStereo4096);
+
+      // 3-speed Mid/Side/Total FFTs for Mode B & Mode C
+      this._computeMidSidePower(
+        this.fft4096, this.winH2048, 4096,
+        this.re4096, this.im4096,
+        this.powMidZP4096, this.powSideZP4096, this.powTotZP4096
+      );
+      this._computeMidSidePower(
+        this.fft2048, this.winH2048, 2048,
+        this.re2048, this.im2048,
+        this.powMid2048, this.powSide2048, this.powTot2048
+      );
+      this._computeMidSidePower(
+        this.fft1024, this.winH1024, 1024,
+        this.re1024, this.im1024,
+        this.powMid1024, this.powSide1024, this.powTot1024
+      );
+    }
+  }
+
+  // =========================================================================
+  // 4. Rolling Telemetry Tracker (Mean, P90, Peg>0.90, Low Excursion, 4 Regions)
+  // =========================================================================
+  class TelemetryTracker {
+    constructor(centerHzArray) {
+      this.n = centerHzArray.length;
+      this.centerHz = centerHzArray;
+      this.regionIdx = [[], [], [], []];
+      for (let i = 0; i < this.n; i++) {
+        const f = centerHzArray[i];
+        if (f >= 30 && f < 120) this.regionIdx[0].push(i);
+        else if (f >= 120 && f <= 255) this.regionIdx[1].push(i);
+        else if (f >= 280 && f < 3000) this.regionIdx[2].push(i);
+        else if (f >= 3000 && f <= 16500) this.regionIdx[3].push(i);
+      }
+      // Rolling history ~2.2s at 60fps = 132 frames
+      this.winLen = 132;
+      this.meanHist = new Float32Array(this.winLen);
+      this.p90Hist = new Float32Array(this.winLen);
+      this.pegHist = new Float32Array(this.winLen);
+      // Low-end beat excursion over ~1.1s (66 frames)
+      this.lowLen = 66;
+      this.lowHist = new Float32Array(this.lowLen);
+      this.scratchBands = new Float32Array(this.n);
+      this.scratchLow = new Float32Array(this.lowLen);
+
+      this.pos = 0;
+      this.count = 0;
+      this.lowPos = 0;
+      this.lowCount = 0;
+
+      this.mean = 0;
+      this.p90 = 0;
+      this.pegRate = 0;
+      this.lowExcursion = 0;
+      this.regions = new Float32Array(4);
+    }
+
+    reset() {
+      this.meanHist.fill(0);
+      this.p90Hist.fill(0);
+      this.pegHist.fill(0);
+      this.lowHist.fill(0);
+      this.pos = 0;
+      this.count = 0;
+      this.lowPos = 0;
+      this.lowCount = 0;
+      this.mean = 0;
+      this.p90 = 0;
+      this.pegRate = 0;
+      this.lowExcursion = 0;
+      this.regions.fill(0);
+    }
+
+    push(bands) {
+      let sum = 0;
+      let pegCnt = 0;
+      for (let i = 0; i < this.n; i++) {
+        const v = bands[i];
+        sum += v;
+        if (v > 0.90) pegCnt++;
+      }
+      const fMean = sum / this.n;
+      const fP90 = percentile(bands, this.n, 0.90, this.scratchBands);
+      const fPeg = pegCnt / this.n;
+
+      // Region instantaneous energies
+      for (let r = 0; r < 4; r++) {
+        const idxs = this.regionIdx[r];
+        let rs = 0;
+        let rmax = 0;
+        for (let k = 0; k < idxs.length; k++) {
+          const v = bands[idxs[k]];
+          rs += v;
+          if (v > rmax) rmax = v;
+        }
+        const avg = idxs.length > 0 ? rs / idxs.length : 0;
+        const val = 0.65 * avg + 0.35 * rmax;
+        this.regions[r] += (val - this.regions[r]) * 0.25;
+      }
+
+      // Low-end instant level (32-120Hz kick zone) for beat excursion
+      const kickIdxs = this.regionIdx[0];
+      let kickSum = 0;
+      let kickMax = 0;
+      for (let k = 0; k < kickIdxs.length; k++) {
+        const v = bands[kickIdxs[k]];
+        kickSum += v;
+        if (v > kickMax) kickMax = v;
+      }
+      const kickNow = kickIdxs.length > 0 ? (0.55 * (kickSum / kickIdxs.length) + 0.45 * kickMax) : 0;
+
+      this.meanHist[this.pos] = fMean;
+      this.p90Hist[this.pos] = fP90;
+      this.pegHist[this.pos] = fPeg;
+      this.pos = (this.pos + 1) % this.winLen;
+      if (this.count < this.winLen) this.count++;
+
+      this.lowHist[this.lowPos] = kickNow;
+      this.lowPos = (this.lowPos + 1) % this.lowLen;
+      if (this.lowCount < this.lowLen) this.lowCount++;
+
+      let mSum = 0, pSum = 0, gSum = 0;
+      for (let i = 0; i < this.count; i++) {
+        mSum += this.meanHist[i];
+        pSum += this.p90Hist[i];
+        gSum += this.pegHist[i];
+      }
+      const inv = 1 / Math.max(1, this.count);
+      this.mean = mSum * inv;
+      this.p90 = pSum * inv;
+      this.pegRate = gSum * inv;
+
+      if (this.lowCount >= 8) {
+        const p95 = percentile(this.lowHist, this.lowCount, 0.95, this.scratchLow);
+        const p15 = percentile(this.lowHist, this.lowCount, 0.15, this.scratchLow);
+        this.lowExcursion = Math.max(0, p95 - p15);
+      } else {
+        this.lowExcursion = 0;
+      }
+    }
+  }
+
+  // =========================================================================
+  // 5. Four Real-Time Stereo DSP Engines
+  // =========================================================================
+
+  // --- LEGACY: 48-band ERB + S×D slow stats + 5-pt SG/Gauss + 30fps double heavy IIR ---
+  class LegacyEngine {
+    constructor(sr) {
+      this.id = "legacy";
+      this.sr = sr;
+      this.numBands = 48;
+      this.bands = new Float32Array(48);       // Final displayed (after 2nd frontend IIR)
+      this.backendBands = new Float32Array(48); // 30fps backend wire state
+      this.wireBands = new Float32Array(48);    // Held between 30fps ticks
+      this.kickFast = 0;
+      this.energy = 0;
+
+      const erbMin = hzToErb(30);
+      const erbMax = hzToErb(Math.min(16000, sr * 0.47));
+      this.specs = [];
+      this.centerHz = new Float32Array(48);
+      for (let b = 0; b < 48; b++) {
+        const f0 = erbToHz(erbMin + (b / 48) * (erbMax - erbMin));
+        const f1 = erbToHz(erbMin + ((b + 1) / 48) * (erbMax - erbMin));
+        const c = Math.sqrt(f0 * f1);
+        this.centerHz[b] = c;
+        const lowBlend = 1 - smoothstep(100, 220, c);
+        const hfTilt = c > 300 ? clamp(1.5 * log2(Math.min(c, 12000) / 300), 0, 6) : 0;
+        const subShelf = c < 50 ? -3 * (1 - smoothstep(30, 50, c)) : 0;
+        this.specs.push({
+          centerHz: c,
+          lowSpan: makeBandBinSpan(f0, f1, sr, 8192),
+          mainSpan: makeBandBinSpan(f0, f1, sr, 4096),
+          lowBlend,
+          tiltDb: hfTilt + subShelf,
+          gateWidth: c >= 8000 ? 16 : 12,
+          floorMargin: c >= 8000 ? 7 : 4,
+          tauAttack: c < 180 ? 0.022 : 0.024,
+          tauRelease: c < 180 ? 0.115 : 0.125,
+        });
+      }
+
+      // Rolling stats: P15 noise, P35 bed, 8s P85 slow AGC
+      this.histLen = 54; // ~1.8s @ 30fps
+      this.bandHist = Array.from({ length: 48 }, () => new Float32Array(this.histLen).fill(-72));
+      this.histPos = 0;
+      this.histCount = 0;
+      this.noiseDb = new Float32Array(48).fill(-66);
+      this.bedDb = new Float32Array(48).fill(-56);
+
+      this.agcLen = 32; // 32 * 0.25s = 8s
+      this.agcHist = Array.from({ length: 48 }, () => new Float32Array(this.agcLen).fill(-22));
+      this.agcPos = 0;
+      this.agcCount = 0;
+      this.agcSlotMax = new Float32Array(48).fill(-96);
+      this.agcElapsed = 0;
+      this.agcRefDb = new Float32Array(48).fill(-18);
+
+      this.tiltedDb = new Float32Array(48);
+      this.uRaw = new Float32Array(48);
+      this.uSmooth = new Float32Array(48);
+      this.scratch = new Float32Array(64);
+      this.refSorted = new Float32Array(48);
+
+      this.emitAccum = 0;
+      this.silenceGate = 0;
+      this.prevBass = 0;
+      this.telemetry = new TelemetryTracker(this.centerHz);
+    }
+
+    reset() {
+      this.bands.fill(0);
+      this.backendBands.fill(0);
+      this.wireBands.fill(0);
+      for (let b = 0; b < 48; b++) {
+        this.bandHist[b].fill(-72);
+        this.agcHist[b].fill(-22);
+      }
+      this.histPos = 0; this.histCount = 0;
+      this.noiseDb.fill(-66); this.bedDb.fill(-56);
+      this.agcPos = 0; this.agcCount = 0;
+      this.agcSlotMax.fill(-96); this.agcElapsed = 0;
+      this.agcRefDb.fill(-18);
+      this.emitAccum = 0;
+      this.silenceGate = 0;
+      this.kickFast = 0;
+      this.energy = 0;
+      this.prevBass = 0;
+      this.telemetry.reset();
+    }
+
+    step(hub, dt, active) {
+      if (!active || Math.sqrt(hub.rms20Sq) < 0.0008) {
+        this.silenceGate *= Math.exp(-dt / 0.06);
+        const k = Math.exp(-dt / 0.09);
+        for (let b = 0; b < 48; b++) {
+          this.backendBands[b] *= k;
+          this.wireBands[b] *= k;
+          this.bands[b] *= Math.exp(-dt / 0.08);
+          if (this.bands[b] < 0.0015) this.bands[b] = 0;
+        }
+        this.kickFast *= Math.exp(-dt / 0.08);
+        this.energy *= k;
+        this.telemetry.push(this.bands);
+        return false;
+      }
+
+      this.silenceGate += (1 - this.silenceGate) * expAlpha(dt, 0.02);
+      this.emitAccum += dt;
+      let ranBackend = false;
+
+      // Simulate 30fps backend emit cadence (~33.3ms)
+      if (this.emitAccum >= 0.032) {
+        const bdt = clamp(this.emitAccum, 0.016, 0.05);
+        this.emitAccum = 0;
+        ranBackend = true;
+
+        // 1. ERB 48-band dual-resolution power + tilt
+        for (let b = 0; b < 48; b++) {
+          const s = this.specs[b];
+          const pLow = s.lowBlend > 0 ? integratePower(hub.powStereo8192, s.lowSpan, hub.normPow8192) : 0;
+          const pMain = s.lowBlend < 1 ? integratePower(hub.powStereo4096, s.mainSpan, hub.normPow4096) : 0;
+          const bp = (1 - s.lowBlend) * pMain + s.lowBlend * pLow;
+          const db = 10 * log10(bp + 1e-12) + s.tiltDb;
+          this.tiltedDb[b] = db;
+          this.bandHist[b][this.histPos] = db;
+          if (db > this.agcSlotMax[b]) this.agcSlotMax[b] = db;
+        }
+        this.histPos = (this.histPos + 1) % this.histLen;
+        if (this.histCount < this.histLen) this.histCount++;
+
+        // Update P15 noise & P35 bass bed
+        const nAlpha = expAlpha(bdt, 0.50);
+        const bAlpha = expAlpha(bdt, 0.35);
+        for (let b = 0; b < 48; b++) {
+          if (this.histCount >= 8) {
+            const p15 = clamp(percentile(this.bandHist[b], this.histCount, 0.15, this.scratch), -80, -45);
+            this.noiseDb[b] += (p15 - this.noiseDb[b]) * nAlpha;
+            const p35 = percentile(this.bandHist[b], this.histCount, 0.35, this.scratch);
+            this.bedDb[b] += (p35 - this.bedDb[b]) * bAlpha;
+          } else {
+            this.bedDb[b] = Math.max(-72, this.tiltedDb[b] - 6);
+          }
+        }
+
+        // Update 8s P85 slow AGC every 250ms
+        this.agcElapsed += bdt;
+        if (this.agcElapsed >= 0.25 || this.agcCount === 0) {
+          const stepS = Math.max(0.25, this.agcElapsed);
+          this.agcElapsed = 0;
+          for (let b = 0; b < 48; b++) {
+            this.agcHist[b][this.agcPos] = Math.max(-60, this.agcSlotMax[b]);
+            this.agcSlotMax[b] = -96;
+          }
+          this.agcPos = (this.agcPos + 1) % this.agcLen;
+          if (this.agcCount < this.agcLen) this.agcCount++;
+          const maxUp = (this.agcCount <= 2 ? 24 : 2.0) * stepS;
+          const maxDn = 5.0 * stepS;
+          for (let b = 0; b < 48; b++) {
+            const tgt = clamp(percentile(this.agcHist[b], this.agcCount, 0.85, this.scratch), -42, 2);
+            const delta = clamp(tgt - this.agcRefDb[b], -maxDn, maxUp);
+            this.agcRefDb[b] += delta;
+          }
+        }
+
+        // Shared song reference G (5th-highest P85)
+        for (let b = 0; b < 48; b++) this.refSorted[b] = this.agcRefDb[b];
+        this.refSorted.sort();
+        const topRef = this.refSorted[47];
+        const globalRef = clamp(Math.max(this.refSorted[43], topRef - 12), -36, 2);
+
+        // S x D mapping (with strong loudness elevation in dense tracks)
+        for (let b = 0; b < 48; b++) {
+          const s = this.specs[b];
+          const lIn = this.tiltedDb[b];
+          const fB = this.noiseDb[b] + s.floorMargin;
+          const gB = smoothstep(0, 1, (lIn - fB) / s.gateWidth);
+          const relDb = this.agcRefDb[b] - globalRef;
+          const sBand = 0.10 + 0.90 * clamp01(1 + relDb / 22);
+          const crest = Math.max(0, this.agcRefDb[b] - this.bedDb[b]);
+          const dRaw = clamp01((lIn - this.bedDb[b] + 2.4) / (crest + 2.4));
+          const dBand = 0.16 + 0.84 * dRaw;
+          this.uRaw[b] = Math.pow(clamp01(sBand * dBand * gB), 0.92);
+        }
+
+        // 5-point quadratic Savitzky-Golay + 5-tap Gaussian
+        const smAt = (i) => {
+          const idx = i < 0 ? -i : i >= 48 ? 94 - i : i;
+          return this.uRaw[clamp(idx, 0, 47)];
+        };
+        for (let b = 0; b < 48; b++) {
+          const m2 = smAt(b - 2), m1 = smAt(b - 1), u0 = this.uRaw[b], p1 = smAt(b + 1), p2 = smAt(b + 2);
+          const sg = (-3 * m2 + 12 * m1 + 17 * u0 + 12 * p1 - 3 * p2) / 35;
+          const ga = 0.06 * m2 + 0.24 * m1 + 0.40 * u0 + 0.24 * p1 + 0.06 * p2;
+          const smVal = clamp01(0.65 * Math.max(0, sg) + 0.35 * ga);
+          const comb = clamp01(smVal * 0.78 + u0 * 0.22);
+          this.uSmooth[b] = softTop(comb, 0.92, 0.975);
+        }
+
+        // Backend IIR (1st heavy layer)
+        for (let b = 0; b < 48; b++) {
+          const s = this.specs[b];
+          const tgt = this.uSmooth[b] * this.silenceGate;
+          const prev = this.backendBands[b];
+          const a = expAlpha(bdt, tgt > prev ? s.tauAttack : s.tauRelease);
+          const next = softTop(prev + (tgt - prev) * a, 0.945, 0.985);
+          this.backendBands[b] = next < 0.002 ? 0 : next;
+          this.wireBands[b] = this.backendBands[b];
+        }
+      }
+
+      // Frontend 2nd heavy IIR layer (mirrors spectrumBus.ts smoothing over 30fps wire frames)
+      let sum = 0;
+      let bassSum = 0;
+      for (let b = 0; b < 48; b++) {
+        const cur = this.bands[b];
+        const tgt = this.wireBands[b];
+        const k = tgt > cur ? expAlpha(dt, 0.026) : expAlpha(dt, 0.072);
+        const v = cur + (tgt - cur) * k;
+        this.bands[b] = v < 0.0015 ? 0 : v;
+        sum += this.bands[b];
+        if (b < 6) bassSum += this.bands[b];
+      }
+      const bassNow = bassSum / 6;
+      const bassDelta = Math.max(0, bassNow - this.prevBass) * 3.8;
+      this.prevBass = bassNow;
+      this.kickFast = Math.max(clamp01(bassDelta), this.kickFast * Math.exp(-dt / 0.11));
+      this.energy = sum / 48;
+      this.telemetry.push(this.bands);
+      return ranBackend;
+    }
+  }
+
+  // --- MODE A: 止血提速 (48-band ERB + 60fps de-blur + Global slow AGC + +4dB/oct tilt + 42dB window) ---
+  class ModeAEngine {
+    constructor(sr) {
+      this.id = "a";
+      this.sr = sr;
+      this.numBands = 48;
+      this.bands = new Float32Array(48);
+      this.raw = new Float32Array(48);
+      this.kickFast = 0;
+      this.energy = 0;
+
+      const erbMin = hzToErb(30);
+      const erbMax = hzToErb(Math.min(16000, sr * 0.47));
+      this.specs = [];
+      this.centerHz = new Float32Array(48);
+      for (let b = 0; b < 48; b++) {
+        const f0 = erbToHz(erbMin + (b / 48) * (erbMax - erbMin));
+        const f1 = erbToHz(erbMin + ((b + 1) / 48) * (erbMax - erbMin));
+        const c = Math.sqrt(f0 * f1);
+        this.centerHz[b] = c;
+        // +4 dB/oct psychoacoustic tilt anchored at 240 Hz (gentle sub control)
+        const tiltDb = 4.0 * log2(Math.max(42, c) / 240);
+        this.specs.push({
+          centerHz: c,
+          span: makeBandBinSpan(f0, f1, sr, 4096),
+          tiltDb,
+          tauAttack: c < 200 ? 0.010 : 0.009,
+          tauRelease: c < 200 ? 0.062 : c < 2500 ? 0.072 : 0.055,
+        });
+      }
+
+      this.globalRefDb = -16;
+      this.silenceGate = 0;
+      this.prevBass = 0;
+      this.scratch = new Float32Array(48);
+      this.telemetry = new TelemetryTracker(this.centerHz);
+    }
+
+    reset() {
+      this.bands.fill(0);
+      this.raw.fill(0);
+      this.globalRefDb = -16;
+      this.silenceGate = 0;
+      this.kickFast = 0;
+      this.energy = 0;
+      this.prevBass = 0;
+      this.telemetry.reset();
+    }
+
+    step(hub, dt, active) {
+      if (!active || Math.sqrt(hub.rms20Sq) < 0.00075) {
+        this.silenceGate *= Math.exp(-dt / 0.04);
+        const k = Math.exp(-dt / 0.055);
+        for (let b = 0; b < 48; b++) {
+          this.bands[b] *= k;
+          if (this.bands[b] < 0.0015) this.bands[b] = 0;
+        }
+        this.kickFast *= Math.exp(-dt / 0.07);
+        this.energy *= k;
+        this.telemetry.push(this.bands);
+        return;
+      }
+
+      this.silenceGate += (1 - this.silenceGate) * expAlpha(dt, 0.012);
+
+      // 1. 4096-pt Hann 48-band ERB + +4 dB/oct tilt
+      for (let b = 0; b < 48; b++) {
+        const s = this.specs[b];
+        const bp = integratePower(hub.powStereo4096, s.span, hub.normPow4096);
+        const db = 10 * log10(bp + 1e-12) + s.tiltDb;
+        this.raw[b] = db;
+      }
+
+      // 2. Global slow scalar AGC tracking 92nd percentile across bands
+      const frameTopDb = percentile(this.raw, 48, 0.92, this.scratch);
+      const targetRef = clamp(frameTopDb + 4.5, -38, 12);
+      const agcTau = targetRef > this.globalRefDb ? 0.45 : 3.2;
+      this.globalRefDb += (targetRef - this.globalRefDb) * expAlpha(dt, agcTau);
+
+      // 3. 42 dB dynamic window + single-stage crisp 60fps ballistics (no SG smear)
+      const floorDb = this.globalRefDb - 42.0;
+      const invSpan = 1 / 42.0;
+      let sum = 0;
+      let bassSum = 0;
+      for (let b = 0; b < 48; b++) {
+        const s = this.specs[b];
+        const norm = clamp01((this.raw[b] - floorDb) * invSpan);
+        const mapped = softTop(Math.pow(norm, 1.08), 0.94, 0.985) * this.silenceGate;
+        const prev = this.bands[b];
+        const a = expAlpha(dt, mapped > prev ? s.tauAttack : s.tauRelease);
+        const v = prev + (mapped - prev) * a;
+        this.bands[b] = v < 0.0015 ? 0 : v;
+        sum += this.bands[b];
+        if (b < 6) bassSum += this.bands[b];
+      }
+      const bassNow = bassSum / 6;
+      const bassDelta = Math.max(0, bassNow - this.prevBass) * 4.5;
+      this.prevBass = bassNow;
+      this.kickFast = Math.max(clamp01(bassDelta), this.kickFast * Math.exp(-dt / 0.085));
+      this.energy = sum / 48;
+      this.telemetry.push(this.bands);
+    }
+  }
+
+  // --- Shared Log64 3-Speed Band Spec Builder (32-16000 Hz, ~21 bands in 32-250 Hz) ---
+  function buildLog64Specs(sr) {
+    const numBands = 64;
+    const minHz = 32;
+    const maxHz = Math.min(16000, sr * 0.47);
+    const ratio = maxHz / minHz;
+    const specs = [];
+    const centerHz = new Float32Array(numBands);
+
+    for (let b = 0; b < numBands; b++) {
+      const f0 = minHz * Math.pow(ratio, b / numBands);
+      const f1 = minHz * Math.pow(ratio, (b + 1) / numBands);
+      const c = Math.sqrt(f0 * f1);
+      centerHz[b] = c;
+
+      // Three-speed window blend weights:
+      // Low (<250 Hz): 2048 Hann zero-padded to 4096
+      // Mid (250-2500 Hz): 2048 Hann
+      // High (>2500 Hz): 1024 Hann
+      const wLow = 1 - smoothstep(200, 300, c);
+      const wHigh = smoothstep(2100, 3100, c);
+      const wMid = Math.max(0, 1 - wLow - wHigh);
+
+      // Psychoacoustic tilt (+3.6 dB/oct anchored at 260 Hz, slight sub guard < 45 Hz)
+      const tiltDb = 3.6 * log2(Math.max(45, c) / 260) - (c < 45 ? 2.0 * (1 - smoothstep(32, 45, c)) : 0);
+
+      // CAVA-inspired per-band asymmetric ballistics + gravity falloff
+      let tauAttack, gravity, minRelease;
+      if (c < 140) {
+        tauAttack = 0.006;   // ultra-crisp kick rise
+        gravity = 11.8;      // deep drop between 188 BPM beats
+        minRelease = 0.72;
+      } else if (c < 260) {
+        tauAttack = 0.008;
+        gravity = 8.6;
+        minRelease = 0.48;
+      } else if (c < 3000) {
+        tauAttack = 0.011;   // vocal presence
+        gravity = 6.2;
+        minRelease = 0.30;
+      } else {
+        tauAttack = 0.006;   // crisp hi-hat / snare wire
+        gravity = 9.6;
+        minRelease = 0.52;
+      }
+
+      specs.push({
+        centerHz: c,
+        spanLow: makeBandBinSpan(f0, f1, sr, 4096),
+        spanMid: makeBandBinSpan(f0, f1, sr, 2048),
+        spanHigh: makeBandBinSpan(f0, f1, sr, 1024),
+        wLow,
+        wMid,
+        wHigh,
+        tiltDb,
+        tauAttack,
+        gravity,
+        minRelease,
+      });
+    }
+    return { specs, centerHz };
+  }
+
+  // --- MODE B: Log64 3-Speed + Pseudo-HPSS (0.58 sustained + 0.42 transient) + CAVA Ballistics ---
+  class ModeBEngine {
+    constructor(sr) {
+      this.id = "b";
+      this.sr = sr;
+      this.numBands = 64;
+      const built = buildLog64Specs(sr);
+      this.specs = built.specs;
+      this.centerHz = built.centerHz;
+
+      this.bands = new Float32Array(64);
+      this.fallVel = new Float32Array(64);
+      this.rawDb = new Float32Array(64);
+      this.envFast = new Float32Array(64);
+      this.envSlow = new Float32Array(64);
+      this.hpssTarget = new Float32Array(64);
+      this.scratch = new Float32Array(64);
+
+      this.globalRefDb = -16;
+      this.silenceGate = 0;
+      this.kickFast = 0;
+      this.energy = 0;
+      this.telemetry = new TelemetryTracker(this.centerHz);
+    }
+
+    reset() {
+      this.bands.fill(0);
+      this.fallVel.fill(0);
+      this.rawDb.fill(-96);
+      this.envFast.fill(0);
+      this.envSlow.fill(0);
+      this.hpssTarget.fill(0);
+      this.globalRefDb = -16;
+      this.silenceGate = 0;
+      this.kickFast = 0;
+      this.energy = 0;
+      this.telemetry.reset();
+    }
+
+    step(hub, dt, active) {
+      if (!active || Math.sqrt(hub.rms20Sq) < 0.00075) {
+        this.silenceGate *= Math.exp(-dt / 0.04);
+        for (let b = 0; b < 64; b++) {
+          this.envFast[b] *= Math.exp(-dt / 0.04);
+          this.envSlow[b] *= Math.exp(-dt / 0.09);
+          this.fallVel[b] = Math.min(4.2, this.fallVel[b] + 8.5 * dt);
+          const next = this.bands[b] - this.fallVel[b] * dt;
+          this.bands[b] = next > 0.0015 ? next : 0;
+        }
+        this.kickFast *= Math.exp(-dt / 0.07);
+        this.energy *= Math.exp(-dt / 0.06);
+        this.telemetry.push(this.bands);
+        return;
+      }
+
+      this.silenceGate += (1 - this.silenceGate) * expAlpha(dt, 0.012);
+
+      // 1. 3-Speed multi-resolution Log64 power integration
+      for (let b = 0; b < 64; b++) {
+        const s = this.specs[b];
+        let bp = 0;
+        if (s.wLow > 0) bp += s.wLow * integratePower(hub.powTotZP4096, s.spanLow, hub.normPow2048ZP4096);
+        if (s.wMid > 0) bp += s.wMid * integratePower(hub.powTot2048, s.spanMid, hub.normPow2048);
+        if (s.wHigh > 0) bp += s.wHigh * integratePower(hub.powTot1024, s.spanHigh, hub.normPow1024);
+        this.rawDb[b] = 10 * log10(bp + 1e-12) + s.tiltDb;
+      }
+
+      // 2. Global slow AGC (headroom-respecting 44 dB window)
+      const topDb = percentile(this.rawDb, 64, 0.93, this.scratch);
+      const tgtRef = clamp(topDb + 5.5, -38, 14);
+      const agcTau = tgtRef > this.globalRefDb ? 0.55 : 3.4;
+      this.globalRefDb += (tgtRef - this.globalRefDb) * expAlpha(dt, agcTau);
+
+      const floorDb = this.globalRefDb - 44.0;
+      const invSpan = 1 / 44.0;
+
+      // 3. Pseudo-HPSS: 0.58 sustained layer + 0.42 fast-minus-slow transient layer
+      let kickTransientSum = 0;
+      let kickCnt = 0;
+      for (let b = 0; b < 64; b++) {
+        const norm = clamp01((this.rawDb[b] - floorDb) * invSpan);
+        const x = Math.pow(norm, 1.32);
+
+        const fPrev = this.envFast[b];
+        const sPrev = this.envSlow[b];
+        const fastA = expAlpha(dt, x > fPrev ? 0.004 : 0.040);
+        const slowA = expAlpha(dt, x > sPrev ? 0.145 : 0.260);
+        const eFast = fPrev + (x - fPrev) * fastA;
+        const eSlow = sPrev + (x - sPrev) * slowA;
+        this.envFast[b] = eFast;
+        this.envSlow[b] = eSlow;
+
+        const sustained = eSlow * 0.84;
+        // Fast-slow envelope difference extracts crisp transients even in loudness walls
+        const transDiff = Math.max(0, eFast - eSlow * 0.76);
+        const transient = clamp01(transDiff * 3.85);
+
+        const combined = clamp01(0.58 * sustained + 0.42 * transient);
+        this.hpssTarget[b] = softTop(combined, 0.92, 0.98) * this.silenceGate;
+
+        if (this.specs[b].centerHz < 130) {
+          kickTransientSum += transient;
+          kickCnt++;
+        }
+      }
+
+      // 4. Minimal 3-tap polish [0.06, 0.88, 0.06] + CAVA per-band asymmetric attack & gravity fall
+      let sum = 0;
+      for (let b = 0; b < 64; b++) {
+        const s = this.specs[b];
+        const l = this.hpssTarget[b > 0 ? b - 1 : 0];
+        const c = this.hpssTarget[b];
+        const r = this.hpssTarget[b < 63 ? b + 1 : 63];
+        const tgt = 0.06 * l + 0.88 * c + 0.06 * r;
+        const prev = this.bands[b];
+
+        let out;
+        if (tgt >= prev) {
+          const a = expAlpha(dt, s.tauAttack);
+          out = prev + (tgt - prev) * a;
+          this.fallVel[b] = 0;
+        } else {
+          // Gravity accelerated falloff, floored at tgt
+          this.fallVel[b] = Math.min(3.8, this.fallVel[b] + s.gravity * dt);
+          const dropped = prev - (s.minRelease + this.fallVel[b]) * dt;
+          out = dropped < tgt ? tgt : dropped;
+        }
+        this.bands[b] = out < 0.0015 ? 0 : out;
+        sum += this.bands[b];
+      }
+
+      const kHit = kickCnt > 0 ? clamp01((kickTransientSum / kickCnt) * 1.45) : 0;
+      this.kickFast = Math.max(kHit, this.kickFast * Math.exp(-dt / 0.085));
+      this.energy = sum / 64;
+      this.telemetry.push(this.bands);
+    }
+  }
+
+  // --- MODE C: Mode B + Mid/Side Stereo Field Stratification ---
+  class ModeCEngine {
+    constructor(sr) {
+      this.id = "c";
+      this.sr = sr;
+      this.numBands = 64;
+      const built = buildLog64Specs(sr);
+      this.specs = built.specs;
+      this.centerHz = built.centerHz;
+
+      this.bands = new Float32Array(64);
+      this.sideBandFrac = new Float32Array(64); // per-band live Side share (for subtle Side tint)
+      this.fallVel = new Float32Array(64);
+      this.rawDb = new Float32Array(64);
+      this.envFast = new Float32Array(64);
+      this.envSlow = new Float32Array(64);
+      this.hpssTarget = new Float32Array(64);
+      this.scratch = new Float32Array(64);
+
+      this.globalRefDb = -16;
+      this.silenceGate = 0;
+      this.kickFast = 0;
+      this.energy = 0;
+
+      // Real-time Mid/Side ratios (smoothed for UI)
+      this.midRatio = 1.0;
+      this.sideRatio = 0.0;
+      this.lowSideRatio = 0.0;
+      this.midSideRatio = 0.0;
+      this.highSideRatio = 0.0;
+
+      this.telemetry = new TelemetryTracker(this.centerHz);
+    }
+
+    reset() {
+      this.bands.fill(0);
+      this.sideBandFrac.fill(0);
+      this.fallVel.fill(0);
+      this.rawDb.fill(-96);
+      this.envFast.fill(0);
+      this.envSlow.fill(0);
+      this.hpssTarget.fill(0);
+      this.globalRefDb = -16;
+      this.silenceGate = 0;
+      this.kickFast = 0;
+      this.energy = 0;
+      this.midRatio = 1.0;
+      this.sideRatio = 0.0;
+      this.lowSideRatio = 0.0;
+      this.midSideRatio = 0.0;
+      this.highSideRatio = 0.0;
+      this.telemetry.reset();
+    }
+
+    step(hub, dt, active) {
+      if (!active || Math.sqrt(hub.rms20Sq) < 0.00075) {
+        this.silenceGate *= Math.exp(-dt / 0.04);
+        for (let b = 0; b < 64; b++) {
+          this.envFast[b] *= Math.exp(-dt / 0.04);
+          this.envSlow[b] *= Math.exp(-dt / 0.09);
+          this.sideBandFrac[b] *= Math.exp(-dt / 0.08);
+          this.fallVel[b] = Math.min(4.2, this.fallVel[b] + 8.5 * dt);
+          const next = this.bands[b] - this.fallVel[b] * dt;
+          this.bands[b] = next > 0.0015 ? next : 0;
+        }
+        this.kickFast *= Math.exp(-dt / 0.07);
+        this.energy *= Math.exp(-dt / 0.06);
+        this.midRatio += (1 - this.midRatio) * expAlpha(dt, 0.25);
+        this.sideRatio = 1 - this.midRatio;
+        this.lowSideRatio *= Math.exp(-dt / 0.2);
+        this.midSideRatio *= Math.exp(-dt / 0.2);
+        this.highSideRatio *= Math.exp(-dt / 0.2);
+        this.telemetry.push(this.bands);
+        return;
+      }
+
+      this.silenceGate += (1 - this.silenceGate) * expAlpha(dt, 0.012);
+
+      // 1. Separate 3-speed Mid & Side power integration per Log64 band
+      let totMidE = 0, totSideE = 0;
+      let lowMidE = 0, lowSideE = 0;
+      let midMidE = 0, midSideE = 0;
+      let hiMidE = 0, hiSideE = 0;
+
+      for (let b = 0; b < 64; b++) {
+        const s = this.specs[b];
+        let pMid = 0;
+        let pSide = 0;
+        if (s.wLow > 0) {
+          pMid += s.wLow * integratePower(hub.powMidZP4096, s.spanLow, hub.normPow2048ZP4096);
+          pSide += s.wLow * integratePower(hub.powSideZP4096, s.spanLow, hub.normPow2048ZP4096);
+        }
+        if (s.wMid > 0) {
+          pMid += s.wMid * integratePower(hub.powMid2048, s.spanMid, hub.normPow2048);
+          pSide += s.wMid * integratePower(hub.powSide2048, s.spanMid, hub.normPow2048);
+        }
+        if (s.wHigh > 0) {
+          pMid += s.wHigh * integratePower(hub.powMid1024, s.spanHigh, hub.normPow1024);
+          pSide += s.wHigh * integratePower(hub.powSide1024, s.spanHigh, hub.normPow1024);
+        }
+
+        // Accumulate tilt-compensated perceptual Mid/Side telemetry so mono sub-bass
+        // doesn't mask wide stereo guitars/synths/shakers in the overall ratio bar
+        const tiltPow = Math.pow(10, s.tiltDb * 0.1);
+        const wPercept = tiltPow * (s.centerHz < 220 ? 0.45 : s.centerHz < 3000 ? 1.45 : 1.65);
+        totMidE += pMid * wPercept;
+        totSideE += pSide * wPercept;
+        if (s.centerHz < 250) { lowMidE += pMid * tiltPow; lowSideE += pSide * tiltPow; }
+        else if (s.centerHz < 3000) { midMidE += pMid * tiltPow; midSideE += pSide * tiltPow; }
+        else { hiMidE += pMid * tiltPow; hiSideE += pSide * tiltPow; }
+
+        const ampM = Math.sqrt(pMid);
+        const ampS = Math.sqrt(pSide);
+        const sideFrac = clamp01(ampS / (ampM + ampS + 1e-9));
+        this.sideBandFrac[b] += (sideFrac - this.sideBandFrac[b]) * expAlpha(dt, 0.045);
+
+        // Spatial Stratification Weighting:
+        // - 12 o'clock Low Crown (<220Hz): Mid-anchored (1.15*Mid + 0.28*Side) so center kick stays rock-solid
+        // - Center Vocal Core (220-2200Hz): Balanced Mid anchor + Side lateral wing boost at 3/9 o'clock
+        // - Wide Lateral Wings & Highs (>2200Hz / 3-9-6 o'clock): Side-enhanced (0.82*Mid + 2.85*Side)
+        const c = s.centerHz;
+        let stratifiedPow;
+        if (c < 220) {
+          stratifiedPow = 1.15 * pMid + 0.28 * pSide;
+        } else if (c < 2200) {
+          // Smooth transition: Mid keeps vocal solid, Side opens up 3/9 o'clock wings
+          const wingFactor = smoothstep(220, 1300, c);
+          stratifiedPow = (1.02 - 0.12 * wingFactor) * pMid + (0.95 + 1.85 * wingFactor) * pSide;
+        } else {
+          // Wide HF sparkle & panned percussion
+          stratifiedPow = 0.82 * pMid + 2.85 * pSide;
+        }
+
+        this.rawDb[b] = 10 * log10(stratifiedPow + 1e-12) + s.tiltDb;
+      }
+
+      // Smooth perceptual RMS Mid/Side telemetry ratios
+      const msA = expAlpha(dt, 0.09);
+      const totM = Math.sqrt(totMidE);
+      const totS = Math.sqrt(totSideE);
+      const curMidR = clamp01(totM / (totM + totS + 1e-9));
+      this.midRatio += (curMidR - this.midRatio) * msA;
+      this.sideRatio = 1 - this.midRatio;
+      this.lowSideRatio += (clamp01(Math.sqrt(lowSideE) / (Math.sqrt(lowMidE) + Math.sqrt(lowSideE) + 1e-9)) - this.lowSideRatio) * msA;
+      this.midSideRatio += (clamp01(Math.sqrt(midSideE) / (Math.sqrt(midMidE) + Math.sqrt(midSideE) + 1e-9)) - this.midSideRatio) * msA;
+      this.highSideRatio += (clamp01(Math.sqrt(hiSideE) / (Math.sqrt(hiMidE) + Math.sqrt(hiSideE) + 1e-9)) - this.highSideRatio) * msA;
+
+      // 2. Global slow AGC + 44 dB window
+      const topDb = percentile(this.rawDb, 64, 0.93, this.scratch);
+      const tgtRef = clamp(topDb + 5.5, -38, 14);
+      const agcTau = tgtRef > this.globalRefDb ? 0.55 : 3.4;
+      this.globalRefDb += (tgtRef - this.globalRefDb) * expAlpha(dt, agcTau);
+
+      const floorDb = this.globalRefDb - 44.0;
+      const invSpan = 1 / 44.0;
+
+      // 3. Pseudo-HPSS (0.58 sustained + 0.42 transient) + subtle Side width lift on 3/9 & HF
+      let kickTransientSum = 0;
+      let kickCnt = 0;
+      for (let b = 0; b < 64; b++) {
+        const s = this.specs[b];
+        const norm = clamp01((this.rawDb[b] - floorDb) * invSpan);
+        const x = Math.pow(norm, 1.32);
+
+        const fPrev = this.envFast[b];
+        const sPrev = this.envSlow[b];
+        const fastA = expAlpha(dt, x > fPrev ? 0.004 : 0.040);
+        const slowA = expAlpha(dt, x > sPrev ? 0.145 : 0.260);
+        const eFast = fPrev + (x - fPrev) * fastA;
+        const eSlow = sPrev + (x - sPrev) * slowA;
+        this.envFast[b] = eFast;
+        this.envSlow[b] = eSlow;
+
+        const sustained = eSlow * 0.84;
+        const transDiff = Math.max(0, eFast - eSlow * 0.76);
+        const transient = clamp01(transDiff * 3.85);
+
+        let combined = 0.58 * sustained + 0.42 * transient;
+        // Extra crisp headroom lift for genuine wide-panned stereo cues above 280 Hz
+        if (s.centerHz >= 280 && this.sideBandFrac[b] > 0.26) {
+          const sideBoost = smoothstep(0.26, 0.68, this.sideBandFrac[b]) * 0.18;
+          combined += sideBoost * (1 - combined) * Math.min(1, combined * 2.8);
+        }
+        this.hpssTarget[b] = softTop(clamp01(combined), 0.92, 0.98) * this.silenceGate;
+
+        if (s.centerHz < 130) {
+          kickTransientSum += transient;
+          kickCnt++;
+        }
+      }
+
+      // 4. CAVA per-band asymmetric ballistics + gravity fall
+      let sum = 0;
+      for (let b = 0; b < 64; b++) {
+        const s = this.specs[b];
+        const l = this.hpssTarget[b > 0 ? b - 1 : 0];
+        const c = this.hpssTarget[b];
+        const r = this.hpssTarget[b < 63 ? b + 1 : 63];
+        const tgt = 0.06 * l + 0.88 * c + 0.06 * r;
+        const prev = this.bands[b];
+
+        let out;
+        if (tgt >= prev) {
+          const a = expAlpha(dt, s.tauAttack);
+          out = prev + (tgt - prev) * a;
+          this.fallVel[b] = 0;
+        } else {
+          this.fallVel[b] = Math.min(3.8, this.fallVel[b] + s.gravity * dt);
+          const dropped = prev - (s.minRelease + this.fallVel[b]) * dt;
+          out = dropped < tgt ? tgt : dropped;
+        }
+        this.bands[b] = out < 0.0015 ? 0 : out;
+        sum += this.bands[b];
+      }
+
+      const kHit = kickCnt > 0 ? clamp01((kickTransientSum / kickCnt) * 1.48) : 0;
+      this.kickFast = Math.max(kHit, this.kickFast * Math.exp(-dt / 0.085));
+      this.energy = sum / 64;
+      this.telemetry.push(this.bands);
+    }
+  }
+
+  // =========================================================================
+  // 6. Four Offline-Synthesized Stereo Test Tracks (Real PCM AudioBuffers)
+  // =========================================================================
+  function createRng(seed) {
+    let s = seed >>> 0;
+    return () => {
+      s = (s + 0x6d2b79f5) >>> 0;
+      let t = Math.imul(s ^ (s >>> 15), 1 | s);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function midiToHz(m) {
+    return 440 * Math.pow(2, (m - 69) / 12);
+  }
+
+  function softClip(x, drive) {
+    return Math.tanh(x * drive) / Math.tanh(drive);
+  }
+
+  // Track 1: 188 BPM Hard Kick Loudness Wall (EDM / Speedcore-adjacent)
+  function synthTrackLoudnessWall(ctx) {
+    const sr = ctx.sampleRate;
+    const bpm = 188;
+    const beatDur = 60 / bpm;
+    const totalBeats = 32; // 8 bars seamless loop (~10.21s)
+    const len = Math.floor(totalBeats * beatDur * sr);
+    const buf = ctx.createBuffer(2, len, sr);
+    const L = buf.getChannelData(0);
+    const R = buf.getChannelData(1);
+    const rng = createRng(18801);
+
+    // Chord progression (Am - F - C - G)
+    const chords = [
+      [57, 60, 64, 69],
+      [53, 57, 60, 65],
+      [48, 52, 55, 60],
+      [55, 59, 62, 67],
+    ];
+    const bassNotes = [45, 41, 36, 43];
+    const detunes = [-0.011, -0.005, 0.0, 0.005, 0.011];
+    const sawPhasesL = new Float64Array(20);
+    const sawPhasesR = new Float64Array(20);
+    let subPhase = 0;
+
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const beatF = t / beatDur;
+      const beatIdx = Math.floor(beatF);
+      const bPhase = beatF - beatIdx;
+      const barIdx = Math.floor(beatIdx / 4) % 4;
+
+      // 1) Heavy 4-on-the-floor kick (180Hz -> 48Hz pitch drop + transient click)
+      const kt = bPhase * beatDur;
+      const kEnv = Math.exp(-kt * 16.5);
+      const kPhase = TAU * (48 * kt + (135 / 42) * (1 - Math.exp(-kt * 42)));
+      const kClick = Math.exp(-kt * 210) * (rng() * 2 - 1) * 0.45;
+      const kick = Math.sin(kPhase) * kEnv * 0.92 + kClick;
+
+      // 2) Rolling offbeat sub-bass (pumping slightly against kick)
+      const sidechain = 0.35 + 0.65 * smoothstep(0.08, 0.42, bPhase);
+      const subHz = midiToHz(bassNotes[barIdx]);
+      subPhase += (TAU * subHz) / sr;
+      const sub = (Math.sin(subPhase) + 0.25 * Math.sin(2 * subPhase)) * 0.34 * sidechain;
+
+      // 3) Dense supersaw loudness wall (wide stereo detuned saws)
+      const chord = chords[barIdx];
+      let padL = 0, padR = 0;
+      for (let n = 0; n < chord.length; n++) {
+        const baseHz = midiToHz(chord[n]);
+        for (let d = 0; d < detunes.length; d++) {
+          const idx = n * 5 + d;
+          const hzL = baseHz * (1 + detunes[d]);
+          const hzR = baseHz * (1 - detunes[d] * 1.07);
+          sawPhasesL[idx] = (sawPhasesL[idx] + hzL / sr) % 1;
+          sawPhasesR[idx] = (sawPhasesR[idx] + hzR / sr) % 1;
+          padL += (sawPhasesL[idx] * 2 - 1);
+          padR += (sawPhasesR[idx] * 2 - 1);
+        }
+      }
+      padL *= 0.022 * (0.72 + 0.28 * sidechain);
+      padR *= 0.022 * (0.72 + 0.28 * sidechain);
+
+      // 4) Snare on beats 2 & 4
+      let snare = 0;
+      if (beatIdx % 2 === 1) {
+        const st = bPhase * beatDur;
+        const sBody = Math.sin(TAU * 210 * st) * Math.exp(-st * 26) * 0.38;
+        const sWire = (rng() * 2 - 1) * Math.exp(-st * 22) * 0.34;
+        snare = sBody + sWire;
+      }
+
+      // 5) Crisp 8th / 16th hi-hats
+      const subStep = (beatF * 4) % 1;
+      const ht = (subStep * beatDur) / 4;
+      const hatAccent = Math.floor(beatF * 4) % 2 === 0 ? 0.24 : 0.14;
+      const hat = (rng() * 2 - 1) * Math.exp(-ht * 95) * hatAccent;
+
+      // Brickwall loudness limiter (simulates -6 LUFS commercial mastering)
+      const rawL = kick + sub + padL + snare + hat * 0.95;
+      const rawR = kick + sub + padR + snare + hat * 1.05;
+      L[i] = softClip(rawL, 2.55) * 0.86;
+      R[i] = softClip(rawR, 2.55) * 0.86;
+    }
+    return buf;
+  }
+
+  // Track 2: 120 BPM 4-Piece Funk / Rock (distinct kick, slap bass line, snare, hats, funk guitar)
+  function synthTrackFunkRock(ctx) {
+    const sr = ctx.sampleRate;
+    const bpm = 120;
+    const stepDur = 60 / bpm / 4; // 16th note = 0.125s
+    const totalSteps = 128; // 8 bars = 16.0s
+    const len = Math.floor(totalSteps * stepDur * sr);
+    const buf = ctx.createBuffer(2, len, sr);
+    const L = buf.getChannelData(0);
+    const R = buf.getChannelData(1);
+    const rng = createRng(12002);
+
+    // 16-step funk groove patterns
+    const kickPat  = [1,0,0,0, 0,0,1,0, 0,0,1,0, 0,0,0,1];
+    const snarePat = [0,0,0,0, 1,0,0,0.3, 0,0,0,0, 1,0,0,0];
+    const hatPat   = [1,0.5,0.8,0.5, 1,0.5,1.2,0.5, 1,0.5,0.8,0.5, 1,0.6,1.3,0.5];
+    // Melodic moving slap bass (E1=40 -> G1=43 -> A1=45 -> B1=47 -> D2=50 -> E2=52)
+    const bassSeq = [
+      40, 0, 40, 52,  0, 43, 45, 0,  47, 0, 45, 43,  40, 0, 50, 47,
+      45, 0, 45, 57,  0, 48, 50, 0,  52, 0, 50, 48,  45, 0, 43, 40,
+    ];
+    const gtrSteps = [0,0,1,0, 0,1,0,0, 0,0,1,0, 0,0,1,0];
+
+    let lpHatL = 0, lpHatR = 0;
+    let kickAge = 9, snareAge = 9, hatAge = 9, bassAge = 9, gtrAge = 9;
+    let kickVel = 0, snareVel = 0, hatVel = 0, hatOpen = false;
+    let bassHz = 82.4, bassPhase = 0;
+    let lastStep = -1;
+
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const stepIdx = Math.floor(t / stepDur);
+      if (stepIdx !== lastStep) {
+        lastStep = stepIdx;
+        const p16 = stepIdx % 16;
+        const p32 = stepIdx % 32;
+        if (kickPat[p16]) { kickAge = 0; kickVel = kickPat[p16]; }
+        if (snarePat[p16]) { snareAge = 0; snareVel = snarePat[p16]; }
+        if (hatPat[p16]) {
+          hatAge = 0;
+          hatVel = hatPat[p16];
+          hatOpen = hatPat[p16] > 1.1;
+        }
+        if (bassSeq[p32] > 0) {
+          bassHz = midiToHz(bassSeq[p32]);
+          bassAge = 0;
+        }
+        if (gtrSteps[p16]) {
+          gtrAge = 0;
+        }
+      }
+
+      const dt = 1 / sr;
+      kickAge += dt; snareAge += dt; hatAge += dt; bassAge += dt; gtrAge += dt;
+
+      // Kick (55Hz tight punchy acoustic drum)
+      const kEnv = Math.exp(-kickAge * 19) * kickVel;
+      const kPh = TAU * (56 * kickAge + (115 / 48) * (1 - Math.exp(-kickAge * 48)));
+      const kick = Math.sin(kPh) * kEnv * 0.78 + Math.exp(-kickAge * 240) * (rng() * 2 - 1) * 0.22 * kickVel;
+
+      // Snare (tight 195Hz shell + crisp highpass rattle)
+      const snNoise = rng() * 2 - 1;
+      const snShell = Math.sin(TAU * 195 * snareAge) * Math.exp(-snareAge * 24);
+      const snRattle = snNoise * Math.exp(-snareAge * 18);
+      const snare = (snShell * 0.42 + snRattle * 0.36) * snareVel;
+
+      // Hi-hat (high-passed metallic noise)
+      const nL = rng() * 2 - 1;
+      const nR = rng() * 2 - 1;
+      lpHatL += 0.32 * (nL - lpHatL);
+      lpHatR += 0.32 * (nR - lpHatR);
+      const hpL = nL - lpHatL;
+      const hpR = nR - lpHatR;
+      const hatDec = hatOpen ? 16 : 68;
+      const hEnv = Math.exp(-hatAge * hatDec) * hatVel * 0.22;
+      const hatL = hpL * hEnv * 0.85;
+      const hatR = hpR * hEnv * 1.15;
+
+      // Slap bass (rich fundamental + 2nd/3rd harmonics with pluck decay)
+      bassPhase += (TAU * bassHz) / sr;
+      const bEnv = Math.exp(-bassAge * 6.5);
+      const bPop = Math.exp(-bassAge * 36);
+      const bass = (
+        Math.sin(bassPhase) * 0.72 +
+        Math.sin(2 * bassPhase) * (0.34 + 0.28 * bPop) +
+        Math.sin(3 * bassPhase) * (0.12 + 0.22 * bPop)
+      ) * bEnv * 0.38;
+
+      // Funk muted E9 guitar stab (panned slightly right)
+      const gEnv = Math.exp(-gtrAge * 24);
+      const gSig = (
+        Math.sin(TAU * 329.6 * t) +
+        Math.sin(TAU * 415.3 * t) * 0.8 +
+        Math.sin(TAU * 587.3 * t) * 0.7 +
+        Math.sin(TAU * 740.0 * t) * 0.65
+      ) * 0.08 * gEnv;
+
+      L[i] = softClip(kick + snare + bass + hatL + gSig * 0.45, 1.35) * 0.85;
+      R[i] = softClip(kick + snare + bass + hatR + gSig * 1.15, 1.35) * 0.85;
+    }
+    return buf;
+  }
+
+  // Track 3: Stereo Dual Guitars + Center Mono Kick & Vocal (Mode C Showcase)
+  function synthTrackStereoShowcase(ctx) {
+    const sr = ctx.sampleRate;
+    const bpm = 112;
+    const beatDur = 60 / bpm;
+    const totalBeats = 32; // 8 bars (~17.14s)
+    // Section layout:
+    // Bars 0-1: Center Kick + Vocal only (High Mid ~90%)
+    // Bars 2-5: Hard-panned L/R Dual Guitars + Wide Shakers join (Strong Side ~45-55%)
+    // Bars 6-7: Stereo Swell Chorus + Center Kick/Vocal
+    const len = Math.floor(totalBeats * beatDur * sr);
+    const buf = ctx.createBuffer(2, len, sr);
+    const L = buf.getChannelData(0);
+    const R = buf.getChannelData(1);
+    const rng = createRng(11203);
+
+    const vocalNotes = [
+      69, 72, 74, 72,  76, 74, 72, 69,
+      67, 69, 72, 74,  72, 69, 67, 64,
+    ];
+    const gtrLNotes = [57, 64, 69, 72,  53, 60, 65, 69,  48, 55, 60, 64,  55, 62, 67, 71];
+    const gtrRNotes = [64, 69, 76, 72,  60, 65, 72, 69,  55, 60, 67, 64,  62, 67, 74, 71];
+
+    let vocPhase = 0;
+    let shLpL = 0, shLpR = 0;
+
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const beatF = t / beatDur;
+      const beatIdx = Math.floor(beatF);
+      const bPhase = beatF - beatIdx;
+      const barIdx = Math.floor(beatIdx / 4); // 0..7
+
+      // 1) Center-Mono Kick (strictly L == R -> 100% Mid, anchors 12 o'clock crown)
+      let kick = 0;
+      if (beatIdx % 2 === 0 || (barIdx >= 2 && beatIdx % 4 === 3)) {
+        const kt = bPhase * beatDur;
+        const kEnv = Math.exp(-kt * 16);
+        const kPh = TAU * (54 * kt + (110 / 45) * (1 - Math.exp(-kt * 45)));
+        kick = Math.sin(kPh) * kEnv * 0.66;
+      }
+
+      // 2) Center-Mono Vocal Lead (formant-rich 400-2400Hz, strictly Mid)
+      const vSlot = Math.floor(beatF * 0.5) % vocalNotes.length;
+      const vLocal = (beatF * 0.5) % 1;
+      const vHz = midiToHz(vocalNotes[vSlot]) * (1 + 0.008 * Math.sin(TAU * 5.6 * t));
+      vocPhase += (TAU * vHz) / sr;
+      const vEnv = smoothstep(0.0, 0.12, vLocal) * (1 - 0.65 * smoothstep(0.76, 1.0, vLocal));
+      // Approximate vowel formant peaks around 1x, 2x, 3x, 5x harmonics
+      const vocal = (
+        Math.sin(vocPhase) * 0.50 +
+        Math.sin(2 * vocPhase) * 0.42 +
+        Math.sin(3 * vocPhase) * 0.30 +
+        Math.sin(4 * vocPhase) * 0.18 +
+        Math.sin(5 * vocPhase) * 0.11
+      ) * 0.24 * vEnv;
+
+      // Center bass foundation (Mid)
+      const bHz = midiToHz([45, 41, 36, 43][barIdx % 4]);
+      const midBass = Math.sin(TAU * bHz * t) * 0.20 * (0.4 + 0.6 * smoothstep(0.05, 0.35, bPhase));
+
+      // 3) Hard-panned Dual Stereo Guitars (active strongly in bars 2..7 -> huge Side!)
+      const stereoGain = barIdx < 2 ? 0.04 : barIdx < 6 ? 1.0 : 0.92;
+      const gStep = Math.floor(beatF * 2);
+      const gLocal = ((beatF * 2) % 1) * (beatDur * 0.5);
+      const gEnv = Math.exp(-gLocal * 6.5) * stereoGain;
+
+      // Left Guitar: bright crunch picked arpeggio (hard Left, rich mid-high harmonics)
+      const hzL = midiToHz(gtrLNotes[gStep % gtrLNotes.length]);
+      const strLRaw = (
+        Math.sin(TAU * hzL * t) * 0.58 +
+        Math.sin(TAU * hzL * 2 * t) * 0.52 +
+        Math.sin(TAU * hzL * 3 * t) * 0.42 +
+        Math.sin(TAU * hzL * 4 * t) * 0.30 +
+        Math.sin(TAU * hzL * 5 * t) * 0.18
+      ) * gEnv;
+      const strL = softClip(strLRaw * 1.45, 1.8) * 0.36;
+
+      // Right Guitar: offset counter-riff (hard Right, shifted by half-step for massive decorrelation)
+      const gStepR = Math.floor(beatF * 2 + 0.5);
+      const gLocalR = ((beatF * 2 + 0.5) % 1) * (beatDur * 0.5);
+      const gEnvR = Math.exp(-gLocalR * 6.0) * stereoGain;
+      const hzR = midiToHz(gtrRNotes[gStepR % gtrRNotes.length]);
+      const strRRaw = (
+        Math.sin(TAU * hzR * t) * 0.56 +
+        Math.sin(TAU * hzR * 2 * t) * 0.50 +
+        Math.sin(TAU * hzR * 3 * t) * 0.44 +
+        Math.sin(TAU * hzR * 4 * t) * 0.28 +
+        Math.sin(TAU * hzR * 6 * t) * 0.18
+      ) * gEnvR;
+      const strR = softClip(strRRaw * 1.45, 1.8) * 0.36;
+
+      // 4) Alternating Wide-Panned High Shakers & Stereo Air Pad (Side highs)
+      const shStep = Math.floor(beatF * 4);
+      const shLocal = ((beatF * 4) % 1) * (beatDur * 0.25);
+      const shEnv = Math.exp(-shLocal * 42) * stereoGain * 0.30;
+      const rnL = rng() * 2 - 1;
+      const rnR = rng() * 2 - 1;
+      shLpL += 0.25 * (rnL - shLpL);
+      shLpR += 0.25 * (rnR - shLpR);
+      const shL = (shStep % 2 === 0 ? 1.0 : 0.08) * (rnL - shLpL) * shEnv;
+      const shR = (shStep % 2 === 1 ? 1.0 : 0.08) * (rnR - shLpR) * shEnv;
+
+      // Anti-phase stereo shimmer pad in bars 6-7
+      const airGain = barIdx >= 6 ? 0.15 : 0.0;
+      const air = (Math.sin(TAU * 1318.5 * t) + 0.65 * Math.sin(TAU * 1760 * t) + 0.4 * Math.sin(TAU * 2637 * t)) * airGain;
+
+      const center = kick * 0.82 + vocal * 0.92 + midBass * 0.78;
+      L[i] = softClip(center + strL * 0.96 + strR * 0.04 + shL + air, 1.25) * 0.86;
+      R[i] = softClip(center + strL * 0.04 + strR * 0.96 + shR - air, 1.25) * 0.86;
+    }
+    return buf;
+  }
+
+  // Track 4: Soft Piano + Delicate Vocal Interlude with Genuine Silence Gaps
+  function synthTrackPianoInterlude(ctx) {
+    const sr = ctx.sampleRate;
+    const totalSec = 16.0;
+    const len = Math.floor(totalSec * sr);
+    const buf = ctx.createBuffer(2, len, sr);
+    const L = buf.getChannelData(0);
+    const R = buf.getChannelData(1);
+
+    // Notes: [startSec, durationSec, midi, vel, pan (-1..1)]
+    const events = [
+      // Phrase 1 (0.4s - 5.2s)
+      [0.40, 2.4, 48, 0.42, -0.20], [0.45, 2.3, 55, 0.36, -0.10], [0.50, 2.2, 64, 0.38, 0.10],
+      [1.25, 1.8, 67, 0.32, 0.18],  [2.00, 1.8, 72, 0.34, 0.25],
+      [2.85, 2.2, 53, 0.40, -0.22], [2.90, 2.1, 60, 0.34, -0.08], [2.95, 2.0, 69, 0.38, 0.12],
+      [3.70, 1.5, 67, 0.30, 0.20],  [4.35, 1.4, 64, 0.28, 0.14],
+      // Genuine Silence Gap (~5.8s - 7.3s) for silence-gate & zero-decay verification!
+      // Phrase 2 (7.4s - 13.6s) softer then gentle swell
+      [7.40, 2.5, 57, 0.34, -0.18], [7.45, 2.4, 64, 0.30, 0.05],  [7.50, 2.4, 72, 0.34, 0.22],
+      [8.40, 1.9, 71, 0.30, 0.20],  [9.25, 2.0, 67, 0.32, 0.12],
+      [10.20, 2.8, 55, 0.44, -0.24],[10.25, 2.7, 62, 0.38, -0.05],[10.30, 2.6, 71, 0.42, 0.18],
+      [11.20, 2.4, 74, 0.38, 0.26], [12.10, 2.2, 76, 0.35, 0.28],
+      // Genuine Silence Tail (14.4s - 16.0s)
+    ];
+
+    for (let e = 0; e < events.length; e++) {
+      const [start, dur, midi, vel, pan] = events[e];
+      const hz = midiToHz(midi);
+      const i0 = Math.max(0, Math.floor(start * sr));
+      const i1 = Math.min(len, Math.floor((start + dur) * sr));
+      const gL = Math.cos((pan + 1) * PI * 0.25);
+      const gR = Math.sin((pan + 1) * PI * 0.25);
+      for (let i = i0; i < i1; i++) {
+        const lt = (i - i0) / sr;
+        const atk = smoothstep(0, 0.012, lt);
+        const rel = 1 - smoothstep(dur - 0.35, dur, lt);
+        const env = atk * rel * Math.exp(-lt * 1.45) * vel;
+        const sig = (
+          Math.sin(TAU * hz * lt) * 0.65 +
+          Math.sin(TAU * hz * 2.001 * lt) * 0.26 * Math.exp(-lt * 1.2) +
+          Math.sin(TAU * hz * 3.003 * lt) * 0.11 * Math.exp(-lt * 2.4) +
+          Math.sin(TAU * hz * 4.008 * lt) * 0.04 * Math.exp(-lt * 4.0)
+        ) * env;
+        L[i] += sig * gL;
+        R[i] += sig * gR;
+      }
+    }
+
+    // Soft airy solo vocal humming during Phrase 1 (1.0-4.9s) and Phrase 2 (8.0-13.2s)
+    const humPhrases = [
+      [1.0, 4.9, [[1.0, 72], [2.2, 74], [3.3, 76], [4.1, 72]]],
+      [8.0, 13.4, [[8.0, 76], [9.4, 74], [10.8, 72], [12.0, 71]]],
+    ];
+    let vPh = 0;
+    for (let p = 0; p < humPhrases.length; p++) {
+      const [s0, s1, notes] = humPhrases[p];
+      const i0 = Math.floor(s0 * sr);
+      const i1 = Math.min(len, Math.floor(s1 * sr));
+      for (let i = i0; i < i1; i++) {
+        const t = i / sr;
+        let curMidi = notes[0][1];
+        for (let k = 0; k < notes.length; k++) {
+          if (t >= notes[k][0]) curMidi = notes[k][1];
+        }
+        const hz = midiToHz(curMidi) * (1 + 0.006 * Math.sin(TAU * 4.8 * t));
+        vPh += (TAU * hz) / sr;
+        const env = smoothstep(s0, s0 + 0.45, t) * (1 - smoothstep(s1 - 0.55, s1, t));
+        const hum = (Math.sin(vPh) * 0.72 + Math.sin(2 * vPh) * 0.24 + Math.sin(3 * vPh) * 0.08) * 0.16 * env;
+        L[i] += hum;
+        R[i] += hum;
+      }
+    }
+    return buf;
+  }
+
+  const SYNTH_TRACKS = [
+    { name: "188 BPM 强底鼓响度墙", synth: synthTrackLoudnessWall },
+    { name: "120 BPM 四件套 Funk/摇滚", synth: synthTrackFunkRock },
+    { name: "立体声双吉他 + 中置底鼓人声 (C演示)", synth: synthTrackStereoShowcase },
+    { name: "轻柔钢琴清唱间歇段", synth: synthTrackPianoInterlude },
+  ];
+
+  // =========================================================================
+  // 7. Color Palettes & FurinaNCM Visual Renderers
+  // =========================================================================
+  const PALETTES = {
+    rose: {
+      name: "粉紫",
+      a: [139, 92, 246],
+      b: [217, 70, 239],
+      c: [251, 207, 232],
+      glow: [192, 132, 252],
+      sideTint: [103, 232, 249],
+      discBg1: "#25144a",
+      discBg2: "#0a0d22",
+    },
+    ice: {
+      name: "冰蓝",
+      a: [2, 132, 199],
+      b: [56, 189, 248],
+      c: [224, 242, 254],
+      glow: [96, 165, 250],
+      sideTint: [216, 180, 254],
+      discBg1: "#0f2d59",
+      discBg2: "#071022",
+    },
+    gold: {
+      name: "流金",
+      a: [180, 83, 9],
+      b: [234, 179, 8],
+      c: [254, 243, 199],
+      glow: [245, 158, 11],
+      sideTint: [125, 211, 252],
+      discBg1: "#3d2a0d",
+      discBg2: "#0d1122",
+    },
+  };
+
+  function sampleLinear(arr, pos) {
+    const n = arr.length;
+    const p = clamp(pos, 0, n - 1);
+    const i0 = Math.floor(p);
+    const i1 = Math.min(n - 1, i0 + 1);
+    const f = p - i0;
+    return arr[i0] * (1 - f) + arr[i1] * f;
+  }
+
+  function resizeCanvasIfNeeded(canvas) {
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(1, rect.width);
+    const h = Math.max(1, rect.height);
+    const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+    const bw = Math.round(w * dpr);
+    const bh = Math.round(h * dpr);
+    if (canvas.width !== bw || canvas.height !== bh) {
+      canvas.width = bw;
+      canvas.height = bh;
+    }
+    return { w, h, dpr };
+  }
+
+  // Exact FurinaNCM circular radial ring renderer:
+  // - Perfect circular center emblem with subtle kickFast pulse & 1px gold rim
+  // - 12 o'clock bass crown -> 3/9 mids -> 6 o'clock delicate highs (left-right 2-fold mirror)
+  // - NO outer dots / stardust
+  // - 2x bar height spaciousness
+  function drawRing(canvas, engine, palette, isSingle, nowSec) {
+    const { w, h, dpr } = resizeCanvasIfNeeded(canvas);
+    if (w < 10 || h < 10) return;
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+    const minDim = Math.min(w, h);
+    const kickFast = clamp01(engine.kickFast);
+    const energy = clamp01(engine.energy * 1.85 + kickFast * 0.25);
+
+    // Leave generous outer margin so bars stretch ~2x smoothly without clipping
+    const baseDiscR = minDim * (isSingle ? 0.225 : 0.215);
+    const pulseScale = 1 + kickFast * 0.028;
+    const discR = baseDiscR * pulseScale;
+    const ringR = discR + 3.0 + kickFast * 1.5;
+    const maxLen = Math.max(26, minDim * 0.5 - ringR - (isSingle ? 22 : 18));
+
+    // 1) Restrained cover-hugging bloom driven by kickFast
+    const bloom = ctx.createRadialGradient(cx, cy, discR * 0.88, cx, cy, ringR + maxLen * 0.72);
+    const bAlpha = 0.09 + kickFast * 0.16 + energy * 0.06;
+    bloom.addColorStop(0, rgba(palette.glow, 0));
+    bloom.addColorStop(0.32, rgba(palette.glow, bAlpha));
+    bloom.addColorStop(0.74, rgba(palette.b, bAlpha * 0.30));
+    bloom.addColorStop(1, rgba(palette.b, 0));
+    ctx.fillStyle = bloom;
+    ctx.fillRect(0, 0, w, h);
+
+    // 2) High-density slender rounded radial bars (2-fold left-right mirror, NO outer dots)
+    const perimeter = TAU * ringR;
+    const barCount = clamp(Math.round(perimeter / (isSingle ? 4.8 : 4.2) / 4) * 4, 128, 168);
+    const pitch = perimeter / barCount;
+    const barW = clamp(pitch * 0.33, 1.35, isSingle ? 2.15 : 1.75);
+    const bands = engine.bands;
+    const numBands = engine.numBands;
+    const isModeC = engine.id === "c";
+
+    ctx.lineCap = "round";
+
+    for (let i = 0; i < barCount; i++) {
+      const angle = -PI / 2 + ((i + 0.5) / barCount) * TAU;
+      const nx = Math.cos(angle);
+      const ny = Math.sin(angle);
+      const x1 = cx + nx * ringR;
+      const y1 = cy + ny * ringR;
+
+      // Left-right 2-fold mirror symmetry about vertical centerline:
+      // t = 0 at 12 o'clock (bass crown) -> 0.5 at 3/9 (mids) -> 1 at 6 o'clock (delicate highs)
+      const t = Math.acos(clamp(-ny, -1, 1)) / PI;
+      const tSoft = t * 0.86 + (0.5 - 0.5 * Math.cos(PI * t)) * 0.14;
+      const bandPos = tSoft * (numBands - 1);
+      const val = clamp01(sampleLinear(bands, bandPos));
+      if (val < 0.01) continue;
+
+      // Expansive 12 o'clock bass crown, graceful 6 o'clock taper
+      const envelope = 1 - 0.34 * Math.pow(t, 1.85);
+      const span = maxLen * envelope;
+      // 2x spaciousness response curve: subtle floor + full lush reach
+      const barLen = clamp(1.5 + Math.pow(val, 0.94) * (span - 1.5), 1.5, span);
+      const x2 = x1 + nx * barLen;
+      const y2 = y1 + ny * barLen;
+
+      // Radial 3-color gradient anchored to full span
+      const grad = ctx.createLinearGradient(x1, y1, x1 + nx * span, y1 + ny * span);
+      const sideShare = isModeC && t > 0.25 ? sampleLinear(engine.sideBandFrac, bandPos) : 0;
+      const tipColor = sideShare > 0.35
+        ? [
+            Math.round(palette.c[0] * (1 - sideShare * 0.55) + palette.sideTint[0] * (sideShare * 0.55)),
+            Math.round(palette.c[1] * (1 - sideShare * 0.55) + palette.sideTint[1] * (sideShare * 0.55)),
+            Math.round(palette.c[2] * (1 - sideShare * 0.55) + palette.sideTint[2] * (sideShare * 0.55)),
+          ]
+        : palette.c;
+
+      grad.addColorStop(0, rgba(palette.a, 0.88));
+      grad.addColorStop(0.48, rgba(palette.b, 0.96));
+      grad.addColorStop(0.84, rgba(tipColor, 1.0));
+
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+
+      // Restrained micro-halo only on taller peaks
+      if (val > 0.34) {
+        ctx.strokeStyle = rgba(sideShare > 0.42 ? palette.sideTint : palette.glow, 0.08 + val * 0.11);
+        ctx.lineWidth = barW * 1.7;
+        ctx.stroke();
+      }
+
+      ctx.strokeStyle = grad;
+      ctx.globalAlpha = 0.70 + val * 0.30;
+      ctx.lineWidth = barW;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+
+    // 3) Center Circular FurinaNCM Emblem Disc (1px champagne-gold border)
+    const discGrad = ctx.createRadialGradient(cx - discR * 0.3, cy - discR * 0.3, discR * 0.1, cx, cy, discR);
+    discGrad.addColorStop(0, palette.discBg1);
+    discGrad.addColorStop(1, palette.discBg2);
+    ctx.beginPath();
+    ctx.arc(cx, cy, discR, 0, TAU);
+    ctx.fillStyle = discGrad;
+    ctx.fill();
+
+    // Subtle rotating inner starlight ring
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(nowSec * 0.18);
+    ctx.beginPath();
+    ctx.arc(0, 0, discR * 0.78, 0, TAU);
+    ctx.strokeStyle = "rgba(230, 201, 137, 0.22)";
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 5]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+
+    // 1px champagne-gold outer rim
+    ctx.beginPath();
+    ctx.arc(cx, cy, discR, 0, TAU);
+    ctx.strokeStyle = "rgba(230, 201, 137, 0.65)";
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+
+    // Center mode emblem typography
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const labelMap = { legacy: "LEGACY", a: "MODE A", b: "MODE B", c: "MODE C" };
+    const subMap = { legacy: "48 ERB · 30fps", a: "48 ERB · 60fps", b: "Log64 · HPSS", c: "Log64 · M/S" };
+    ctx.fillStyle = "#f5e3b5";
+    ctx.font = `700 ${Math.round(discR * 0.26)}px ${getComputedStyle(document.body).fontFamily}`;
+    ctx.fillText(labelMap[engine.id], cx, cy - discR * 0.11);
+    ctx.fillStyle = "rgba(186, 210, 250, 0.82)";
+    ctx.font = `600 ${Math.round(discR * 0.165)}px Consolas, monospace`;
+    ctx.fillText(subMap[engine.id], cx, cy + discR * 0.18);
+  }
+
+  // Matching bottom horizontal slender bar spectrum (clean bars, frequency ruler)
+  function drawHorizontalBars(canvas, engine, palette, isSingle) {
+    const { w, h, dpr } = resizeCanvasIfNeeded(canvas);
+    if (w < 10 || h < 10) return;
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    const padX = 10;
+    const padTop = 7;
+    const padBot = 16;
+    const usableW = Math.max(10, w - padX * 2);
+    const usableH = Math.max(8, h - padTop - padBot);
+    const bands = engine.bands;
+    const n = engine.numBands;
+    const step = usableW / n;
+    const barW = clamp(step * 0.52, 1.5, isSingle ? 5.0 : 3.4);
+    const isModeC = engine.id === "c";
+
+    // Subtle 0.90 ceiling reference hairline
+    const y90 = padTop + usableH * 0.10;
+    ctx.beginPath();
+    ctx.moveTo(padX, y90);
+    ctx.lineTo(w - padX, y90);
+    ctx.strokeStyle = "rgba(251, 113, 133, 0.22)";
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 4]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.lineCap = "round";
+    for (let i = 0; i < n; i++) {
+      const v = clamp01(bands[i]);
+      const x = padX + (i + 0.5) * step;
+      const yBottom = padTop + usableH;
+      const bh = Math.max(1.2, v * usableH);
+      const yTop = yBottom - bh;
+
+      const grad = ctx.createLinearGradient(x, yBottom, x, padTop);
+      const sideShare = isModeC && engine.centerHz[i] >= 260 ? engine.sideBandFrac[i] : 0;
+      const topRgb = sideShare > 0.35
+        ? [
+            Math.round(palette.c[0] * (1 - sideShare * 0.55) + palette.sideTint[0] * (sideShare * 0.55)),
+            Math.round(palette.c[1] * (1 - sideShare * 0.55) + palette.sideTint[1] * (sideShare * 0.55)),
+            Math.round(palette.c[2] * (1 - sideShare * 0.55) + palette.sideTint[2] * (sideShare * 0.55)),
+          ]
+        : palette.c;
+
+      grad.addColorStop(0, rgba(palette.a, 0.85));
+      grad.addColorStop(0.55, rgba(palette.b, 0.96));
+      grad.addColorStop(0.92, rgba(topRgb, 1));
+
+      ctx.beginPath();
+      ctx.moveTo(x, yBottom);
+      ctx.lineTo(x, yTop);
+      ctx.strokeStyle = grad;
+      ctx.globalAlpha = 0.25 + v * 0.75;
+      ctx.lineWidth = barW;
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+
+    // Frequency scale ticks based on actual engine centerHz
+    const marks = [
+      { hz: 32, lbl: "32Hz" },
+      { hz: 120, lbl: "120" },
+      { hz: 250, lbl: "250" },
+      { hz: 1000, lbl: "1k" },
+      { hz: 3000, lbl: "3k" },
+      { hz: 16000, lbl: "16kHz" },
+    ];
+    ctx.fillStyle = "rgba(156, 178, 217, 0.65)";
+    ctx.font = "10px Consolas, monospace";
+    ctx.textBaseline = "bottom";
+
+    for (let m = 0; m < marks.length; m++) {
+      const targetHz = marks[m].hz;
+      let bestI = 0;
+      let bestDiff = 1e9;
+      for (let i = 0; i < n; i++) {
+        const d = Math.abs(engine.centerHz[i] - targetHz);
+        if (d < bestDiff) { bestDiff = d; bestI = i; }
+      }
+      const tx = padX + (bestI + 0.5) * step;
+      ctx.textAlign = m === 0 ? "left" : m === marks.length - 1 ? "right" : "center";
+      ctx.fillText(marks[m].lbl, tx, h - 2);
+    }
+  }
+
+  // =========================================================================
+  // 8. Audio Transport, State Management & Main 60fps Loop
+  // =========================================================================
+  const state = {
+    viewMode: "quad",       // "quad" | "single"
+    activeMode: "c",        // "legacy" | "a" | "b" | "c"
+    paletteKey: "rose",     // "rose" | "ice" | "gold"
+    trackIdx: 0,
+    customTrackName: null,
+    loop: true,
+    muted: false,
+    volume: 0.72,
+    playing: false,
+    seeking: false,
+
+    audioCtx: null,
+    gainNode: null,
+    sourceNode: null,
+    currentBuffer: null,
+    synthCache: [null, null, null, null],
+
+    startCtxTime: 0,
+    offsetSec: 0,
+    lastSamplePos: 0,
+
+    hub: null,
+    engines: null,
+  };
+
+  // DOM References
+  const elStage = document.getElementById("stageGrid");
+  const elBtnQuad = document.getElementById("btnViewQuad");
+  const elBtnSingle = document.getElementById("btnViewSingle");
+  const elBtnPlay = document.getElementById("btnPlay");
+  const elBtnLoop = document.getElementById("btnLoop");
+  const elBtnMute = document.getElementById("btnMute");
+  const elSeek = document.getElementById("seekSlider");
+  const elVol = document.getElementById("volSlider");
+  const elCurTime = document.getElementById("txtCurTime");
+  const elDurTime = document.getElementById("txtDurTime");
+  const elStatus = document.getElementById("statusPill");
+  const elFileInput = document.getElementById("fileInput");
+  const elDropOverlay = document.getElementById("dropOverlay");
+
+  const ringCanvases = {
+    legacy: document.getElementById("ring-legacy"),
+    a: document.getElementById("ring-a"),
+    b: document.getElementById("ring-b"),
+    c: document.getElementById("ring-c"),
+  };
+  const barCanvases = {
+    legacy: document.getElementById("bar-legacy"),
+    a: document.getElementById("bar-a"),
+    b: document.getElementById("bar-b"),
+    c: document.getElementById("bar-c"),
+  };
+
+  function ensureAudioAndDsp() {
+    if (!state.audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      state.audioCtx = new AC();
+      state.gainNode = state.audioCtx.createGain();
+      state.gainNode.gain.value = state.muted ? 0 : state.volume;
+      state.gainNode.connect(state.audioCtx.destination);
+    }
+    const sr = state.audioCtx.sampleRate;
+    if (!state.hub || state.hub.sr !== sr) {
+      state.hub = new SharedSpectralHub(sr);
+      state.engines = {
+        legacy: new LegacyEngine(sr),
+        a: new ModeAEngine(sr),
+        b: new ModeBEngine(sr),
+        c: new ModeCEngine(sr),
+      };
+    }
+  }
+
+  // Initialize standby DSP engines at 48kHz so idle visuals & rulers render cleanly immediately
+  function initStandbyDsp() {
+    if (!state.hub) {
+      const sr = 48000;
+      state.hub = new SharedSpectralHub(sr);
+      state.engines = {
+        legacy: new LegacyEngine(sr),
+        a: new ModeAEngine(sr),
+        b: new ModeBEngine(sr),
+        c: new ModeCEngine(sr),
+      };
+    }
+  }
+
+  function resetAllDsp() {
+    if (!state.hub || !state.engines) return;
+    state.hub.reset();
+    state.engines.legacy.reset();
+    state.engines.a.reset();
+    state.engines.b.reset();
+    state.engines.c.reset();
+  }
+
+  function stopSourceNode() {
+    if (state.sourceNode) {
+      try {
+        state.sourceNode.onended = null;
+        state.sourceNode.stop();
+        state.sourceNode.disconnect();
+      } catch (_) {
+        // ignore if already stopped
+      }
+      state.sourceNode = null;
+    }
+  }
+
+  function getPlayheadSec() {
+    if (!state.currentBuffer) return 0;
+    const dur = state.currentBuffer.duration;
+    if (!state.playing || !state.audioCtx) return clamp(state.offsetSec, 0, dur);
+    const elapsed = Math.max(0, state.audioCtx.currentTime - state.startCtxTime);
+    const pos = state.offsetSec + elapsed;
+    return state.loop && dur > 0 ? pos % dur : Math.min(pos, dur);
+  }
+
+  function primeRingAtSample(samplePos) {
+    if (!state.currentBuffer || !state.hub) return;
+    const left = state.currentBuffer.getChannelData(0);
+    const right = state.currentBuffer.numberOfChannels > 1 ? state.currentBuffer.getChannelData(1) : left;
+    const preload = 8192;
+    state.hub.reset();
+    const startIdx = samplePos - preload;
+    state.hub.pushStereoSlice(left, right, startIdx, preload);
+    state.lastSamplePos = samplePos;
+  }
+
+  function startPlaybackAt(sec) {
+    ensureAudioAndDsp();
+    if (!state.currentBuffer) {
+      loadSynthTrack(state.trackIdx, false);
+    }
+    if (!state.currentBuffer) return;
+
+    if (state.audioCtx.state === "suspended") {
+      state.audioCtx.resume();
+    }
+    stopSourceNode();
+
+    const dur = state.currentBuffer.duration;
+    const safeSec = dur > 0 ? ((sec % dur) + dur) % dur : 0;
+    const src = state.audioCtx.createBufferSource();
+    src.buffer = state.currentBuffer;
+    src.loop = state.loop;
+    src.connect(state.gainNode);
+    src.onended = () => {
+      if (state.sourceNode === src && !state.loop) {
+        state.playing = false;
+        state.offsetSec = dur;
+        updateTransportUI();
+      }
+    };
+    src.start(0, safeSec);
+
+    state.sourceNode = src;
+    state.startCtxTime = state.audioCtx.currentTime;
+    state.offsetSec = safeSec;
+    state.playing = true;
+
+    const samplePos = Math.floor(safeSec * state.currentBuffer.sampleRate);
+    primeRingAtSample(samplePos);
+    updateTransportUI();
+  }
+
+  function pausePlayback() {
+    if (!state.playing) return;
+    state.offsetSec = getPlayheadSec();
+    stopSourceNode();
+    state.playing = false;
+    updateTransportUI();
+  }
+
+  function togglePlay() {
+    if (state.playing) pausePlayback();
+    else {
+      const dur = state.currentBuffer ? state.currentBuffer.duration : 0;
+      const startFrom = dur > 0 && state.offsetSec >= dur - 0.05 ? 0 : state.offsetSec;
+      startPlaybackAt(startFrom);
+    }
+  }
+
+  function loadSynthTrack(idx, autoPlay) {
+    ensureAudioAndDsp();
+    state.trackIdx = idx;
+    state.customTrackName = null;
+
+    if (!state.synthCache[idx]) {
+      elStatus.textContent = `合成测试曲目中：${SYNTH_TRACKS[idx].name}...`;
+      state.synthCache[idx] = SYNTH_TRACKS[idx].synth(state.audioCtx);
+    }
+    state.currentBuffer = state.synthCache[idx];
+    state.offsetSec = 0;
+    resetAllDsp();
+
+    document.querySelectorAll("#synthTrackBar .track-btn").forEach((btn) => {
+      btn.classList.toggle("active", Number(btn.dataset.track) === idx);
+    });
+
+    elDurTime.textContent = formatTime(state.currentBuffer.duration);
+    elStatus.textContent = `${SYNTH_TRACKS[idx].name} · ${state.audioCtx.sampleRate}Hz Stereo`;
+
+    if (autoPlay || state.playing) {
+      startPlaybackAt(0);
+    } else {
+      updateTransportUI();
+    }
+  }
+
+  async function loadLocalAudioFile(file) {
+    if (!file) return;
+    ensureAudioAndDsp();
+    elStatus.textContent = `正在解码：${file.name}...`;
+    try {
+      const arrBuf = await file.arrayBuffer();
+      const decoded = await state.audioCtx.decodeAudioData(arrBuf);
+      state.currentBuffer = decoded;
+      state.customTrackName = file.name;
+      state.offsetSec = 0;
+      resetAllDsp();
+
+      document.querySelectorAll("#synthTrackBar .track-btn").forEach((b) => b.classList.remove("active"));
+      elDurTime.textContent = formatTime(decoded.duration);
+      const chTag = decoded.numberOfChannels > 1 ? "Stereo" : "Mono";
+      elStatus.textContent = `${file.name} · ${decoded.sampleRate}Hz ${chTag}`;
+      startPlaybackAt(0);
+    } catch (err) {
+      elStatus.textContent = `解码失败：请确认音频格式有效 (${err && err.message ? err.message : "unknown"})`;
+    }
+  }
+
+  function updateTransportUI() {
+    elBtnPlay.textContent = state.playing ? "⏸ 暂停" : "▶ 播放对比";
+    elBtnPlay.classList.toggle("playing", state.playing);
+    elBtnLoop.textContent = state.loop ? "循环: 开" : "循环: 关";
+    elBtnLoop.classList.toggle("active", state.loop);
+    elBtnMute.textContent = state.muted || state.volume === 0 ? "🔇" : "🔊";
+  }
+
+  function setViewMode(mode) {
+    state.viewMode = mode;
+    elStage.classList.toggle("mode-quad", mode === "quad");
+    elStage.classList.toggle("mode-single", mode === "single");
+    elBtnQuad.classList.toggle("active", mode === "quad");
+    elBtnSingle.classList.toggle("active", mode === "single");
+    document.querySelectorAll("[data-focus]").forEach((btn) => {
+      btn.textContent = mode === "single" ? "返回 2×2" : "单屏放大";
+    });
+  }
+
+  function setActiveMode(mode) {
+    state.activeMode = mode;
+    document.querySelectorAll("#hotSwitchBar .hot-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.mode === mode);
+    });
+    document.querySelectorAll(".card").forEach((card) => {
+      const match = card.dataset.card === mode;
+      card.classList.toggle("is-active", match);
+      card.classList.toggle("focused-ring", match);
+    });
+  }
+
+  function setPalette(key) {
+    if (!PALETTES[key]) return;
+    state.paletteKey = key;
+    document.querySelectorAll("[data-palette]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.palette === key);
+    });
+  }
+
+  // Bind UI Events
+  elBtnQuad.addEventListener("click", () => setViewMode("quad"));
+  elBtnSingle.addEventListener("click", () => setViewMode("single"));
+
+  document.querySelectorAll("[data-palette]").forEach((btn) => {
+    btn.addEventListener("click", () => setPalette(btn.dataset.palette));
+  });
+
+  document.querySelectorAll("#synthTrackBar .track-btn").forEach((btn) => {
+    btn.addEventListener("click", () => loadSynthTrack(Number(btn.dataset.track), true));
+  });
+
+  document.querySelectorAll("#hotSwitchBar .hot-btn").forEach((btn) => {
+    btn.addEventListener("click", () => setActiveMode(btn.dataset.mode));
+  });
+
+  document.querySelectorAll("[data-focus]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const m = btn.dataset.focus;
+      if (state.viewMode === "single" && state.activeMode === m) {
+        setViewMode("quad");
+      } else {
+        setActiveMode(m);
+        setViewMode("single");
+      }
+    });
+  });
+
+  elBtnPlay.addEventListener("click", togglePlay);
+
+  elBtnLoop.addEventListener("click", () => {
+    state.loop = !state.loop;
+    if (state.sourceNode) state.sourceNode.loop = state.loop;
+    updateTransportUI();
+  });
+
+  elBtnMute.addEventListener("click", () => {
+    state.muted = !state.muted;
+    if (state.gainNode) state.gainNode.gain.value = state.muted ? 0 : state.volume;
+    updateTransportUI();
+  });
+
+  elVol.addEventListener("input", () => {
+    state.volume = Number(elVol.value) / 100;
+    if (state.volume > 0 && state.muted) state.muted = false;
+    if (state.gainNode) state.gainNode.gain.value = state.muted ? 0 : state.volume;
+    updateTransportUI();
+  });
+
+  elSeek.addEventListener("pointerdown", () => { state.seeking = true; });
+  elSeek.addEventListener("input", () => {
+    if (!state.currentBuffer) return;
+    const t = (Number(elSeek.value) / 1000) * state.currentBuffer.duration;
+    elCurTime.textContent = formatTime(t);
+  });
+  const finishSeek = () => {
+    if (!state.seeking) return;
+    state.seeking = false;
+    if (!state.currentBuffer) return;
+    const targetSec = (Number(elSeek.value) / 1000) * state.currentBuffer.duration;
+    if (state.playing) {
+      startPlaybackAt(targetSec);
+    } else {
+      state.offsetSec = targetSec;
+      elCurTime.textContent = formatTime(targetSec);
+    }
+  };
+  elSeek.addEventListener("change", finishSeek);
+  elSeek.addEventListener("pointerup", finishSeek);
+
+  elFileInput.addEventListener("change", () => {
+    const f = elFileInput.files && elFileInput.files[0];
+    if (f) loadLocalAudioFile(f);
+    elFileInput.value = "";
+  });
+
+  // Drag & Drop anywhere on window
+  let dragDepth = 0;
+  window.addEventListener("dragenter", (e) => {
+    e.preventDefault();
+    dragDepth++;
+    elDropOverlay.classList.add("visible");
+  });
+  window.addEventListener("dragover", (e) => {
+    e.preventDefault();
+  });
+  window.addEventListener("dragleave", (e) => {
+    e.preventDefault();
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) elDropOverlay.classList.remove("visible");
+  });
+  window.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dragDepth = 0;
+    elDropOverlay.classList.remove("visible");
+    const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (file) loadLocalAudioFile(file);
+  });
+
+  // Keyboard shortcuts
+  window.addEventListener("keydown", (e) => {
+    if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
+    if (e.code === "Space") {
+      e.preventDefault();
+      togglePlay();
+    } else if (e.key === "1") {
+      setActiveMode("legacy");
+    } else if (e.key === "2") {
+      setActiveMode("a");
+    } else if (e.key === "3") {
+      setActiveMode("b");
+    } else if (e.key === "4") {
+      setActiveMode("c");
+    } else if (e.key === "v" || e.key === "V") {
+      setViewMode(state.viewMode === "quad" ? "single" : "quad");
+    }
+  });
+
+  // DOM Telemetry Updater (throttled ~10Hz for clean readability & zero DOM overhead)
+  const MODE_KEYS = ["legacy", "a", "b", "c"];
+  function updateTelemetryDOM() {
+    if (!state.engines) return;
+    for (let i = 0; i < MODE_KEYS.length; i++) {
+      const k = MODE_KEYS[i];
+      const eng = state.engines[k];
+      const tel = eng.telemetry;
+
+      const elMean = document.getElementById(`m-${k}-mean`);
+      const elP90 = document.getElementById(`m-${k}-p90`);
+      const elPeg = document.getElementById(`m-${k}-peg`);
+      const elExc = document.getElementById(`m-${k}-exc`);
+
+      elMean.textContent = tel.mean.toFixed(2);
+      elP90.textContent = tel.p90.toFixed(2);
+
+      const pegPct = tel.pegRate * 100;
+      elPeg.textContent = `${pegPct.toFixed(1)}%`;
+      elPeg.className = "kpi-val " + (pegPct < 4 ? "ok" : pegPct < 14 ? "warn" : "bad");
+
+      elExc.textContent = tel.lowExcursion.toFixed(2);
+      elExc.className = "kpi-val " + (tel.lowExcursion >= 0.28 ? "ok" : tel.lowExcursion >= 0.14 ? "warn" : "");
+
+      for (let r = 0; r < 4; r++) {
+        const pct = Math.round(clamp01(tel.regions[r]) * 100);
+        document.getElementById(`r-${k}-${r}`).textContent = `${pct}%`;
+        document.getElementById(`rf-${k}-${r}`).style.width = `${pct}%`;
+      }
+    }
+
+    // Mode C Mid/Side Ratio Bar
+    const mc = state.engines.c;
+    const midP = Math.round(clamp01(mc.midRatio) * 100);
+    const sideP = 100 - midP;
+    document.getElementById("msMidPct").textContent = `MID ${midP}%`;
+    document.getElementById("msSidePct").textContent = `SIDE ${sideP}%`;
+    document.getElementById("msMidFill").style.width = `${midP}%`;
+    document.getElementById("msLowSide").textContent = `${Math.round(mc.lowSideRatio * 100)}%`;
+    document.getElementById("msMidSide").textContent = `${Math.round(mc.midSideRatio * 100)}%`;
+    document.getElementById("msHighSide").textContent = `${Math.round(mc.highSideRatio * 100)}%`;
+  }
+
+  // Main Animation & Stereo PCM Feeding Loop
+  let lastRafMs = 0;
+  let lastDomMs = 0;
+
+  function stepAudioAndDsp(dt) {
+    const hub = state.hub;
+    const eng = state.engines;
+    if (!hub || !eng) return;
+
+    const playing = state.playing && state.currentBuffer !== null;
+    if (playing) {
+      const buf = state.currentBuffer;
+      const sr = buf.sampleRate;
+      const totalSamples = buf.length;
+      const curSec = getPlayheadSec();
+      const curSample = Math.floor(curSec * sr) % totalSamples;
+
+      // Advance PCM ring buffer accurately from lastSamplePos to curSample (handling wrap-around)
+      let delta = curSample - state.lastSamplePos;
+      if (delta < 0) delta += totalSamples;
+      // Guard against huge tab-switch jumps: snap ring cleanly
+      if (delta > 8192) {
+        primeRingAtSample(curSample);
+      } else if (delta > 0) {
+        const left = buf.getChannelData(0);
+        const right = buf.numberOfChannels > 1 ? buf.getChannelData(1) : left;
+        const firstPart = Math.min(delta, totalSamples - state.lastSamplePos);
+        hub.pushStereoSlice(left, right, state.lastSamplePos, firstPart);
+        const remain = delta - firstPart;
+        if (remain > 0) {
+          hub.pushStereoSlice(left, right, 0, remain);
+        }
+        state.lastSamplePos = curSample;
+      }
+
+      // Compute FFTs once per frame; 8192 BH only needed on Legacy's 30fps backend ticks
+      const legacyDue = (eng.legacy.emitAccum + dt) >= 0.032;
+      hub.computeSpectra(legacyDue);
+
+      // Step all 4 DSP engines in lockstep on the exact same PCM frame
+      eng.legacy.step(hub, dt, true);
+      eng.a.step(hub, dt, true);
+      eng.b.step(hub, dt, true);
+      eng.c.step(hub, dt, true);
+
+      // Update seek bar & clock
+      if (!state.seeking && buf.duration > 0) {
+        elSeek.value = String(Math.round((curSec / buf.duration) * 1000));
+        elCurTime.textContent = formatTime(curSec);
+      }
+    } else {
+      // Smooth clean decay to rest when paused
+      const zCount = Math.min(2048, Math.round(hub.sr * dt));
+      hub.pushSilence(zCount);
+      eng.legacy.step(hub, dt, false);
+      eng.a.step(hub, dt, false);
+      eng.b.step(hub, dt, false);
+      eng.c.step(hub, dt, false);
+    }
+  }
+
+  function frame(nowMs) {
+    const rawDt = lastRafMs === 0 ? 16.67 : nowMs - lastRafMs;
+    lastRafMs = nowMs;
+    const dt = clamp(rawDt / 1000, 0.004, 0.045);
+
+    stepAudioAndDsp(dt);
+
+    const pal = PALETTES[state.paletteKey];
+    const nowSec = nowMs / 1000;
+    const isSingle = state.viewMode === "single";
+
+    if (isSingle) {
+      const m = state.activeMode;
+      drawRing(ringCanvases[m], state.engines[m], pal, true, nowSec);
+      drawHorizontalBars(barCanvases[m], state.engines[m], pal, true);
+    } else {
+      for (let i = 0; i < MODE_KEYS.length; i++) {
+        const m = MODE_KEYS[i];
+        drawRing(ringCanvases[m], state.engines[m], pal, false, nowSec);
+        drawHorizontalBars(barCanvases[m], state.engines[m], pal, false);
+      }
+    }
+
+    if (nowMs - lastDomMs >= 95) {
+      lastDomMs = nowMs;
+      updateTelemetryDOM();
+    }
+
+    window.requestAnimationFrame(frame);
+  }
+
+  // Boot
+  initStandbyDsp();
+  setActiveMode("c");
+  setViewMode("quad");
+  updateTransportUI();
+  window.requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
