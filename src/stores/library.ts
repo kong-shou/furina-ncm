@@ -98,7 +98,16 @@ function safeUnrefError(err: unknown): string {
 }
 
 export const useLibraryStore = create<LibraryState>((set, get) => {
+  // Local like edits recorded in order: a slow `liked_ids` hydrate replays the
+  // edits that landed while its request was in flight instead of erasing them.
+  const likeEditLog: Array<{ id: number; liked: boolean }> = [];
+  const likeSeqByTrack = new Map<number, number>();
+  let likeSeq = 0;
+
   const applyLikeLocal = (trackId: number, liked: boolean) => {
+    likeSeq += 1;
+    likeEditLog.push({ id: trackId, liked });
+    likeSeqByTrack.set(trackId, likeSeq);
     set((s) => {
       const likedIds = new Set(s.likedIds);
       if (liked) likedIds.add(trackId);
@@ -152,7 +161,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
       );
       return { likedIds, likedTracks, dailyTracks, playlistTracks, playlists };
     });
-    usePlayerStore.getState().syncTrackLike(trackId, liked);
+    // Player mirrors (current track + queues) derive their hearts from likedIds.
+    usePlayerStore.getState().setLikedIds(get().likedIds);
   };
 
   const loadRemoteLibrary = async () => {
@@ -166,7 +176,18 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
           set({ activePlaylistId: first.id });
           await get().loadPlaylist(first.id);
           if (likedPl && first.id === likedPl.id) {
-            set({ likedTracks: get().playlistTracks.map((t) => ({ ...t, liked: true })) });
+            set((s) => {
+              const fromPlaylist = s.playlistTracks
+                .filter((t) => s.likedIds.has(t.id))
+                .map((t) => ({ ...t, liked: true }));
+              const ids = new Set(fromPlaylist.map((t) => t.id));
+              return {
+                likedTracks: [
+                  ...s.likedTracks.filter((t) => s.likedIds.has(t.id) && !ids.has(t.id)),
+                  ...fromPlaylist,
+                ],
+              };
+            });
           }
         }
       }
@@ -244,8 +265,10 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
           likedTracks: DEMO_LIKED_TRACKS,
           playlistTracks: demoPlaylistTracks(get().activePlaylistId || 9001),
         });
+        usePlayerStore.getState().setLikedIds(get().likedIds);
         return;
       }
+      const likeEditStart = likeEditLog.length;
       set({ authStatus: "loading", demoMode: false, error: null });
       let profile: UserProfile | null = null;
       try {
@@ -254,12 +277,20 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
         profile = null;
       }
       if (profile && profile.user_id > 0) {
-        let likedIds = new Set<number>();
+        let likedIds: Set<number>;
         try {
           const ids = await invoke<number[]>("liked_ids");
           likedIds = new Set(ids);
         } catch {
-          // ignore transient likelist failure
+          // A transient likelist failure must not wipe every heart to unliked:
+          // fall back to the locally known set.
+          likedIds = new Set(get().likedIds);
+        }
+        // Replay toggles made while `liked_ids` was in flight; the snapshot can
+        // predate them (and the server endpoint may lag behind a just-confirmed like).
+        for (const edit of likeEditLog.slice(likeEditStart)) {
+          if (edit.liked) likedIds.add(edit.id);
+          else likedIds.delete(edit.id);
         }
         set({
           authStatus: "logged_in",
@@ -269,6 +300,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
           likedTracks: [],
           error: null,
         });
+        usePlayerStore.getState().setLikedIds(likedIds);
         await loadRemoteLibrary();
         return;
       }
@@ -288,6 +320,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
         likedTracks: [],
         error: null,
       });
+      usePlayerStore.getState().setLikedIds(get().likedIds);
     },
 
     loadDaily: async (force = false) => {
@@ -361,14 +394,39 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
         const liked = get().likedIds;
         const tracks = withLikes(detail.tracks, liked);
         const isLikedPl = isLikedPlaylist(detail.playlist, get().playlists);
-        set((s) => ({
-          playlistTracks: tracks,
-          likedTracks: isLikedPl ? tracks.map((t) => ({ ...t, liked: true })) : s.likedTracks,
-          playlists: s.playlists.some((p) => p.id === detail.playlist.id)
-            ? s.playlists.map((p) => (p.id === detail.playlist.id ? detail.playlist : p))
-            : [...s.playlists, detail.playlist],
-          error: null,
-        }));
+        set((s) => {
+          const knownLiked = s.likedTracks.filter((t) => s.likedIds.has(t.id));
+          // A cached "liked" playlist detail may lag behind a just-confirmed like.
+          // Merge still-liked local tracks missing from the detail instead of
+          // letting the stale response drop them from the UI.
+          const detailIds = new Set(tracks.map((t) => t.id));
+          const extras = isLikedPl
+            ? knownLiked
+                .filter((t) => !detailIds.has(t.id))
+                .map((t) => ({ ...t, liked: true }))
+            : [];
+          const playlistTracks = isLikedPl ? [...extras, ...tracks] : tracks;
+          const likedTracks = isLikedPl
+            ? [
+                ...extras,
+                ...tracks
+                  .filter((t) => s.likedIds.has(t.id))
+                  .map((t) => ({ ...t, liked: true })),
+              ]
+            : knownLiked;
+          const incoming = detail.playlist;
+          const playlist = isLikedPl
+            ? { ...incoming, track_count: Math.max(incoming.track_count, s.likedIds.size) }
+            : incoming;
+          return {
+            playlistTracks,
+            likedTracks,
+            playlists: s.playlists.some((p) => p.id === playlist.id)
+              ? s.playlists.map((p) => (p.id === playlist.id ? playlist : p))
+              : [...s.playlists, playlist],
+            error: null,
+          };
+        });
       } catch (err) {
         if (requestId !== playlistRequestId) return;
         set({ error: safeUnrefError(err) });
@@ -382,22 +440,24 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
         set({ error: "请先扫码登录网易云音乐以同步红心", loginOpen: true });
         return;
       }
-      const found =
-        s.dailyTracks.find((t) => t.id === trackId) ??
-        s.playlistTracks.find((t) => t.id === trackId) ??
-        usePlayerStore.getState().queue.find((t) => t.id === trackId) ??
-        (usePlayerStore.getState().currentTrack.id === trackId
-          ? usePlayerStore.getState().currentTrack
-          : undefined);
-      const liked = found ? !found.liked : !s.likedIds.has(trackId);
+      // likedIds is the single source of truth: a stale copy in a list or in the
+      // player queue can never flip the direction of the request.
+      const liked = !s.likedIds.has(trackId);
       applyLikeLocal(trackId, liked);
+      const seq = likeSeqByTrack.get(trackId);
       if (liked) {
         useUiStore.getState().bumpLikePulse();
       }
       if (isTauri()) {
         try {
-          await invoke("toggle_like", { trackId, liked });
+          const result = await invoke<boolean>("toggle_like", { trackId, liked });
+          // A newer click on the same track superseded this request; let it win.
+          if (likeSeqByTrack.get(trackId) !== seq) return;
+          if (typeof result === "boolean" && result !== liked) {
+            applyLikeLocal(trackId, result);
+          }
         } catch (err) {
+          if (likeSeqByTrack.get(trackId) !== seq) return;
           applyLikeLocal(trackId, !liked);
           set({ error: safeUnrefError(err) });
         }
@@ -564,6 +624,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
           loginOpen: false,
           error: null,
         });
+        usePlayerStore.getState().setLikedIds(get().likedIds);
         return;
       }
       set({
@@ -581,6 +642,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
         lyricTrackId: usePlayerStore.getState().currentTrack.id,
         loginOpen: false,
       });
+      usePlayerStore.getState().setLikedIds(get().likedIds);
     },
   };
 });

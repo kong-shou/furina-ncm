@@ -188,8 +188,7 @@ export function Album({ id, seedName }: AlbumProps) {
 
   const tracks = useMemo(() => {
     const list = detail?.tracks ?? [];
-    if (likedIds.size === 0) return list;
-    return list.map((t) => (likedIds.has(t.id) ? { ...t, liked: true } : t));
+    return list.map((t) => ({ ...t, liked: likedIds.has(t.id) }));
   }, [detail?.tracks, likedIds]);
 
   const downloadStatusMap = useMemo(

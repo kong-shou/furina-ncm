@@ -631,7 +631,7 @@ export function History() {
               const rowKey = `rank-${item.rank}-${item.track.id}`;
               const isPlayingRow = item.track.id === currentTrackId;
               const isSelected = selectedRowKey === rowKey;
-              const isLiked = likedIds.has(item.track.id) || item.track.liked;
+              const isLiked = likedIds.has(item.track.id);
               const topThree = item.rank <= 3;
               const heatPct = Math.max(8, Math.min(100, item.score || 10));
               return (
@@ -727,7 +727,7 @@ export function History() {
               const rowKey = `${entry.source}-${entry.id}-${entry.track.id}-${idx}`;
               const isPlayingRow = entry.track.id === currentTrackId;
               const isSelected = selectedRowKey === rowKey;
-              const isLiked = likedIds.has(entry.track.id) || entry.track.liked;
+              const isLiked = likedIds.has(entry.track.id);
               const qLabel = shortQuality(entry.track.quality_label);
               const gold = isLosslessGrade(entry.track.quality_label);
               return (

@@ -9,6 +9,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 import { DEMO_TRACKS } from "../lib/demo";
 import type { PlaylistDetail, PlaylistSummary } from "../lib/models";
 import { useLibraryStore } from "./library";
+import { usePlayerStore } from "./player";
 
 function setTauriEnv(on: boolean): void {
   const g = globalThis as unknown as { window?: Record<string, unknown> };
@@ -23,14 +24,17 @@ function setTauriEnv(on: boolean): void {
 interface Deferred<T> {
   promise: Promise<T>;
   resolve: (value: T) => void;
+  reject: (reason?: unknown) => void;
 }
 
 function deferred<T>(): Deferred<T> {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((res) => {
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
     resolve = res;
+    reject = rej;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 function playlist(id: number, name: string): PlaylistSummary {
@@ -46,11 +50,13 @@ function playlist(id: number, name: string): PlaylistSummary {
 }
 
 const initial = useLibraryStore.getState();
+const initialPlayer = usePlayerStore.getState();
 
 describe("library store · playlist load race (BUG-07)", () => {
   beforeEach(() => {
     invokeMock.mockReset();
     setTauriEnv(true);
+    usePlayerStore.setState({ ...initialPlayer }, true);
     useLibraryStore.setState({
       ...initial,
       authStatus: "logged_in",
@@ -117,5 +123,196 @@ describe("library store · playlist load race (BUG-07)", () => {
     expect(s.authStatus).toBe("logged_out");
     expect(s.playlistTracks).toEqual([]);
     expect(s.activePlaylistId).toBe(0);
+  });
+
+  it("toggleLike derives its direction from likedIds even when list/queue copies are stale", async () => {
+    const track = { ...DEMO_TRACKS[0]!, id: 77_001, title: "Stale Copy", liked: false };
+    usePlayerStore.setState({
+      ...initialPlayer,
+      currentTrack: track,
+      queue: [track],
+      originalQueue: [track],
+      likedIds: null,
+    });
+    useLibraryStore.setState({
+      likedIds: new Set([track.id]),
+      playlistTracks: [track],
+      likedTracks: [{ ...track, liked: true }],
+      dailyTracks: [],
+      activePlaylistId: 0,
+    });
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "toggle_like") return Promise.resolve(false);
+      return Promise.resolve(null);
+    });
+
+    await useLibraryStore.getState().toggleLike(track.id);
+    const call = invokeMock.mock.calls.find(([cmd]) => cmd === "toggle_like");
+    expect(call?.[1]).toEqual({ trackId: track.id, liked: false });
+    const s = useLibraryStore.getState();
+    expect(s.likedIds.has(track.id)).toBe(false);
+    expect(s.likedTracks.some((t) => t.id === track.id)).toBe(false);
+    expect(usePlayerStore.getState().currentTrack.liked).toBe(false);
+  });
+
+  it("a stale player-state snapshot after a successful like cannot extinguish the heart", async () => {
+    const track = { ...DEMO_TRACKS[0]!, id: 77_002, title: "Fresh Like", liked: false };
+    usePlayerStore.setState({
+      ...initialPlayer,
+      currentTrack: track,
+      queue: [track],
+      originalQueue: [track],
+      likedIds: null,
+    });
+    useLibraryStore.setState({
+      likedIds: new Set<number>(),
+      dailyTracks: [track],
+      likedTracks: [],
+      playlistTracks: [],
+      activePlaylistId: 0,
+    });
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "toggle_like") return Promise.resolve(true);
+      return Promise.resolve(null);
+    });
+
+    await useLibraryStore.getState().toggleLike(track.id);
+    expect(useLibraryStore.getState().likedIds.has(track.id)).toBe(true);
+    expect(usePlayerStore.getState().currentTrack.liked).toBe(true);
+
+    // Heartbeat snapshot still carrying the pre-like flag from the Rust queue copy.
+    usePlayerStore.getState().applySnapshot({
+      playing: true,
+      position_ms: 5_000,
+      host_timestamp_ms: Date.now(),
+      duration_ms: track.duration_ms,
+      volume: 0.8,
+      mpv_loaded: true,
+      current_track: { ...track, liked: false },
+    });
+    const player = usePlayerStore.getState();
+    expect(player.currentTrack.liked).toBe(true);
+    expect(player.queue.find((t) => t.id === track.id)?.liked).toBe(true);
+  });
+
+  it("toggleLike rolls back both library and player mirrors when invoke rejects", async () => {
+    const track = { ...DEMO_TRACKS[0]!, id: 77_004, title: "Fail Like", liked: false };
+    usePlayerStore.setState({
+      ...initialPlayer,
+      currentTrack: track,
+      queue: [track],
+      originalQueue: [track],
+      likedIds: null,
+    });
+    useLibraryStore.setState({
+      likedIds: new Set<number>(),
+      dailyTracks: [track],
+      likedTracks: [],
+      playlistTracks: [],
+      activePlaylistId: 0,
+    });
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "toggle_like") return Promise.reject("network down");
+      return Promise.resolve(null);
+    });
+
+    await useLibraryStore.getState().toggleLike(track.id);
+    const s = useLibraryStore.getState();
+    expect(s.likedIds.has(track.id)).toBe(false);
+    expect(s.error).toContain("network down");
+    expect(usePlayerStore.getState().currentTrack.liked).toBe(false);
+    expect(usePlayerStore.getState().queue.find((t) => t.id === track.id)?.liked).toBe(false);
+  });
+
+  it("a late failure from an older toggle cannot roll back a newer click on the same track", async () => {
+    const track = { ...DEMO_TRACKS[0]!, id: 77_005, title: "Rapid", liked: false };
+    const first = deferred<boolean>();
+    const second = deferred<boolean>();
+    let calls = 0;
+    usePlayerStore.setState({
+      ...initialPlayer,
+      currentTrack: track,
+      queue: [track],
+      originalQueue: [track],
+      likedIds: null,
+    });
+    useLibraryStore.setState({
+      likedIds: new Set<number>(),
+      dailyTracks: [track],
+      likedTracks: [],
+      playlistTracks: [],
+      activePlaylistId: 0,
+    });
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "toggle_like") {
+        calls += 1;
+        return calls === 1 ? first.promise : second.promise;
+      }
+      return Promise.resolve(null);
+    });
+
+    const p1 = useLibraryStore.getState().toggleLike(track.id); // like
+    const p2 = useLibraryStore.getState().toggleLike(track.id); // unlike
+    expect(useLibraryStore.getState().likedIds.has(track.id)).toBe(false);
+    second.resolve(false);
+    await p2;
+    first.reject("timeout");
+    await p1;
+    const s = useLibraryStore.getState();
+    expect(s.likedIds.has(track.id)).toBe(false);
+    expect(usePlayerStore.getState().currentTrack.liked).toBe(false);
+  });
+
+  it("a stale liked-playlist detail response resolving after a like keeps the new track", async () => {
+    const likedPlaylist = {
+      ...playlist(500, "我喜欢的音乐"),
+      special_type: 5,
+      track_count: 1,
+    };
+    const trackA = { ...DEMO_TRACKS[0]!, id: 77_010, title: "Existing Liked", liked: false };
+    const trackB = { ...DEMO_TRACKS[1]!, id: 77_011, title: "Just Liked", liked: false };
+    const detailDeferred = deferred<PlaylistDetail>();
+    usePlayerStore.setState({
+      ...initialPlayer,
+      currentTrack: trackB,
+      queue: [trackB],
+      originalQueue: [trackB],
+      likedIds: null,
+    });
+    useLibraryStore.setState({
+      authStatus: "logged_in",
+      demoMode: false,
+      playlists: [likedPlaylist],
+      activePlaylistId: likedPlaylist.id,
+      playlistTracks: [],
+      dailyTracks: [trackB],
+      likedIds: new Set([trackA.id]),
+      likedTracks: [{ ...trackA, liked: true }],
+      error: null,
+    });
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "library_playlist_detail") return detailDeferred.promise;
+      if (cmd === "toggle_like") return Promise.resolve(true);
+      return Promise.resolve(null);
+    });
+
+    const loadPromise = useLibraryStore.getState().loadPlaylist(likedPlaylist.id);
+    await Promise.resolve();
+    await useLibraryStore.getState().toggleLike(trackB.id);
+    expect(useLibraryStore.getState().likedIds.has(trackB.id)).toBe(true);
+
+    // Cached server detail predates the like and does not contain trackB yet.
+    detailDeferred.resolve({
+      playlist: likedPlaylist,
+      tracks: [{ ...trackA, liked: false }],
+    });
+    await loadPromise;
+    const s = useLibraryStore.getState();
+    expect(s.likedIds.has(trackB.id)).toBe(true);
+    expect(s.likedTracks.map((t) => t.id)).toContain(trackB.id);
+    expect(s.playlistTracks.map((t) => t.id)).toContain(trackB.id);
+    expect(s.likedTracks.every((t) => t.liked)).toBe(true);
+    expect(s.likedTracks.find((t) => t.id === trackA.id)?.liked).toBe(true);
+    expect(usePlayerStore.getState().currentTrack.liked).toBe(true);
   });
 });

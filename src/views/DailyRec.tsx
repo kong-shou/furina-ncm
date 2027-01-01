@@ -35,6 +35,7 @@ function shortQuality(label: string): string {
 
 export function DailyRec() {
   const dailyTracks = useLibraryStore((s) => s.dailyTracks);
+  const likedIds = useLibraryStore((s) => s.likedIds);
   const playlists = useLibraryStore((s) => s.playlists);
   const likedTracks = useLibraryStore((s) => s.likedTracks);
   const demoMode = useLibraryStore((s) => s.demoMode);
@@ -427,6 +428,7 @@ export function DailyRec() {
               const selected = batchMode ? checkedIds.has(track.id) : selectedTrackId === track.id;
               const gold = isLosslessGrade(track.quality_label);
               const dlState = getTrackDownloadStatus(track.id, downloadStatusMap);
+              const liked = likedIds.has(track.id);
               return (
                 <div
                   key={track.id}
@@ -531,15 +533,15 @@ export function DailyRec() {
                     <button
                       type="button"
                       className={styles.heartBtn}
-                      data-liked={track.liked ? "true" : "false"}
-                      aria-label={track.liked ? "取消喜欢" : "喜欢"}
-                      aria-pressed={track.liked}
+                      data-liked={liked ? "true" : "false"}
+                      aria-label={liked ? "取消喜欢" : "喜欢"}
+                      aria-pressed={liked}
                       onClick={(event) => {
                         event.stopPropagation();
                         void toggleLike(track.id);
                       }}
                     >
-                      {track.liked ? "♥" : "♡"}
+                      {liked ? "♥" : "♡"}
                     </button>
                     <button
                       type="button"

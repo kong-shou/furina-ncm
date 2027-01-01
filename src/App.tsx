@@ -519,11 +519,7 @@ export function App() {
         });
         const offQueue = await listen<PlayerQueueSnapshot>("furina://queue-updated", (event) => {
           if (event.payload?.queue) {
-            usePlayerStore.setState((prev) => ({
-              queue: event.payload.queue,
-              queueKind: event.payload.queue_kind ?? prev.queueKind,
-              mode: event.payload.mode ?? prev.mode,
-            }));
+            usePlayerStore.getState().applyQueueSnapshot(event.payload);
           }
         });
         const offLyric = await listen<LyricUpdatedEvent>("furina://lyric-updated", (event) => {

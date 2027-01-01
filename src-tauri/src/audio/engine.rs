@@ -1249,6 +1249,27 @@ impl PlayerEngine {
             .and_then(|c| c.machine.current_track.clone())
     }
 
+    /// Keep the in-memory playback mirror (current track + both queues) in sync after
+    /// the library confirms a like/unlike. Without this, periodic `player-state` /
+    /// `queue-updated` snapshots keep carrying the stale `liked` value captured when
+    /// the track entered the queue and revert the frontend's optimistic heart state.
+    /// Returns the fresh snapshot plus whether any live copy actually changed.
+    pub fn set_track_liked(&self, track_id: u64, liked: bool) -> (PlayerSnapshot, bool) {
+        let now = now_ms();
+        let Ok(mut core) = self.core.lock() else {
+            return (self.fallback_snapshot(), false);
+        };
+        let mut changed = core.queue.set_track_liked(track_id, liked);
+        if let Some(track) = core.machine.current_track.as_mut() {
+            if track.id == track_id && track.liked != liked {
+                track.liked = liked;
+                changed = true;
+            }
+        }
+        let snapshot = snapshot_from(&core, now, self.mpv_loaded());
+        (snapshot, changed)
+    }
+
     pub fn queue_snapshot(&self) -> PlayerQueueSnapshot {
         self.core
             .lock()
@@ -2132,6 +2153,39 @@ mod tests {
             liked: false,
             fee: 0,
         }
+    }
+
+    #[test]
+    fn set_track_liked_updates_current_track_and_both_queues() {
+        let engine = PlayerEngine::new();
+        let t = 30_000_000;
+        engine.play_tracks_at(vec![track(1, 100_000), track(2, 100_000)], 0, t);
+
+        let (snap, changed) = engine.set_track_liked(1, true);
+        assert!(changed);
+        assert!(snap.current_track.as_ref().unwrap().liked);
+        let q = engine.queue_snapshot();
+        assert!(q.queue.iter().find(|x| x.id == 1).unwrap().liked);
+        assert!(!q.queue.iter().find(|x| x.id == 2).unwrap().liked);
+        // Repeating the same value must not report a change.
+        let (_, unchanged) = engine.set_track_liked(1, true);
+        assert!(!unchanged);
+
+        // A queued (not current) track is updated in the mirror too, so advancing
+        // playback keeps the correct liked flag.
+        let (snap2, changed2) = engine.set_track_liked(2, true);
+        assert!(changed2);
+        assert_eq!(snap2.current_track.as_ref().unwrap().id, 1);
+        let next = engine.next_track_at(t + 1_000);
+        assert_eq!(next.current_track.as_ref().unwrap().id, 2);
+        assert!(next.current_track.as_ref().unwrap().liked);
+
+        // Heart-mode queue copies are kept in sync as well.
+        engine.play_heart_at(vec![track(7, 60_000)], Some(7), t + 2_000);
+        let (heart_snap, changed3) = engine.set_track_liked(7, true);
+        assert!(changed3);
+        assert!(heart_snap.current_track.as_ref().unwrap().liked);
+        assert!(engine.queue_snapshot().queue[0].liked);
     }
 
     #[test]

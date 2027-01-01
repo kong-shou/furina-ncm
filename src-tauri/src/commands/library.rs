@@ -140,7 +140,9 @@ pub async fn daily_recommend(
 
 #[tauri::command]
 pub async fn toggle_like(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
+    engine: State<'_, Arc<PlayerEngine>>,
     track_id: u64,
     liked: bool,
 ) -> Result<bool, String> {
@@ -148,7 +150,20 @@ pub async fn toggle_like(
         return Err("未登录，无法同步红心".to_string());
     }
     let result = music::like_track(&state.api, track_id, liked).await?;
-    let _ = state.db.set_track_liked(track_id, result);
+    if let Err(err) = state.db.set_track_liked(track_id, result) {
+        eprintln!("[library] set_track_liked({track_id}, {result}) failed: {err}");
+    }
+    // Keep the live playback mirror (current track + normal/heart queues) in sync
+    // with the confirmed like state. Otherwise the periodic `player-state` /
+    // `queue-updated` snapshots keep carrying the old `liked` value and flip the
+    // freshly lit heart back off in the UI even though the like was persisted.
+    let (snapshot, changed) = engine.set_track_liked(track_id, result);
+    if changed {
+        crate::commands::player::emit_player_state(&app, &snapshot);
+        let queue_snapshot = engine.queue_snapshot();
+        let _ = app.emit("furina://queue-updated", &queue_snapshot);
+        crate::commands::player::save_player_memory(&app, &engine);
+    }
     Ok(result)
 }
 

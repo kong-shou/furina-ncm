@@ -204,6 +204,27 @@ export function computeVolumeFromPointerY(
   return Math.round(Math.min(1, Math.max(0, raw)) * 100) / 100;
 }
 
+/** Map horizontal pointer X coordinate inside a seek progress track to clamped `[0, durationMs]`. */
+export function computeSeekPositionMs(
+  clientX: number,
+  trackLeft: number,
+  trackWidth: number,
+  durationMs: number
+): number {
+  if (
+    !Number.isFinite(clientX) ||
+    !Number.isFinite(trackLeft) ||
+    !Number.isFinite(trackWidth) ||
+    !Number.isFinite(durationMs) ||
+    trackWidth <= 0 ||
+    durationMs <= 0
+  ) {
+    return 0;
+  }
+  const ratio = Math.min(1, Math.max(0, (clientX - trackLeft) / trackWidth));
+  return Math.round(ratio * durationMs);
+}
+
 /** Adjust normalized `[0, 1]` volume by mouse wheel delta (scroll up = louder, scroll down = quieter). */
 export function stepVolumeByWheel(current: number, deltaY: number, step = 0.04): number {
   const base = Number.isFinite(current) ? Math.min(1, Math.max(0, current)) : 0;

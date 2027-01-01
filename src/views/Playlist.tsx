@@ -63,6 +63,7 @@ export function Playlist({ mode }: PlaylistProps) {
   const activePlaylistId = useLibraryStore((s) => s.activePlaylistId);
   const playlistTracks = useLibraryStore((s) => s.playlistTracks);
   const likedTracks = useLibraryStore((s) => s.likedTracks);
+  const likedIds = useLibraryStore((s) => s.likedIds);
   const demoMode = useLibraryStore((s) => s.demoMode);
   const authStatus = useLibraryStore((s) => s.authStatus);
   const openLoginModal = useLibraryStore((s) => s.openLoginModal);
@@ -170,10 +171,10 @@ export function Playlist({ mode }: PlaylistProps) {
   const likedViewTracks = useMemo<Track[]>(() => {
     if (demoMode || !remoteLikedPlaylist) return likedTracks;
     if (activePlaylistId === remoteLikedPlaylist.id) {
-      return playlistTracks.filter((t) => t.liked);
+      return playlistTracks.filter((t) => likedIds.has(t.id));
     }
     return likedTracks;
-  }, [demoMode, remoteLikedPlaylist, activePlaylistId, playlistTracks, likedTracks]);
+  }, [demoMode, remoteLikedPlaylist, activePlaylistId, playlistTracks, likedTracks, likedIds]);
 
   const activePlaylist = useMemo(
     () => playlists.find((p) => p.id === activePlaylistId) ?? playlists[0],
@@ -892,6 +893,7 @@ export function Playlist({ mode }: PlaylistProps) {
               const selected = batchMode ? checkedIds.has(track.id) : selectedTrackId === track.id;
               const gold = isLosslessGrade(track.quality_label);
               const dlState = getTrackDownloadStatus(track.id, downloadStatusMap);
+              const liked = likedIds.has(track.id);
               return (
                 <div
                   key={track.id}
@@ -1015,15 +1017,15 @@ export function Playlist({ mode }: PlaylistProps) {
                     <button
                       type="button"
                       className={styles.heartBtn}
-                      data-liked={track.liked ? "true" : "false"}
-                      aria-label={track.liked ? "取消喜欢" : "喜欢"}
-                      aria-pressed={track.liked}
+                      data-liked={liked ? "true" : "false"}
+                      aria-label={liked ? "取消喜欢" : "喜欢"}
+                      aria-pressed={liked}
                       onClick={(event) => {
                         event.stopPropagation();
                         void toggleLike(track.id);
                       }}
                     >
-                      {track.liked ? "♥" : "♡"}
+                      {liked ? "♥" : "♡"}
                     </button>
                   </span>
                 </div>

@@ -44,6 +44,7 @@ import { isSpatialMotionDisabled, MOTION_DURATIONS } from "../lib/motion";
 import {
   IMMERSIVE_TIMINGS,
   computePlayerBarItemFlip,
+  computeSeekPositionMs,
   computeVolumeFromPointerY,
   registerImmersiveAnchor,
   setWindowFullscreen,
@@ -261,11 +262,13 @@ export function PlayerBar() {
   const heartSourceNote = usePlayerStore((s) => s.heartSourceNote);
 
   const toggleLike = useLibraryStore((s) => s.toggleLike);
+  const likedIds = useLibraryStore((s) => s.likedIds);
   const likedTracks = useLibraryStore((s) => s.likedTracks);
   const playlists = useLibraryStore((s) => s.playlists);
   const dailyTracks = useLibraryStore((s) => s.dailyTracks);
   const authStatus = useLibraryStore((s) => s.authStatus);
   const openLoginModal = useLibraryStore((s) => s.openLoginModal);
+  const currentLiked = currentTrack.id > 0 && likedIds.has(currentTrack.id);
 
   const visualStyle = useUiStore((s) => s.visualStyle);
   const motion = useUiStore((s) => s.motion);
@@ -320,6 +323,7 @@ export function PlayerBar() {
   const [signalOpen, setSignalOpen] = useState(false);
   const [diagOpen, setDiagOpen] = useState(false);
   const [isSeeking, setIsSeeking] = useState(false);
+  const [dragPositionMs, setDragPositionMs] = useState<number | null>(null);
   const [barHovered, setBarHovered] = useState(false);
   const [inputFocusedInBar, setInputFocusedInBar] = useState(false);
   const [signalLoading, setSignalLoading] = useState(false);
@@ -388,6 +392,15 @@ export function PlayerBar() {
   const progressRef = useRef<HTMLDivElement | null>(null);
   const trackWidthRef = useRef(0);
   const lastSecRef = useRef(-1);
+  const lastRatioStrRef = useRef("");
+  const lastKnobStrRef = useRef("");
+  const lastPaintedPosRef = useRef(0);
+  const dragPointerIdRef = useRef<number | null>(null);
+  const dragPosMsRef = useRef<number | null>(null);
+  const suppressSeekClickRef = useRef(false);
+  const suppressSeekClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const paintFromStoreRef = useRef<((force?: boolean) => boolean) | null>(null);
+  const wakeProgressRef = useRef<(() => void) | null>(null);
   const earlierVolumeRef = useRef(0.72);
   const trackId = currentTrack.id;
 
@@ -716,12 +729,21 @@ export function PlayerBar() {
     }
   }, []);
 
+  const clearSuppressSeekClick = useCallback(() => {
+    suppressSeekClickRef.current = false;
+    if (suppressSeekClickTimerRef.current !== null) {
+      clearTimeout(suppressSeekClickTimerRef.current);
+      suppressSeekClickTimerRef.current = null;
+    }
+  }, []);
+
   useEffect(() => {
     return () => {
       clearVolumeHoverTimer();
+      clearSuppressSeekClick();
       if (heartNoticeTimerRef.current) clearTimeout(heartNoticeTimerRef.current);
     };
-  }, [clearVolumeHoverTimer]);
+  }, [clearVolumeHoverTimer, clearSuppressSeekClick]);
 
   const closeVolumePopover = useCallback(() => {
     clearVolumeHoverTimer();
@@ -810,10 +832,57 @@ export function PlayerBar() {
     return () => cancelAnimationFrame(raf);
   }, [queueOpen, trackId, mode]);
 
-  useEffect(() => {
-    let lastRatioStr = "";
-    let lastKnobStr = "";
+  const applyProgressPaint = useCallback((pos: number, durMs: number, force = false) => {
+    const clampedPos = durMs > 0 ? Math.min(durMs, Math.max(0, pos)) : Math.max(0, pos);
+    lastPaintedPosRef.current = clampedPos;
+    const ratio = durMs > 0 ? Math.min(1, Math.max(0, clampedPos / durMs)) : 0;
+    const ratioStr = ratio.toFixed(4);
+    if (fillRef.current && (force || ratioStr !== lastRatioStrRef.current)) {
+      lastRatioStrRef.current = ratioStr;
+      fillRef.current.style.transform = `scaleX(${ratioStr})`;
+    }
+    if (knobRef.current) {
+      const w = progressRef.current?.clientWidth || trackWidthRef.current || 0;
+      if (w > 0) {
+        const knobStr = (ratio * w).toFixed(1);
+        if (force || knobStr !== lastKnobStrRef.current) {
+          lastKnobStrRef.current = knobStr;
+          knobRef.current.style.transform = `translate3d(${knobStr}px, 0, 0)`;
+        }
+      }
+    }
+    const sec = Math.floor(clampedPos / 1000);
+    if (force || sec !== lastSecRef.current) {
+      lastSecRef.current = sec;
+      if (curTimeRef.current) curTimeRef.current.textContent = formatDuration(clampedPos);
+      if (progressRef.current) {
+        progressRef.current.setAttribute("aria-valuenow", String(Math.round(clampedPos)));
+      }
+    }
+  }, []);
 
+  const resetSeekDragState = useCallback(() => {
+    dragPointerIdRef.current = null;
+    dragPosMsRef.current = null;
+    setIsSeeking(false);
+    setDragPositionMs(null);
+  }, []);
+
+  useEffect(() => {
+    if (dragPointerIdRef.current === null) return;
+    const pointerId = dragPointerIdRef.current;
+    const el = progressRef.current;
+    try {
+      if (el?.hasPointerCapture?.(pointerId)) {
+        el.releasePointerCapture(pointerId);
+      }
+    } catch {
+      // ignore if capture is already released
+    }
+    resetSeekDragState();
+  }, [trackId, resetSeekDragState]);
+
+  useEffect(() => {
     const syncTrackWidth = () => {
       if (progressRef.current) {
         trackWidthRef.current = progressRef.current.clientWidth;
@@ -821,8 +890,15 @@ export function PlayerBar() {
     };
     syncTrackWidth();
 
-    const paint = () => {
+    const paint = (force = false) => {
       const s = usePlayerStore.getState();
+      // 拖动预览期间忽略 store 的 timeupdate 回写，防止进度条与时间文字抖动
+      if (dragPosMsRef.current !== null) {
+        if (force) {
+          applyProgressPaint(dragPosMsRef.current, s.durationMs, true);
+        }
+        return false;
+      }
       const pos = interpolatePositionMs(
         {
           playing: s.playing,
@@ -833,50 +909,35 @@ export function PlayerBar() {
         },
         Date.now()
       );
-      const ratio = s.durationMs > 0 ? Math.min(1, Math.max(0, pos / s.durationMs)) : 0;
-      const ratioStr = ratio.toFixed(4);
-      if (fillRef.current && ratioStr !== lastRatioStr) {
-        lastRatioStr = ratioStr;
-        fillRef.current.style.transform = `scaleX(${ratioStr})`;
-      }
-      if (knobRef.current) {
-        const w = trackWidthRef.current || progressRef.current?.clientWidth || 0;
-        if (w > 0) {
-          const knobStr = (ratio * w).toFixed(1);
-          if (knobStr !== lastKnobStr) {
-            lastKnobStr = knobStr;
-            knobRef.current.style.transform = `translate3d(${knobStr}px, 0, 0)`;
-          }
-        }
-      }
-      const sec = Math.floor(pos / 1000);
-      if (sec !== lastSecRef.current) {
-        lastSecRef.current = sec;
-        if (curTimeRef.current) curTimeRef.current.textContent = formatDuration(pos);
-        if (progressRef.current) {
-          progressRef.current.setAttribute("aria-valuenow", String(Math.round(pos)));
-        }
-      }
+      applyProgressPaint(pos, s.durationMs, force);
       return s.playing && !document.hidden;
     };
 
     // Progress track moves < 0.3px/frame; 20fps on consolidated rAF stays crisp while minimizing CPU.
-    // Immediate seeks/drags still paint synchronously via store subscription below.
+    // Immediate seeks/drags still paint synchronously via direct handlers & store subscription below.
     const rafTask = registerRafTask(() => paint(), { maxFps: 20 });
+    paintFromStoreRef.current = paint;
+    wakeProgressRef.current = () => {
+      if (usePlayerStore.getState().playing && !document.hidden && dragPosMsRef.current === null) {
+        rafTask.wake();
+      }
+    };
 
     let ro: ResizeObserver | null = null;
     if (progressRef.current && typeof ResizeObserver !== "undefined") {
       ro = new ResizeObserver(() => {
         syncTrackWidth();
-        lastKnobStr = "";
-        paint();
+        lastKnobStrRef.current = "";
+        paint(dragPosMsRef.current !== null);
       });
       ro.observe(progressRef.current);
     }
 
     lastSecRef.current = -1;
-    paint();
-    if (playing && !document.hidden) {
+    lastRatioStrRef.current = "";
+    lastKnobStrRef.current = "";
+    paint(true);
+    if (playing && !document.hidden && dragPosMsRef.current === null) {
       rafTask.wake();
     }
 
@@ -888,6 +949,7 @@ export function PlayerBar() {
         state.durationMs !== prev.durationMs ||
         state.playbackRate !== prev.playbackRate
       ) {
+        if (dragPosMsRef.current !== null) return;
         paint();
         if (state.playing && !document.hidden) {
           rafTask.wake();
@@ -896,7 +958,7 @@ export function PlayerBar() {
     });
 
     const onVisibility = () => {
-      if (!document.hidden) {
+      if (!document.hidden && dragPosMsRef.current === null) {
         paint();
         if (usePlayerStore.getState().playing) rafTask.wake();
       }
@@ -907,18 +969,115 @@ export function PlayerBar() {
       unsubProgress();
       ro?.disconnect();
       rafTask.dispose();
+      paintFromStoreRef.current = null;
+      wakeProgressRef.current = null;
     };
-  }, [playing, trackId, durationMs, playbackRate, isFlat]);
+  }, [playing, trackId, durationMs, playbackRate, isFlat, applyProgressPaint]);
 
   useEffect(() => {
     if (volume > 0.02) earlierVolumeRef.current = volume;
   }, [volume]);
 
-  const handleSeekClick = (event: MouseEvent<HTMLDivElement>) => {
+  const resolveSeekPositionFromPointer = (el: HTMLDivElement, clientX: number, durMs: number) => {
+    const rect = el.getBoundingClientRect();
+    return computeSeekPositionMs(clientX, rect.left, rect.width, durMs);
+  };
+
+  const releaseTrackPointerCapture = (el: HTMLDivElement, pointerId: number) => {
+    try {
+      if (el.hasPointerCapture?.(pointerId)) {
+        el.releasePointerCapture(pointerId);
+      }
+    } catch {
+      // ignore if capture is already released or unsupported
+    }
+  };
+
+  const handleSeekPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    const s = usePlayerStore.getState();
+    const durMs = s.durationMs;
+    if (s.currentTrack.id <= 0 || durMs <= 0) return;
     const rect = event.currentTarget.getBoundingClientRect();
-    if (rect.width <= 0 || durationMs <= 0) return;
-    const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
-    void seekTo(Math.round(ratio * durationMs));
+    if (rect.width <= 0) return;
+    event.preventDefault();
+    clearSuppressSeekClick();
+    try {
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+    } catch {
+      // ignore synthetic events without active pointer id
+    }
+    const previewPos = computeSeekPositionMs(event.clientX, rect.left, rect.width, durMs);
+    dragPointerIdRef.current = event.pointerId;
+    dragPosMsRef.current = previewPos;
+    setIsSeeking(true);
+    setDragPositionMs(previewPos);
+    applyProgressPaint(previewPos, durMs, true);
+  };
+
+  const handleSeekPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (dragPointerIdRef.current !== event.pointerId) return;
+    const durMs = usePlayerStore.getState().durationMs;
+    if (durMs <= 0) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const previewPos = computeSeekPositionMs(event.clientX, rect.left, rect.width, durMs);
+    dragPosMsRef.current = previewPos;
+    setDragPositionMs((prev) => (prev === previewPos ? prev : previewPos));
+    applyProgressPaint(previewPos, durMs, false);
+  };
+
+  const finishSeekDrag = (event: ReactPointerEvent<HTMLDivElement>, commit: boolean) => {
+    if (dragPointerIdRef.current !== event.pointerId) return;
+    const durMs = usePlayerStore.getState().durationMs;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const fallbackPos = dragPosMsRef.current ?? 0;
+    const finalPos =
+      commit && rect.width > 0 && durMs > 0
+        ? computeSeekPositionMs(event.clientX, rect.left, rect.width, durMs)
+        : fallbackPos;
+    releaseTrackPointerCapture(event.currentTarget, event.pointerId);
+    resetSeekDragState();
+    if (commit && durMs > 0) {
+      clearSuppressSeekClick();
+      suppressSeekClickRef.current = true;
+      suppressSeekClickTimerRef.current = setTimeout(() => {
+        suppressSeekClickTimerRef.current = null;
+        suppressSeekClickRef.current = false;
+      }, 0);
+      applyProgressPaint(finalPos, durMs, true);
+      void seekTo(finalPos);
+    } else {
+      paintFromStoreRef.current?.(true);
+    }
+    wakeProgressRef.current?.();
+  };
+
+  const handleSeekPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+    finishSeekDrag(event, true);
+  };
+
+  const handleSeekPointerCancel = (event: ReactPointerEvent<HTMLDivElement>) => {
+    finishSeekDrag(event, false);
+  };
+
+  const handleSeekLostPointerCapture = (event: ReactPointerEvent<HTMLDivElement>) => {
+    finishSeekDrag(event, false);
+  };
+
+  const handleSeekClick = (event: MouseEvent<HTMLDivElement>) => {
+    if (suppressSeekClickRef.current) {
+      clearSuppressSeekClick();
+      return;
+    }
+    const s = usePlayerStore.getState();
+    const durMs = s.durationMs;
+    if (s.currentTrack.id <= 0 || durMs <= 0) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const pos = resolveSeekPositionFromPointer(event.currentTarget, event.clientX, durMs);
+    applyProgressPaint(pos, durMs, true);
+    void seekTo(pos);
   };
 
   const handleSeekKey = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -1265,13 +1424,13 @@ export function PlayerBar() {
           type="button"
           className={styles.heartBtn}
           disabled={!hasTrack}
-          data-liked={currentTrack.liked ? "true" : "false"}
-          aria-label={currentTrack.liked ? "取消喜欢" : "喜欢"}
-          aria-pressed={currentTrack.liked}
-          title={currentTrack.liked ? "取消喜欢" : "喜欢当前曲目"}
+          data-liked={currentLiked ? "true" : "false"}
+          aria-label={currentLiked ? "取消喜欢" : "喜欢"}
+          aria-pressed={currentLiked}
+          title={currentLiked ? "取消喜欢" : "喜欢当前曲目"}
           onClick={() => hasTrack && void toggleLike(currentTrack.id)}
         >
-          <IconHeart filled={currentTrack.liked} />
+          <IconHeart filled={currentLiked} />
         </button>
       </div>
 
@@ -1331,13 +1490,13 @@ export function PlayerBar() {
               type="button"
               className={styles.heartBtn}
               disabled={!hasTrack}
-              data-liked={currentTrack.liked ? "true" : "false"}
-              aria-label={currentTrack.liked ? "取消喜欢" : "喜欢"}
-              aria-pressed={currentTrack.liked}
-              title={currentTrack.liked ? "取消喜欢" : "喜欢当前曲目"}
+              data-liked={currentLiked ? "true" : "false"}
+              aria-label={currentLiked ? "取消喜欢" : "喜欢"}
+              aria-pressed={currentLiked}
+              title={currentLiked ? "取消喜欢" : "喜欢当前曲目"}
               onClick={() => hasTrack && void toggleLike(currentTrack.id)}
             >
-              <IconHeart filled={currentTrack.liked} />
+              <IconHeart filled={currentLiked} />
             </button>
           ) : (
             <button
@@ -1359,7 +1518,7 @@ export function PlayerBar() {
 
         <div ref={progressRowRef} className={styles.progressRow}>
           <span ref={curTimeRef} className={styles.time}>
-            00:00
+            {formatDuration(dragPositionMs ?? lastPaintedPosRef.current)}
           </span>
           <div className={styles.progressTrackWrap}>
             {showBarSpectrum ? <PlayerBarSpectrum /> : null}
@@ -1370,14 +1529,15 @@ export function PlayerBar() {
               data-dragging={isSeeking ? "true" : "false"}
               role="slider"
               tabIndex={0}
-              aria-label="播放进度（点击或左右方向键跳转）"
+              aria-label="播放进度（拖动、点击或左右方向键跳转）"
               aria-valuemin={0}
               aria-valuemax={durationMs}
-              aria-valuenow={0}
-              onPointerDown={() => setIsSeeking(true)}
-              onPointerUp={() => setIsSeeking(false)}
-              onPointerCancel={() => setIsSeeking(false)}
-              onPointerLeave={() => setIsSeeking(false)}
+              aria-valuenow={Math.round(dragPositionMs ?? lastPaintedPosRef.current)}
+              onPointerDown={handleSeekPointerDown}
+              onPointerMove={handleSeekPointerMove}
+              onPointerUp={handleSeekPointerUp}
+              onPointerCancel={handleSeekPointerCancel}
+              onLostPointerCapture={handleSeekLostPointerCapture}
               onClick={handleSeekClick}
               onKeyDown={handleSeekKey}
             >

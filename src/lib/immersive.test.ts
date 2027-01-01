@@ -4,6 +4,7 @@ import {
   computeCoverFlipDelta,
   computeOriginPointFromRect,
   computePlayerBarItemFlip,
+  computeSeekPositionMs,
   computeTranslateOnlyFlip,
   computeVolumeFromPointerY,
   resolveEscapeAction,
@@ -231,5 +232,16 @@ describe("immersive · PlayerBar auto-hide rules & UI store lifecycle", () => {
     expect(stepVolumeByWheel(0.98, -100)).toBe(1);
     expect(stepVolumeByWheel(0.02, 100)).toBe(0);
     expect(stepVolumeByWheel(0.6, 0)).toBe(0.6);
+  });
+
+  it("maps horizontal seek progress pointer X within clamped [0, durationMs]", () => {
+    expect(computeSeekPositionMs(100, 100, 400, 200_000)).toBe(0);
+    expect(computeSeekPositionMs(300, 100, 400, 200_000)).toBe(100_000);
+    expect(computeSeekPositionMs(500, 100, 400, 200_000)).toBe(200_000);
+    expect(computeSeekPositionMs(-40, 100, 400, 200_000)).toBe(0);
+    expect(computeSeekPositionMs(999, 100, 400, 200_000)).toBe(200_000);
+    expect(computeSeekPositionMs(200, 100, 0, 200_000)).toBe(0);
+    expect(computeSeekPositionMs(200, 100, 400, 0)).toBe(0);
+    expect(computeSeekPositionMs(Number.NaN, 100, 400, 200_000)).toBe(0);
   });
 });

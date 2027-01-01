@@ -492,6 +492,13 @@
   height: 14px;
   cursor: pointer;
   outline: none;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.progressTrack[data-dragging="true"] {
+  cursor: grabbing;
 }
 
 .progressTrack[data-flat="true"] {
@@ -618,6 +625,14 @@
 
 .progressTrack[data-dragging="true"] .progressKnob {
   transform: translate3d(-50%, -50%, 0) scale(1.34);
+}
+
+.progressTrack[data-dragging="true"]::before,
+.progressTrack[data-dragging="true"] .progressFill,
+.progressTrack[data-dragging="true"] .knobAnchor,
+.progressTrack[data-dragging="true"] .progressKnob,
+.progressTrack[data-dragging="true"] .salonRider {
+  transition: none;
 }
 
 /* ---------- 右侧：沙龙伙伴 + 音量 + 双行音质徽标 + 播放列表 ---------- */

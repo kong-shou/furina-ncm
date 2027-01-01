@@ -112,6 +112,7 @@ export function Search() {
   const playQueue = usePlayerStore((s) => s.playQueue);
   const currentTrackId = usePlayerStore((s) => s.currentTrack.id);
   const toggleLike = useLibraryStore((s) => s.toggleLike);
+  const likedIds = useLibraryStore((s) => s.likedIds);
   const loadPlaylist = useLibraryStore((s) => s.loadPlaylist);
   const openArtist = useUiStore((s) => s.openArtist);
   const openAlbum = useUiStore((s) => s.openAlbum);
@@ -683,6 +684,7 @@ export function Search() {
                   const selected = track.id === selectedSongId;
                   const gold = isLosslessGrade(track.quality_label);
                   const dlState = getTrackDownloadStatus(track.id, downloadStatusMap);
+                  const isLiked = likedIds.has(track.id);
                   return (
                     <div
                       key={track.id}
@@ -745,15 +747,15 @@ export function Search() {
                       <button
                         type="button"
                         className={styles.heartBtn}
-                        data-liked={track.liked ? "true" : "false"}
-                        aria-label={track.liked ? "取消喜欢" : "喜欢"}
-                        aria-pressed={track.liked}
+                        data-liked={isLiked ? "true" : "false"}
+                        aria-label={isLiked ? "取消喜欢" : "喜欢"}
+                        aria-pressed={isLiked}
                         onClick={(event) => {
                           event.stopPropagation();
                           void toggleLike(track.id);
                         }}
                       >
-                        {track.liked ? "♥" : "♡"}
+                        {isLiked ? "♥" : "♡"}
                       </button>
                     </div>
                   );

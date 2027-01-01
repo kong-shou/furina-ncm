@@ -68,6 +68,12 @@ interface PlayerState {
   volume: number;
   playbackRate: number;
   currentTrack: Track;
+  /**
+   * Mirror of the library's `likedIds` — the single source of truth for every
+   * heart shown by the player. `null` means "not hydrated yet": incoming
+   * tracks keep whatever `liked` flag they arrived with.
+   */
+  likedIds: ReadonlySet<number> | null;
   /** Active queue mirror (shuffled when mode === "shuffle", original order otherwise). */
   queue: Track[];
   /** Original unshuffled queue backup (used in browser/demo preview mode). */
@@ -104,6 +110,8 @@ interface PlayerState {
   setQuality: (quality: QualityLevel) => Promise<void>;
   cycleQuality: () => Promise<void>;
   applySnapshot: (snap: PlayerSnapshot) => void;
+  applyQueueSnapshot: (snap: PlayerQueueSnapshot) => void;
+  setLikedIds: (ids: ReadonlySet<number> | null) => void;
   clearStreamError: () => void;
   syncTrackLike: (trackId: number, liked: boolean) => void;
 }
@@ -114,6 +122,29 @@ const INITIAL_TRACK = DESKTOP ? IDLE_TRACK : (DEMO_TRACKS[2] ?? DEMO_TRACKS[0]);
 function clampPosition(pos: number, duration: number): number {
   if (duration > 0) return Math.min(duration, Math.max(0, pos));
   return Math.max(0, pos);
+}
+
+/** Recompute a single track's `liked` flag from the library's likedIds overlay. */
+function overlayLiked(track: Track, likedIds: ReadonlySet<number> | null): Track {
+  if (!likedIds) return track;
+  const liked = likedIds.has(track.id);
+  return track.liked === liked ? track : { ...track, liked };
+}
+
+/** Recompute `liked` flags of a track list from likedIds, keeping references when unchanged. */
+function overlayLikedTracks(
+  tracks: Track[],
+  likedIds: ReadonlySet<number> | null
+): Track[] {
+  if (!likedIds) return tracks;
+  let changed = false;
+  const next = tracks.map((track) => {
+    const liked = likedIds.has(track.id);
+    if (track.liked === liked) return track;
+    changed = true;
+    return { ...track, liked };
+  });
+  return changed ? next : tracks;
 }
 
 function shuffleTracksKeepingCurrent(tracks: Track[], currentId: number): Track[] {
@@ -269,6 +300,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     volume: DESKTOP ? 0.85 : 0.72,
     playbackRate: 1.0,
     currentTrack: INITIAL_TRACK,
+    likedIds: null,
     queue: DESKTOP ? [] : DEMO_TRACKS,
     originalQueue: DESKTOP ? [] : DEMO_TRACKS,
     queueKind: "normal",
@@ -282,7 +314,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
 
     applySnapshot: (snap) => {
       const current = get().currentTrack;
-      const incoming = snap.current_track;
+      const incomingRaw = snap.current_track;
+      // The backend snapshot may carry a stale `liked` flag captured when the
+      // track entered the Rust queue; library likedIds is the truth.
+      const incoming = incomingRaw ? overlayLiked(incomingRaw, get().likedIds) : incomingRaw;
       const sameTrack =
         !incoming ||
         (incoming.id === current.id &&
@@ -341,6 +376,23 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       });
     },
 
+    applyQueueSnapshot: (queueSnap) => {
+      set((prev) => ({
+        queue: overlayLikedTracks(queueSnap.queue, prev.likedIds),
+        queueKind: queueSnap.queue_kind ?? prev.queueKind,
+        mode: queueSnap.mode ?? prev.mode,
+      }));
+    },
+
+    setLikedIds: (ids) => {
+      set((prev) => ({
+        likedIds: ids,
+        currentTrack: overlayLiked(prev.currentTrack, ids),
+        queue: overlayLikedTracks(prev.queue, ids),
+        originalQueue: overlayLikedTracks(prev.originalQueue, ids),
+      }));
+    },
+
     syncSleepTimerFromCore: async () => {
       if (!isTauri()) return;
       try {
@@ -359,7 +411,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         const queueSnap = await invoke<PlayerQueueSnapshot>("get_player_queue");
         if (queueSnap) {
           set((prev) => ({
-            queue: queueSnap.queue,
+            queue: overlayLikedTracks(queueSnap.queue, prev.likedIds),
             queueKind: queueSnap.queue_kind ?? prev.queueKind,
             mode: queueSnap.mode ?? prev.mode,
           }));
@@ -378,7 +430,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         ]);
         if (queueSnap) {
           set((prev) => ({
-            queue: queueSnap.queue.length > 0 ? queueSnap.queue : prev.queue,
+            queue:
+              queueSnap.queue.length > 0
+                ? overlayLikedTracks(queueSnap.queue, prev.likedIds)
+                : prev.queue,
             queueKind: queueSnap.queue_kind ?? prev.queueKind,
             mode: queueSnap.mode ?? prev.mode,
           }));
@@ -415,14 +470,15 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     selectTrack: async (track) => {
       if (track.id <= 0) return;
       const state = get();
+      const target = overlayLiked(track, state.likedIds);
       const inQueue = state.queue.some((t) => t.id === track.id);
-      const queue = inQueue ? state.queue : [track];
-      const originalQueue = inQueue ? state.originalQueue : [track];
+      const queue = inQueue ? state.queue : [target];
+      const originalQueue = inQueue ? state.originalQueue : [target];
       set({
-        currentTrack: track,
+        currentTrack: target,
         queue,
         originalQueue,
-        durationMs: track.duration_ms,
+        durationMs: target.duration_ms,
         positionMs: 0,
         hostTimestampMs: Date.now(),
         playing: true,
@@ -431,10 +487,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       });
       if (isTauri()) {
         try {
-          const snap = await invoke<PlayerSnapshot>("player_select_track", { track });
+          const snap = await invoke<PlayerSnapshot>("player_select_track", { track: target });
           get().applySnapshot(snap);
           if (!snap.mpv_loaded) {
-            void syncWebAudioForTrack(track);
+            void syncWebAudioForTrack(target);
           }
         } catch (err) {
           set({ playing: false, streamError: typeof err === "string" ? err : "无法启动曲目播放" });
@@ -445,16 +501,19 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     playQueue: async (tracks, startIndex = 0, kind = "normal") => {
       if (tracks.length === 0) return;
       const index = Math.min(Math.max(0, startIndex), tracks.length - 1);
-      const track = tracks[index];
+      // Entry point for every playback source (search, daily, album, artist,
+      // heart mode, private FM …): stamp the authoritative liked flag here.
+      const normalized = overlayLikedTracks(tracks, get().likedIds);
+      const track = normalized[index];
       if (!track || track.id <= 0) return;
       const curMode = get().mode;
       const nextQueue =
         !isTauri() && curMode === "shuffle"
-          ? shuffleTracksKeepingCurrent(tracks, track.id)
-          : tracks;
+          ? shuffleTracksKeepingCurrent(normalized, track.id)
+          : normalized;
       set((prev) => ({
         queue: nextQueue,
-        originalQueue: tracks,
+        originalQueue: normalized,
         queueKind: kind,
         heartSourceNote: kind === "heart" ? prev.heartSourceNote : null,
         currentTrack: track,
@@ -470,8 +529,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
           const snap = await invoke<PlayerSnapshot>(
             kind === "heart" ? "player_play_heart" : "player_play_tracks",
             kind === "heart"
-              ? { tracks, currentTrackId: track.id }
-              : { tracks, startIndex: index }
+              ? { tracks: normalized, currentTrackId: track.id }
+              : { tracks: normalized, startIndex: index }
           );
           get().applySnapshot(snap);
           await get().syncQueueFromCore();
@@ -489,7 +548,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       if (valid.length === 0) return 0;
       const before = get().queue;
       const existing = new Set(before.map((t) => t.id));
-      const fresh = valid.filter((t) => !existing.has(t.id));
+      const fresh = overlayLikedTracks(
+        valid.filter((t) => !existing.has(t.id)),
+        get().likedIds
+      );
       if (fresh.length === 0) return 0;
 
       if (isTauri()) {
@@ -499,7 +561,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
           });
           if (queueSnap) {
             set((prev) => ({
-              queue: queueSnap.queue,
+              queue: overlayLikedTracks(queueSnap.queue, prev.likedIds),
               queueKind: queueSnap.queue_kind ?? prev.queueKind,
               mode: queueSnap.mode ?? prev.mode,
             }));
@@ -847,12 +909,22 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     },
 
     syncTrackLike: (trackId, liked) => {
-      set((s) => ({
-        currentTrack:
-          s.currentTrack.id === trackId ? { ...s.currentTrack, liked } : s.currentTrack,
-        queue: s.queue.map((t) => (t.id === trackId ? { ...t, liked } : t)),
-        originalQueue: s.originalQueue.map((t) => (t.id === trackId ? { ...t, liked } : t)),
-      }));
+      set((s) => {
+        let likedIds = s.likedIds;
+        if (likedIds) {
+          const next = new Set(likedIds);
+          if (liked) next.add(trackId);
+          else next.delete(trackId);
+          likedIds = next;
+        }
+        return {
+          likedIds,
+          currentTrack:
+            s.currentTrack.id === trackId ? { ...s.currentTrack, liked } : s.currentTrack,
+          queue: s.queue.map((t) => (t.id === trackId ? { ...t, liked } : t)),
+          originalQueue: s.originalQueue.map((t) => (t.id === trackId ? { ...t, liked } : t)),
+        };
+      });
     },
   };
 });

@@ -418,6 +418,21 @@ impl PlayQueue {
         self.heart.set(heart_tracks, heart_cursor, mode);
         self.active = active;
     }
+
+    /// Update the cached `liked` flag of every copy of `track_id` in both queues.
+    /// Returns true when at least one stored track actually changed.
+    pub fn set_track_liked(&mut self, track_id: u64, liked: bool) -> bool {
+        let mut changed = false;
+        for q in [&mut self.normal, &mut self.heart] {
+            for t in q.tracks.iter_mut().filter(|t| t.id == track_id) {
+                if t.liked != liked {
+                    t.liked = liked;
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
 }
 
 fn slice_subqueue(q: &SubQueue, max_len: usize) -> (Vec<Track>, Option<usize>) {
@@ -461,6 +476,23 @@ mod tests {
 
     fn sample_tracks() -> Vec<Track> {
         vec![track(1, "A"), track(2, "B"), track(3, "C")]
+    }
+
+    #[test]
+    fn set_track_liked_updates_both_queues_and_reports_changes() {
+        let mut q = PlayQueue::new();
+        q.set_normal(sample_tracks(), Some(0));
+        q.set_heart(vec![track(2, "B"), track(3, "C")], Some(0));
+
+        assert!(q.set_track_liked(2, true));
+        assert!(q.normal.tracks[1].liked);
+        assert!(q.heart.tracks[0].liked);
+        assert!(!q.normal.tracks[0].liked);
+        // Same value again is a no-op so callers can skip re-emitting snapshots.
+        assert!(!q.set_track_liked(2, true));
+        assert!(q.set_track_liked(2, false));
+        assert!(!q.heart.tracks[0].liked);
+        assert!(!q.set_track_liked(99, true));
     }
 
     #[test]

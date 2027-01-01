@@ -1519,3 +1519,38 @@
   - Motion tiers: `calm` and OS `prefers-reduced-motion: reduce` suppress cover bounce (`transform=""`) and ripple (`opacity=0`) while bars still render; wave renders static frame.
   - `BUG-01` across all 4 themes at `pos=600&playing=1`: active line found, `wordsSplit=0`.
 - **Cleanup & boundaries**: `src-tauri\target\test-tmp` removed after tests; no `cargo build --release`, no install-dir exe overwrite, no `session.enc` access, no `git commit` / `git push`.
+
+---
+
+## PlayerBar 进度条拖动实时预览优化
+
+- **Date**: 2026-12-31
+- **状态**: done
+- **摘要**:
+  - 改造底部播放条进度条（`src/components/PlayerBar.tsx` / `PlayerBar.module.css`）为 Pointer Events（`onPointerDown` / `onPointerMove` / `onPointerUp` / `onPointerCancel` / `onLostPointerCapture`），支持鼠标左键与触摸拖动，并通过 `setPointerCapture` 在指针移出轨道范围时继续实时跟随。
+  - 新增本地预览状态与 ref（`dragPositionMs`、`dragPosMsRef`、`dragPointerIdRef`），拖动期间实时更新填充条（`scaleX`）、滑块/沙龙伙伴位置（`translate3d`）、当前时间文本及 `aria-valuenow`，并在 `paint()`、store 订阅回调和 `visibilitychange` 中忽略播放器 `timeupdate` / 快照回写，避免拖动抖动。
+  - 拖动结束（`pointerup`）时释放指针捕获并仅触发一次 `seekTo(finalPos)`；同时通过 `suppressSeekClickRef` 抑制松开后伴随的合成 `click` 防止二次 seek；`pointercancel` / `lostpointercapture` / 切歌（`trackId` 变化）时安全释放捕获并回退到当前 store 状态。
+  - 在 `PlayerBar.module.css` 为 `.progressTrack` 增加 `touch-action: none`、`user-select: none` 及 `cursor: grabbing`，并在 `data-dragging="true"` 时关闭 `::before`、`.progressFill`、`.knobAnchor`、`.progressKnob`、`.salonRider` 的 `transition`，确保零延迟跟手。
+  - 在 `src/lib/immersive.ts` 抽离纯函数 `computeSeekPositionMs(clientX, trackLeft, trackWidth, durationMs)` 并处理非有限值/零宽度边界，在 `src/lib/immersive.test.ts` 补充对应单元测试。
+  - **全屏/沉浸播放器覆盖确认**: 全项目仅在 `src/App.tsx:1096` 渲染单一 `<PlayerBar />` 实例；沉浸播放页与全屏模式共用该组件（通过 `.bar[data-immersive="true"] .progressRow` 切换布局），`src/components/LyricPanel.tsx` 无独立进度条或 `seekTo` / `role="slider"` 实现，已全部覆盖。
+- **验证**:
+  - `npx tsc --noEmit`: **exit 0 / 0 errors**（复跑通过，全仓类型检查清零）。注：此前首轮检查时出现的 `src/stores/library.race.test.ts(256,11): error TS2339: Property 'reject' does not exist on type 'Deferred<boolean>'.` 归属并发修改 `library.ts` / `player.ts` 的任务（`git diff` 显示其在 `2027-01-01 03:28:10` 修改该文件并补齐 `Deferred<T>.reject` 与 `deferred<T>()` 中的 `rej` 赋值，本任务未改动该测试文件）。
+  - `npm test`（`vitest run`）: **exit 0**，**31 test files passed (31) / 264 tests passed (264)**（耗时 1.77s；含 `src/lib/immersive.test.ts` 11 tests、`src/stores/library.race.test.ts` 7 tests 全部通过）。
+- **改动文件**:
+  - `src/components/PlayerBar.tsx`
+  - `src/components/PlayerBar.module.css`
+  - `src/lib/immersive.ts`
+  - `src/lib/immersive.test.ts`
+  - `DELIVERY.md`
+- **边界遵守**: 未修改 `src/stores/library.ts`、`src/stores/player.ts` 与 `src/stores/library.race.test.ts`（`git status` 中三者的改动均来自并发任务）。
+
+---
+
+## 2027-01-01 打包覆盖安装（likedIds 爱心修复 + 进度条拖动实时预览）
+
+- **质量门**: `pnpm exec tsc --noEmit` exit 0；`pnpm test` 31 test files / 264 tests passed；`pnpm tauri build --no-bundle` exit 0（前端 199 modules，Rust release 编译 4m 05s）；`scripts/build-installer.ps1 -SkipBuild` 生成 `installer\out\FurinaNCM-Setup-0.1.0-x64.exe`。
+- **Release 产物**: `src-tauri\target\release\furina-ncm.exe`，10,407,936 B，SHA-256 `a003de4bbd8ebee418557e0a5f95463a89f6153db2e1b8207e5b8c1da86089a2`。
+- **覆盖安装**: 结束旧 `furina-ncm.exe` 进程（仅 FurinaNCM）后，以 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /DIR="D:\Program Files\FurinaNCM"` 覆盖安装到 `D:\Program Files\FurinaNCM`，退出码 0；安装后 `furina-ncm.exe` 的 SHA-256 与 release 产物一致，`libmpv-2.dll`、`README.md`、`DELIVERY.md` 与仓库源文件 SHA-256 一致。
+- **数据无损**: 停旧进程后与安装完成后两次快照 `%APPDATA%\FurinaNCM`，逐文件（路径/大小/SHA-256/修改时间）零差异；`session.enc` 不读取内容，仅比对元数据。
+- **启动**: 静默安装后手动启动新版本，单进程存活、窗口 `FurinaNCM`、Responding=True。
+- **边界**: 未执行 git commit / push，未发布 GitHub。

@@ -275,4 +275,96 @@ describe("player store (demo fallback)", () => {
     expect(s.queue.map((t) => t.id)).toEqual([subset[0]!.id, subset[1]!.id, DEMO_TRACKS[4]!.id]);
     expect(s.currentTrack.id).toBe(subset[0]!.id);
   });
+
+  it("setLikedIds overlays liked flags on currentTrack, queue and originalQueue and stays in sync", async () => {
+    const tracks = DEMO_TRACKS.slice(0, 3).map((t) => ({ ...t, liked: false }));
+    await usePlayerStore.getState().playQueue(tracks, 1, "normal");
+    const target = usePlayerStore.getState().currentTrack;
+    expect(target.liked).toBe(false);
+
+    usePlayerStore.getState().setLikedIds(new Set([target.id]));
+    let s = usePlayerStore.getState();
+    expect(s.currentTrack.liked).toBe(true);
+    expect(s.queue.find((t) => t.id === target.id)?.liked).toBe(true);
+    expect(s.originalQueue.find((t) => t.id === target.id)?.liked).toBe(true);
+    expect(s.queue.find((t) => t.id !== target.id)?.liked).toBe(false);
+
+    // Liking another track and then unliking the current one updates every mirror.
+    const otherId = tracks.find((t) => t.id !== target.id)!.id;
+    usePlayerStore.getState().setLikedIds(new Set([target.id, otherId]));
+    expect(usePlayerStore.getState().queue.find((t) => t.id === otherId)?.liked).toBe(true);
+    usePlayerStore.getState().setLikedIds(new Set([otherId]));
+    s = usePlayerStore.getState();
+    expect(s.currentTrack.liked).toBe(false);
+    expect(s.queue.find((t) => t.id === otherId)?.liked).toBe(true);
+  });
+
+  it("playHeart stamps likedIds onto heart-mode tracks that arrive with liked=false", async () => {
+    const heartTracks = DEMO_TRACKS.slice(0, 4).map((t) => ({ ...t, liked: false }));
+    const likedId = heartTracks[2]!.id;
+    usePlayerStore.getState().setLikedIds(new Set([likedId]));
+    await usePlayerStore.getState().playHeart(heartTracks, likedId, "心动来源");
+    const s = usePlayerStore.getState();
+    expect(s.queueKind).toBe("heart");
+    expect(s.currentTrack.id).toBe(likedId);
+    expect(s.currentTrack.liked).toBe(true);
+    expect(s.queue.filter((t) => t.liked).map((t) => t.id)).toEqual([likedId]);
+    expect(s.originalQueue.filter((t) => t.liked).map((t) => t.id)).toEqual([likedId]);
+  });
+
+  it("playQueue and selectTrack derive liked flags from likedIds for every playback source", async () => {
+    const sourceTracks = DEMO_TRACKS.slice(4, 7).map((t) => ({ ...t, liked: false }));
+    const likedId = sourceTracks[1]!.id;
+    usePlayerStore.getState().setLikedIds(new Set([likedId]));
+
+    await usePlayerStore.getState().playQueue(sourceTracks, 0, "normal");
+    let s = usePlayerStore.getState();
+    expect(s.currentTrack.liked).toBe(false);
+    expect(s.queue.filter((t) => t.liked).map((t) => t.id)).toEqual([likedId]);
+
+    const fresh = { ...DEMO_TRACKS[8]!, id: 99_101, title: "From Search", liked: false };
+    usePlayerStore.getState().setLikedIds(new Set([likedId, fresh.id]));
+    await usePlayerStore.getState().selectTrack(fresh);
+    s = usePlayerStore.getState();
+    expect(s.currentTrack.id).toBe(fresh.id);
+    expect(s.currentTrack.liked).toBe(true);
+    expect(s.queue.find((t) => t.id === fresh.id)?.liked).toBe(true);
+  });
+
+  it("a stale liked=false snapshot cannot extinguish the heart of a liked current track", async () => {
+    const tracks = DEMO_TRACKS.slice(0, 2).map((t) => ({ ...t, liked: false }));
+    await usePlayerStore.getState().playQueue(tracks, 0, "normal");
+    const cur = usePlayerStore.getState().currentTrack;
+    usePlayerStore.getState().setLikedIds(new Set([cur.id]));
+    expect(usePlayerStore.getState().currentTrack.liked).toBe(true);
+
+    usePlayerStore.getState().applySnapshot({
+      playing: true,
+      position_ms: 12_345,
+      host_timestamp_ms: Date.now(),
+      duration_ms: cur.duration_ms,
+      volume: 0.8,
+      mpv_loaded: true,
+      current_track: { ...cur, liked: false },
+    });
+    const s = usePlayerStore.getState();
+    expect(s.currentTrack.id).toBe(cur.id);
+    expect(s.currentTrack.liked).toBe(true);
+    expect(s.positionMs).toBe(12_345);
+  });
+
+  it("applyQueueSnapshot recomputes queue hearts from likedIds", () => {
+    const tracks = DEMO_TRACKS.slice(0, 2).map((t) => ({ ...t, liked: false }));
+    const likedId = tracks[0]!.id;
+    usePlayerStore.getState().setLikedIds(new Set([likedId]));
+    usePlayerStore.getState().applyQueueSnapshot({
+      queue: tracks.map((t) => ({ ...t, liked: false })),
+      queue_kind: "normal",
+      mode: "shuffle",
+    });
+    const s = usePlayerStore.getState();
+    expect(s.queue.find((t) => t.id === likedId)?.liked).toBe(true);
+    expect(s.queue.find((t) => t.id !== likedId)?.liked).toBe(false);
+    expect(s.mode).toBe("shuffle");
+  });
 });

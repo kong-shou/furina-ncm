@@ -79,6 +79,7 @@ export function Artist({ id, seedName }: ArtistProps) {
   const playing = usePlayerStore((s) => s.playing);
   const playQueue = usePlayerStore((s) => s.playQueue);
   const toggleLike = useLibraryStore((s) => s.toggleLike);
+  const likedIds = useLibraryStore((s) => s.likedIds);
   const downloadTasks = useDownloadsStore((s) => s.tasks);
   const enqueue = useDownloadsStore((s) => s.enqueue);
 
@@ -383,6 +384,7 @@ export function Artist({ id, seedName }: ArtistProps) {
                   track.id,
                   buildDownloadStatusMap(downloadTasks)
                 );
+                const isLiked = likedIds.has(track.id);
                 return (
                   <div
                     key={track.id}
@@ -449,15 +451,15 @@ export function Artist({ id, seedName }: ArtistProps) {
                     <button
                       type="button"
                       className={styles.heartBtn}
-                      data-liked={track.liked ? "true" : "false"}
-                      aria-label={track.liked ? "取消喜欢" : "喜欢"}
-                      aria-pressed={track.liked}
+                      data-liked={isLiked ? "true" : "false"}
+                      aria-label={isLiked ? "取消喜欢" : "喜欢"}
+                      aria-pressed={isLiked}
                       onClick={(event) => {
                         event.stopPropagation();
                         void toggleLike(track.id);
                       }}
                     >
-                      {track.liked ? "♥" : "♡"}
+                      {isLiked ? "♥" : "♡"}
                     </button>
                   </div>
                 );
