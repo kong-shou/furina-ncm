@@ -276,79 +276,6 @@
   opacity: 1;
 }
 
-.sidebarFooter {
-  position: relative;
-  z-index: 2;
-  flex-shrink: 0;
-  padding-top: 8px;
-  display: flex;
-  justify-content: center;
-}
-
-.themeCapsule {
-  position: relative;
-  width: 100%;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 3px;
-  padding: 3px;
-  border-radius: var(--radius-pill);
-  background: var(--pill-bg);
-  border: 1px solid var(--border-subtle);
-}
-
-.themeIndicator {
-  position: absolute;
-  top: 0;
-  left: 0;
-  border-radius: var(--radius-pill);
-  background: var(--pill-active-bg);
-  box-shadow: 0 2px 10px color-mix(in srgb, var(--accent) 32%, transparent);
-  pointer-events: none;
-  z-index: 1;
-  will-change: transform;
-}
-
-.themeIndicator[data-ready="true"] {
-  transition:
-    transform var(--dur-indicator) var(--ease-water-spring),
-    width var(--dur-indicator) var(--ease-water-glide),
-    opacity var(--dur-micro) ease;
-}
-
-.themeBtn {
-  position: relative;
-  z-index: 2;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  padding: 6px 8px;
-  border: none;
-  border-radius: var(--radius-pill);
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-  cursor: pointer;
-  transition:
-    color var(--dur-ui) ease,
-    transform var(--dur-instant) var(--ease-water-flow);
-}
-
-.themeBtn:active {
-  transform: scale(var(--motion-press, 0.96));
-}
-
-.themeBtn:hover:not([data-active="true"]) {
-  color: var(--text-primary);
-}
-
-.themeBtn[data-active="true"] {
-  color: var(--pill-active-fg);
-}
-
 /* ---------- 极简顶栏 ---------- */
 
 .topbar {
@@ -575,28 +502,51 @@
 .arkheChip {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
-  padding: 4px 10px;
+  height: 28px;
+  padding: 0 10px;
+  flex-shrink: 0;
   border-radius: var(--radius-pill);
   border: 1px solid var(--gold-border);
   background: var(--gold-soft, var(--pill-bg));
   color: var(--text-primary);
+  font-family: inherit;
   font-size: 11px;
   font-weight: 700;
+  line-height: 1;
   white-space: nowrap;
   cursor: pointer;
   transition:
     border-color 140ms ease,
+    background-color 140ms ease,
+    color 140ms ease,
     transform 140ms var(--ease-water);
+}
+
+.arkheChip[data-style="ocean"] {
+  background: var(--pill-bg);
 }
 
 .arkheChip:hover {
   border-color: var(--accent);
+  background: var(--accent-soft);
   transform: translateY(-1px);
 }
 
+.arkheChip:active {
+  transform: scale(var(--motion-press, 0.96));
+}
+
 .arkheGlyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   color: var(--gold-trim);
+}
+
+.arkheChip[data-style="ocean"] .arkheGlyph {
+  color: var(--accent);
 }
 
 .avatarBtn {
@@ -671,7 +621,7 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  transform-origin: top right;
+  transform-origin: var(--popover-origin-x, 100%) var(--popover-origin-y, 0%);
   opacity: 1;
   transform: translate3d(0, 0, 0) scale(1);
   transition:
@@ -702,8 +652,8 @@
     scale(var(--motion-pop-scale, 0.965));
   pointer-events: none;
   transition:
-    opacity var(--dur-exit) var(--ease-water-exit),
-    transform var(--dur-exit) var(--ease-water-exit);
+    opacity var(--dur-exit-pop, var(--dur-exit)) var(--ease-water-exit),
+    transform var(--dur-exit-pop, var(--dur-exit)) var(--ease-water-exit);
 }
 
 .atmosTitle {

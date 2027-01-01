@@ -65,7 +65,12 @@ button {
     --dur-ui: 0ms;
     --dur-view: 0ms;
     --dur-modal: 0ms;
+    --dur-drawer: 0ms;
     --dur-exit: 0ms;
+    --dur-exit-pop: 0ms;
+    --dur-exit-drop: 0ms;
+    --dur-exit-modal: 0ms;
+    --dur-exit-drawer: 0ms;
     --dur-indicator: 0ms;
     --motion-view-shift: 0px;
     --motion-nav-shift: 0px;

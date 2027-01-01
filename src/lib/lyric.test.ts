@@ -68,6 +68,61 @@ describe("interpolatePositionMs", () => {
       )
     ).toBe(5000);
   });
+
+  it("freezes at the clamped position while loading=true (no wall-clock extrapolation)", () => {
+    const pos = interpolatePositionMs(
+      {
+        playing: true,
+        loading: true,
+        positionMs: 112_340,
+        hostTimestampMs: 10_000,
+        durationMs: 200_000,
+        playbackRate: 1.5,
+      },
+      99_000
+    );
+    expect(pos).toBe(112_340);
+
+    // Still clamped to [0, duration].
+    expect(
+      interpolatePositionMs(
+        { playing: true, loading: true, positionMs: -50, hostTimestampMs: 0, durationMs: 5000 },
+        10_000
+      )
+    ).toBe(0);
+    expect(
+      interpolatePositionMs(
+        { playing: true, loading: true, positionMs: 9000, hostTimestampMs: 0, durationMs: 5000 },
+        10_000
+      )
+    ).toBe(5000);
+  });
+
+  it("extrapolates normally with loading=false or when loading is omitted", () => {
+    expect(
+      interpolatePositionMs(
+        {
+          playing: true,
+          loading: false,
+          positionMs: 1000,
+          hostTimestampMs: 10_000,
+          durationMs: 60_000,
+        },
+        10_750
+      )
+    ).toBe(1750);
+    expect(
+      interpolatePositionMs(
+        {
+          playing: true,
+          positionMs: 1000,
+          hostTimestampMs: 10_000,
+          durationMs: 60_000,
+        },
+        10_750
+      )
+    ).toBe(1750);
+  });
 });
 
 describe("findActiveLineIndex", () => {

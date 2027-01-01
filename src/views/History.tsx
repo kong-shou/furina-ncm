@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlbumLink } from "../components/AlbumLink";
 import { ArtistLinks } from "../components/ArtistLinks";
 import { FurinaEmptyState } from "../components/FurinaEmptyState";
+import { InlineCollapse } from "../components/InlineCollapse";
 import { useSlidingIndicator } from "../hooks/useSlidingIndicator";
 import { isTauri } from "../lib/env";
 import {
@@ -464,11 +465,35 @@ export function History() {
             })}
           </div>
 
-          <div className={styles.syncStatus}>
+          <div className={styles.syncStatus} data-notice={notice ? "true" : "false"}>
             <span className={styles.statusDot} aria-hidden="true" />
             <span>{notice ?? statusText}</span>
           </div>
         </div>
+
+        <InlineCollapse open={activeTab === "local" && confirmClear}>
+          <div className={styles.confirmStrip} role="alert">
+            <span>确认清空本机全部播放历史？此操作不可撤销。</span>
+            <div className={styles.confirmActions}>
+              <button
+                type="button"
+                className={styles.confirmCancelBtn}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => setConfirmClear(false)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className={styles.confirmDangerBtn}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => void handleClearLocal()}
+              >
+                确认清空
+              </button>
+            </div>
+          </div>
+        </InlineCollapse>
       </section>
 
       <div className={styles.toolbar}>

@@ -410,7 +410,7 @@ mod tests {
         assert_eq!(s.theme, "shallows");
         assert_eq!(s.salon_member, "usher");
         assert_eq!(s.motion, "ripple");
-        assert_eq!(s.quality, "hires");
+        assert_eq!(s.quality, "jymaster");
         assert!(s.auto_dive);
         assert!(s.freeze_on_blur);
         assert!(!s.show_perf_overlay);
@@ -546,7 +546,7 @@ mod tests {
         assert_eq!(loaded.theme, "deep");
         assert!((loaded.panel_alpha - 0.7).abs() < 1e-9);
         assert_eq!(loaded.motion, "ripple");
-        assert_eq!(loaded.quality, "hires");
+        assert_eq!(loaded.quality, "jymaster");
         // Legacy config with no peak-mapping rows still loads the owner-approved defaults.
         assert_eq!(loaded.spectrum_algorithm, "power");
         assert!((loaded.spectrum_gamma - 1.85).abs() < 1e-9);
@@ -683,7 +683,7 @@ mod tests {
         assert_eq!(clean.time_of_day, "auto");
         assert_eq!(clean.weather, "clear");
         assert_eq!(clean.motion, "ripple");
-        assert_eq!(clean.quality, "hires");
+        assert_eq!(clean.quality, "jymaster");
         assert_eq!(clean.audio_device, "auto");
         assert_eq!(clean.sidebar_modules, vec!["daily"]);
         assert_eq!(clean.hotkeys.like, "Ctrl+Shift+L");

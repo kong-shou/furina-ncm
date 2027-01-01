@@ -17,10 +17,15 @@
   --ease-water-exit: cubic-bezier(0.4, 0, 1, 1);
   --dur-instant: 90ms;
   --dur-micro: 140ms;
-  --dur-ui: 210ms;
+  --dur-ui: 200ms;
   --dur-view: 190ms;
   --dur-modal: 220ms;
-  --dur-exit: 115ms;
+  --dur-drawer: 240ms;
+  --dur-exit: 125ms;
+  --dur-exit-pop: 125ms;
+  --dur-exit-drop: 110ms;
+  --dur-exit-modal: 140ms;
+  --dur-exit-drawer: 165ms;
   --dur-indicator: 230ms;
   --motion-view-shift: 7px;
   --motion-nav-shift: 12px;
@@ -50,6 +55,7 @@
   --bg-row-glass: rgba(255, 255, 255, calc(var(--user-surface-alpha, 0.78) * 0.62));
   --bg-modal: rgba(246, 251, 255, 0.985);
   --bg-popover: rgba(244, 250, 255, 0.975);
+  --bg-scrim: rgba(16, 36, 68, 0.24);
   --row-divider: rgba(20, 68, 118, 0.14);
   --row-hover: rgba(255, 255, 255, 0.60);
   --row-active: rgba(22, 119, 230, 0.17);
@@ -88,6 +94,7 @@
   --bg-row-glass: rgba(118, 186, 255, calc(var(--user-surface-alpha, 0.78) * 0.42));
   --bg-modal: rgba(12, 27, 49, 0.985);
   --bg-popover: rgba(13, 30, 54, 0.975);
+  --bg-scrim: rgba(4, 10, 22, 0.52);
   --row-divider: rgba(180, 218, 255, 0.13);
   --row-hover: rgba(102, 182, 255, 0.16);
   --row-active: rgba(79, 168, 255, 0.26);
@@ -116,10 +123,15 @@
   --user-backdrop-blur: 0px;
   --dur-instant: 0ms;
   --dur-micro: 90ms;
-  --dur-ui: 120ms;
+  --dur-ui: 110ms;
   --dur-view: 110ms;
-  --dur-modal: 130ms;
+  --dur-modal: 120ms;
+  --dur-drawer: 120ms;
   --dur-exit: 80ms;
+  --dur-exit-pop: 80ms;
+  --dur-exit-drop: 75ms;
+  --dur-exit-modal: 85ms;
+  --dur-exit-drawer: 90ms;
   --dur-indicator: 0ms;
   --motion-view-shift: 0px;
   --motion-nav-shift: 0px;
@@ -138,10 +150,15 @@
 :root[data-motion="vivid"] {
   --user-backdrop-blur: 0px;
   --dur-micro: 150ms;
-  --dur-ui: 240ms;
+  --dur-ui: 230ms;
   --dur-view: 230ms;
-  --dur-modal: 260ms;
-  --dur-exit: 125ms;
+  --dur-modal: 250ms;
+  --dur-drawer: 270ms;
+  --dur-exit: 135ms;
+  --dur-exit-pop: 135ms;
+  --dur-exit-drop: 120ms;
+  --dur-exit-modal: 150ms;
+  --dur-exit-drawer: 180ms;
   --dur-indicator: 270ms;
   --motion-view-shift: 10px;
   --motion-nav-shift: 16px;
@@ -183,6 +200,7 @@
   --bg-banner-accent: #E2F1FF;
   --bg-modal: #FFFFFF;
   --bg-popover: #FFFFFF;
+  --bg-scrim: rgba(16, 36, 68, 0.24);
   --row-divider: #D3E4F6;
   --row-hover: #E6F2FF;
   --row-active: #D8ECFF;
@@ -226,6 +244,7 @@
   --bg-banner-accent: #1D355C;
   --bg-modal: #182A4A;
   --bg-popover: #182A4A;
+  --bg-scrim: rgba(4, 10, 22, 0.52);
   --row-divider: #233B61;
   --row-hover: #1E345B;
   --row-active: #223E6E;

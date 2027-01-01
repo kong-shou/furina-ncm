@@ -22,6 +22,8 @@ use crate::api::crypto::{self, EapiPayload, LinuxApiPayload, WeapiPayload};
 use crate::api::models::UserProfile;
 
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 Edg/124.0.0.0";
+/// App-style UA used by the comment eapi transport (`post_eapi_app`).
+const APP_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/104.0.0.0 Safari/537.36 NeteaseMusicDesktop/3.0.0.202806";
 const SESSION_FILE: &str = "session.enc";
 const COOKIE_SALT: &[u8] = b"FurinaNCM::cookie-v1";
 
@@ -37,6 +39,8 @@ pub struct ApiClient {
     cookie_path: PathBuf,
     rate_gate: tokio::sync::Mutex<Instant>,
     min_interval: Duration,
+    /// Random device id generated once per client instance for eapi `header.deviceId`.
+    device_id: String,
 }
 
 impl ApiClient {
@@ -84,6 +88,7 @@ impl ApiClient {
             cookie_path,
             rate_gate: tokio::sync::Mutex::new(Instant::now() - Duration::from_secs(2)),
             min_interval: Duration::from_millis(320),
+            device_id: random_hex(16),
         }
     }
 
@@ -106,6 +111,12 @@ impl ApiClient {
     }
 
     pub fn set_profile(&self, profile: Option<UserProfile>) {
+        // Keep the process-wide membership tier in sync with the active profile
+        // (including profiles restored from the encrypted session cache).
+        match &profile {
+            Some(p) => crate::api::models::set_account_membership(p.vip_type, p.red_vip_level),
+            None => crate::api::models::set_account_membership(0, 0),
+        }
         if let Ok(mut s) = self.session.write() {
             s.profile = profile;
             let snapshot = s.clone();
@@ -124,6 +135,7 @@ impl ApiClient {
     }
 
     pub fn clear_session(&self) {
+        crate::api::models::set_account_membership(0, 0);
         if let Ok(mut s) = self.session.write() {
             s.cookies.clear();
             s.profile = None;
@@ -277,6 +289,86 @@ impl ApiClient {
         Ok(crypto::eapi_decrypt_value(&value).unwrap_or(value))
     }
 
+    /// Build the plaintext `header` object injected into every comment eapi request.
+    ///
+    /// Pure (no network, no logging); `MUSIC_U` is only placed into the encrypted
+    /// header and never written to logs. Kept as a separate function so it can be
+    /// unit-tested without touching the network.
+    fn build_eapi_app_header(&self, device_id: &str, request_id: &str) -> Value {
+        let (csrf, music_u) = self
+            .session
+            .read()
+            .ok()
+            .map(|s| {
+                (
+                    s.cookies.get("__csrf").cloned().unwrap_or_default(),
+                    s.cookies
+                        .get("MUSIC_U")
+                        .filter(|v| !v.is_empty())
+                        .cloned(),
+                )
+            })
+            .unwrap_or_default();
+        let mut header = serde_json::Map::new();
+        header.insert("osver".to_string(), json!("10"));
+        header.insert("deviceId".to_string(), json!(device_id));
+        header.insert("appver".to_string(), json!("9.1.0"));
+        header.insert("versioncode".to_string(), json!("910"));
+        header.insert("mobilename".to_string(), json!(""));
+        header.insert("buildver".to_string(), json!(""));
+        header.insert("resolution".to_string(), json!("1920x1080"));
+        header.insert("__csrf".to_string(), json!(csrf));
+        header.insert("os".to_string(), json!("pc"));
+        header.insert("channel".to_string(), json!("netease"));
+        header.insert("requestId".to_string(), json!(request_id));
+        if let Some(token) = music_u {
+            header.insert("MUSIC_U".to_string(), json!(token));
+        }
+        Value::Object(header)
+    }
+
+    /// Comment-specific eapi transport: injects the App `header`, encrypts, posts
+    /// to `{host}{url}` with the App UA and session cookies, then decrypts the
+    /// echoed `params` when present. Never retries and never logs credentials.
+    pub async fn post_eapi_app(
+        &self,
+        host: &str,
+        url: &str,
+        params: Value,
+    ) -> Result<Value, String> {
+        self.wait_rate_gate().await;
+        let mut params_with_header = params;
+        if !params_with_header.is_object() {
+            params_with_header = json!({});
+        }
+        let request_id = random_hex(16);
+        let header = self.build_eapi_app_header(&self.device_id, &request_id);
+        if let Some(obj) = params_with_header.as_object_mut() {
+            obj.insert("header".to_string(), header);
+        }
+        let payload: EapiPayload = crypto::eapi_encrypt(url, &params_with_header);
+        let target = format!("{}{}", host.trim_end_matches('/'), url);
+        let cookie = self.cookie_header();
+        let response = self
+            .http
+            .post(&target)
+            .header(USER_AGENT, APP_UA)
+            .header(COOKIE, cookie)
+            .form(&[("params", payload.params.as_str())])
+            .send()
+            .await
+            .map_err(|e| format!("network error: {e}"))?;
+        self.merge_set_cookie(response.headers());
+        let status = response.status();
+        let text = response.text().await.map_err(|e| format!("read body: {e}"))?;
+        if !status.is_success() {
+            return Err(format!("http {}: {}", status.as_u16(), truncate(&text, 160)));
+        }
+        let value: Value =
+            serde_json::from_str(&text).map_err(|e| format!("invalid json: {e}"))?;
+        Ok(crypto::eapi_decrypt_value(&value).unwrap_or(value))
+    }
+
     pub async fn post_linuxapi(&self, url: &str, params: Value) -> Result<Value, String> {
         self.wait_rate_gate().await;
         let payload: LinuxApiPayload = crypto::linuxapi_encrypt(url, &params);
@@ -296,10 +388,13 @@ impl ApiClient {
 }
 
 fn truncate(s: &str, max: usize) -> String {
-    if s.len() <= max {
+    // Count Unicode scalar values (not UTF-8 bytes) so slicing can never panic on
+    // a multi-byte boundary; keep the original "…" suffix semantics.
+    if s.chars().count() <= max {
         s.to_string()
     } else {
-        format!("{}…", &s[..max.min(s.len())])
+        let prefix: String = s.chars().take(max).collect();
+        format!("{prefix}…")
     }
 }
 
@@ -307,6 +402,12 @@ fn rand_u64() -> u64 {
     let mut bytes = [0u8; 8];
     rand::thread_rng().fill_bytes(&mut bytes);
     u64::from_le_bytes(bytes)
+}
+
+fn random_hex(byte_len: usize) -> String {
+    let mut bytes = vec![0u8; byte_len];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -593,6 +694,7 @@ mod tests {
             avatar_url: "https://example.com/a.jpg".into(),
             vip_type: 11,
             signature: "hydro archon".into(),
+            red_vip_level: 0,
         }
     }
 
@@ -720,6 +822,66 @@ mod tests {
         let header = client.cookie_header();
         assert!(header.contains("MUSIC_U=token123"));
         assert!(header.contains("__csrf=csrf456"));
+        let _ = std::fs::remove_file(dir.join(SESSION_FILE));
+    }
+
+    #[test]
+    fn truncate_is_char_boundary_safe_for_non_ascii() {
+        // Would panic with a byte slice on a multi-byte boundary before the fix.
+        assert_eq!(truncate("评论内容测试", 2), "评论…");
+        assert_eq!(truncate("abcdef", 3), "abc…");
+        assert_eq!(truncate("abc", 3), "abc");
+        assert_eq!(truncate("中文", 5), "中文");
+        assert_eq!(truncate("[]", 1), "[…");
+        // Emoji (4-byte scalar) must not be split either.
+        assert_eq!(truncate("🎵🎶🎵", 2), "🎵🎶…");
+        assert_eq!(truncate("", 0), "");
+        assert_eq!(truncate("xyz", 0), "…");
+    }
+
+    #[test]
+    fn eapi_app_header_contains_device_fields_and_hides_music_u_when_anonymous() {
+        let dir = std::env::temp_dir().join(format!(
+            "furina-ncm-test-eapi-header-{}-{}",
+            std::process::id(),
+            rand_u64()
+        ));
+        let client = ApiClient::new(&dir);
+        let header = client.build_eapi_app_header("dev123", "req456");
+        assert_eq!(header["osver"], "10");
+        assert_eq!(header["deviceId"], "dev123");
+        assert_eq!(header["appver"], "9.1.0");
+        assert_eq!(header["versioncode"], "910");
+        assert_eq!(header["mobilename"], "");
+        assert_eq!(header["buildver"], "");
+        assert_eq!(header["resolution"], "1920x1080");
+        assert_eq!(header["__csrf"], "");
+        assert_eq!(header["os"], "pc");
+        assert_eq!(header["channel"], "netease");
+        assert_eq!(header["requestId"], "req456");
+        assert!(header.get("MUSIC_U").is_none());
+        // device id is hex and non-empty
+        assert_eq!(client.device_id.len(), 32);
+        assert!(client.device_id.chars().all(|c| c.is_ascii_hexdigit()));
+        let _ = std::fs::remove_file(dir.join(SESSION_FILE));
+    }
+
+    #[test]
+    fn eapi_app_header_includes_session_tokens_when_logged_in() {
+        let dir = std::env::temp_dir().join(format!(
+            "furina-ncm-test-eapi-header-auth-{}-{}",
+            std::process::id(),
+            rand_u64()
+        ));
+        let client = ApiClient::new(&dir);
+        client.set_cookies(&[("MUSIC_U", "secret-token"), ("__csrf", "csrf-xyz")]);
+        let header = client.build_eapi_app_header("dev", "req");
+        assert_eq!(header["MUSIC_U"], "secret-token");
+        assert_eq!(header["__csrf"], "csrf-xyz");
+        // anonymous-ish: empty MUSIC_U must not be injected
+        client.clear_session();
+        let header = client.build_eapi_app_header("dev", "req");
+        assert!(header.get("MUSIC_U").is_none());
         let _ = std::fs::remove_file(dir.join(SESSION_FILE));
     }
 }

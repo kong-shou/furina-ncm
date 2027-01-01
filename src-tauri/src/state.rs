@@ -38,6 +38,9 @@ pub struct AppState {
     pub consumed: Mutex<Option<u64>>,
     /// Track ID currently resolving its remote stream URL on demand.
     pub resolving: Mutex<Option<u64>>,
+    /// Monotonic generation counter for play-source acquisition. Every new acquisition
+    /// (or cancellation: switch / seek / pause) bumps it so stale async resolves are dropped.
+    pub play_seq: AtomicU64,
     /// Active track's parsed lyrics `(track_id, revision, Arc<LyricData>)` kept in Rust core
     /// so Windows SMTC and LumenBar Tier 1 direct feed work even when minimized to tray.
     pub active_lyric: Mutex<Option<(u64, u64, Arc<LyricData>)>>,
@@ -76,6 +79,7 @@ impl AppState {
             preloads: Mutex::new(HashMap::new()),
             consumed: Mutex::new(None),
             resolving: Mutex::new(None),
+            play_seq: AtomicU64::new(0),
             active_lyric: Mutex::new(None),
             lyric_rev: AtomicU64::new(0),
             lyric_inflight: Mutex::new(HashMap::new()),
@@ -166,8 +170,47 @@ impl AppState {
     }
 
     pub fn clear_consumed(&self) {
+        // Cancels any in-flight on-demand resolve as well.
+        self.play_seq.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut guard) = self.consumed.lock() {
             *guard = None;
+        }
+        if let Ok(mut guard) = self.resolving.lock() {
+            *guard = None;
+        }
+    }
+
+    /// Bump the play-source generation and return the new token.
+    pub fn bump_play_seq(&self) -> u64 {
+        self.play_seq.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    pub fn current_play_seq(&self) -> u64 {
+        self.play_seq.load(Ordering::SeqCst)
+    }
+
+    /// Invalidate any in-flight URL resolve without touching the `consumed` marker
+    /// (used for seek / pause, where the current media stays valid).
+    pub fn cancel_pending_resolve(&self) {
+        self.play_seq.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut guard) = self.resolving.lock() {
+            *guard = None;
+        }
+    }
+
+    pub fn is_resolving(&self, track_id: u64) -> bool {
+        self.resolving.lock().map(|g| *g == Some(track_id)).unwrap_or(false)
+    }
+
+    /// Clear the resolving marker only if `token` is still the active generation.
+    pub fn finish_resolve(&self, track_id: u64, token: u64) {
+        if self.current_play_seq() != token {
+            return;
+        }
+        if let Ok(mut guard) = self.resolving.lock() {
+            if *guard == Some(track_id) {
+                *guard = None;
+            }
         }
     }
 
@@ -240,6 +283,7 @@ mod tests {
             preloads: Mutex::new(HashMap::new()),
             consumed: Mutex::new(None),
             resolving: Mutex::new(None),
+            play_seq: AtomicU64::new(0),
             active_lyric: Mutex::new(None),
             lyric_rev: AtomicU64::new(0),
             lyric_inflight: Mutex::new(HashMap::new()),
@@ -255,6 +299,7 @@ mod tests {
             url: "https://m701.music.126.net/remote.flac".into(),
             level: "hires".into(),
             br: 999000,
+            encode_type: None,
         }
     }
 

@@ -409,6 +409,20 @@ export function Search() {
   const suggestPresence = useAnimatedPresence(suggestVisible, {
     exitMs: MOTION_DURATIONS.dropdownExitMs,
   });
+
+  // Dismiss suggestions cleanly on outside pointerdown (eliminates sluggish 140ms blur delay).
+  useEffect(() => {
+    if (!suggestVisible) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (inputBoxRef.current?.contains(target)) return;
+      if (suggestPopoverRef.current?.contains(target)) return;
+      setSuggestOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => document.removeEventListener("pointerdown", onPointerDown, true);
+  }, [suggestVisible]);
   const tabIndicator = useSlidingIndicator(tabsRef, activeKind, {
     orientation: "horizontal",
     deps: [counts.song, counts.artist, counts.album, counts.playlist],
@@ -468,8 +482,15 @@ export function Search() {
                 if (blurTimerRef.current) clearTimeout(blurTimerRef.current);
                 if (query.trim()) setSuggestOpen(true);
               }}
-              onBlur={() => {
-                blurTimerRef.current = setTimeout(() => setSuggestOpen(false), 140);
+              onBlur={(event) => {
+                const next = event.relatedTarget as Node | null;
+                if (
+                  next &&
+                  (inputBoxRef.current?.contains(next) || suggestPopoverRef.current?.contains(next))
+                ) {
+                  return;
+                }
+                setSuggestOpen(false);
               }}
               onKeyDown={(event) => {
                 if (event.key === "Enter") {
@@ -520,6 +541,7 @@ export function Search() {
                 presenceState={suggestPresence.state}
                 role="listbox"
                 ariaLabel="搜索联想"
+                onTransitionEnd={suggestPresence.onExitTransitionEnd}
               >
                 <ul className={styles.suggestListInner}>
                   {lastSuggestRef.current.map((item, idx) => (

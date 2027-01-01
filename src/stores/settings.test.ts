@@ -278,3 +278,11 @@ describe("settings store · fps_cap_30 runtime sync", () => {
     expect(getGlobalMaxFps()).toBeNull();
   });
 });
+
+describe("settings store · default quality preference", () => {
+  it("defaults to jymaster (highest quality) in DEFAULT_SETTINGS and the store", () => {
+    resetStoreState();
+    expect(DEFAULT_SETTINGS.quality).toBe("jymaster");
+    expect(useSettingsStore.getState().quality).toBe("jymaster");
+  });
+});

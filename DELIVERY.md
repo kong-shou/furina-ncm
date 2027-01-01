@@ -1554,3 +1554,575 @@
 - **数据无损**: 停旧进程后与安装完成后两次快照 `%APPDATA%\FurinaNCM`，逐文件（路径/大小/SHA-256/修改时间）零差异；`session.enc` 不读取内容，仅比对元数据。
 - **启动**: 静默安装后手动启动新版本，单进程存活、窗口 `FurinaNCM`、Responding=True。
 - **边界**: 未执行 git commit / push，未发布 GitHub。
+
+---
+
+## 2027-01-01 主分支前端 6 项 UI/UX 精细修复（LyricPanel / ImmersiveBackdrop / PlayerBar）
+
+- **状态**: done
+- **范围边界**: 仅改动主仓库 `D:\Gemini work\FurinaNCM\src\components\` 下 5 个前端文件及 `DELIVERY.md`；未改 `src-tauri/`、未 `git commit`/`push`、未打安装包、未触碰 `flutter_desktop_rewrite`。
+- **改动明细**:
+  1. **移除沉浸播放页左上角主题名胶囊**（`src/components/LyricPanel.tsx`）：移除 `immersiveTopLeft` 中的 `.operaSeal` 主题名徽标（核查四套主题均不再在沉浸页左上角输出主题名），仅保留歌词来源徽标（如「逐字」/「纯音乐」）。
+  2. **纯音乐与歌词行全面去框 + 精致纯音乐图标**（`src/components/LyricPanel.tsx`、`src/components/LyricPanel.module.css`）：移除 `.instrumentalCard` 的背景色、金边描边与圆角卡片外框，替换为无框通透悬浮排版及自定义线性音符星芒 SVG `IconInstrumental`；同步移除四套主题下歌词行及当前活跃高亮行的背景填充、边框与阴影，保留纯文字 + 强调色扫光 + 轻柔光晕与字号层级。
+  3. **当前高亮歌词恒定垂直居中**（`src/components/LyricPanel.tsx`、`src/components/LyricPanel.module.css`）：在歌词列表首尾加入对称 `.lyricSpacer`（高度由 `--lyric-center-pad` 动态同步为 `Math.ceil(clientHeight / 2)`），统一通过 `centerLineInViewport` 计算精确居中 `scrollTop`，并结合 `useLayoutEffect` + `ResizeObserver` 监听首载、换曲、首行/中间行/末行切换、窗口缩放、全屏切换及侧栏↔沉浸页切换，确保高亮行始终稳居容器上下正中。
+  4. **沉浸页开合封面 FLIP 飞行层级置顶于底栏之上**（`src/components/LyricPanel.tsx`、`src/components/LyricPanel.module.css`、`src/components/ImmersiveBackdrop.module.css`）：解除 `.panel[data-immersive="true"]` 与 `.stageBody` 的独立层叠上下文（`z-index: auto; overflow: visible`），将背景层 `ImmersiveBackdrop` 设为 `z-index: 70`、歌词与曲目信息设为 `72`、顶栏设为 `75`（均低于底栏 `PlayerBar` 的 `z-index: 80`），同时在 `entering`/`exiting` 飞行阶段将 `.coverStage` 抬升至 `z-index: 92`，确保开合全过程专辑封面始终浮在底栏上方不被裁切或遮挡（`calm` 淡入淡出降级模式保持 `panelEl.style.zIndex = "70"`）。
+  5. **播放队列打开自动居中定位当前曲目**（`src/components/PlayerBar.tsx`、`src/components/PlayerBar.module.css`）：为 `.queueList` 增加 `position: relative` 与 `queueListRef`，按 `activeQueueIndex` 唯一绑定当前活跃行 ref，在 `useLayoutEffect` 中监听打开/挂载/切歌/模式与队列变化并借助精确 `offsetTop` 计算与双帧 `requestAnimationFrame` 居中定位，解决首开动画缩放及异步同步队列后未自动定位到当前播放歌曲的问题；定位按钮同步复用 `centerQueueActiveRow`。
+  6. **底栏沙龙成员切换按钮纯图标化**（`src/components/PlayerBar.tsx`、`src/components/PlayerBar.module.css`）：移除 `.salonSwitchBtn` 内成员名称文本，改为 `28×28` 圆形纯图标按钮展示 `22×22` 成员立绘小头像（`.salonSwitchIcon`），完整保留 `title`、`aria-label` 与悬停缩放光环交互，并移除窄屏隐藏规则以适配四套主题底栏。
+- **验证结果**:
+  - `npx tsc --noEmit`：**exit 0**（0 errors）
+  - `npm test`（`vitest run`）：**exit 0**，**31 test files passed (31) / 264 tests passed (264)**（耗时 3.14s）
+- **改动文件**:
+  - `src/components/LyricPanel.tsx`
+  - `src/components/LyricPanel.module.css`
+  - `src/components/ImmersiveBackdrop.module.css`
+  - `src/components/PlayerBar.tsx`
+  - `src/components/PlayerBar.module.css`
+  - `DELIVERY.md`
+
+---
+
+## 2027-01-01 主分支前端 3 项 UI 收口（封面月牙弧影 / 侧栏主题名 / 顶栏深浅色切换统一）
+
+- **状态**: done
+- **范围边界**: 仅改动主仓库 `D:\Gemini work\FurinaNCM\src\` 下 4 个前端文件及 `DELIVERY.md`；未改 `src-tauri/`、`docs/`，未 `git commit`/`push`，未打安装包，未触碰 `flutter_desktop_rewrite`。
+- **改动明细**:
+  1. **消除白昼剧场沉浸页大封面右上缘深色月牙弧影**（`src/components/LyricPanel.tsx`、`src/components/LyricPanel.module.css`）：移除扁平主题下探出圆形大封面右上/右缘的深蓝黑胶圆盘 `.vinylWrap` / `.vinylPeek` 及其 18fps 旋转 rAF 任务与无用状态，同步微调扁平沉浸页封面投影，确保四套主题（白昼剧场 / 星夜独舞 / 浅澜 / 深海）下大封面与频谱环均干净对称、无黑边弧影。
+  2. **移除右侧栏右上角主题名小胶囊**（`src/components/LyricPanel.tsx`、`src/components/LyricPanel.module.css`）：移除 `LyricPanel` 非沉浸侧栏头部的 `.operaSeal` 徽标与对应 CSS，仅保留「正在播放」、歌词来源徽标（如「逐字」/「纯音乐」）及日文歌词时的注音芯片。
+  3. **移除侧边栏左下角深浅色开关并统一收口至顶栏主题胶囊**（`src/App.tsx`、`src/App.module.css`）：移除侧边栏底部 `.sidebarFooter` / `.themeCapsule` 双按钮及相关滑块 ref/CSS，释放侧边栏底部空间并与 `FurinaChibiDock` 底部留白自然协调；扩展顶栏右上角 `.arkheChip` 主题胶囊至全四套主题（扁平主题显示 `✦ 白昼剧场` / `☾ 星夜独舞`，水波主题显示 `<MiniDroplet /> 浅澜` / `深海`，含清晰 tooltip、`aria-pressed` 与点击按压反馈），一键直接切换深浅色。
+- **验证结果**:
+  - `npx tsc --noEmit`：**exit 0**（0 errors）
+  - `npm test`（`vitest run`）：**exit 0**，**31 test files passed (31) / 264 tests passed (264)**（耗时 2.34s）
+- **改动文件**:
+  - `src/components/LyricPanel.tsx`
+  - `src/components/LyricPanel.module.css`
+  - `src/App.tsx`
+  - `src/App.module.css`
+  - `DELIVERY.md`
+
+---
+
+## 2027-01-01 只读评论 MVP 后端与状态层 + 云盘稳定拉取与 P0 如实反馈修复
+
+- **状态**: done（未 git commit / 未 push / 未打安装包）
+- **范围边界（已按验收打回修正）**: 本任务自身只写 `src-tauri/**`、`src/lib/**`、`src/stores/**`、`docs/comments-cloud-contract.md` 与 `DELIVERY.md`，未改动 `src/views/**`。任务开始时工作树已存在 `src/App.tsx`、`src/App.module.css`、`src/components/LyricPanel.{tsx,module.css}`、`ImmersiveBackdrop.module.css`、`PlayerBar.{tsx,module.css}` 的未提交改动（非本任务产生，原始补丁已备份到仓库外临时目录）；第 1 次验收打回后已按指令用 `git checkout HEAD -- <这些路径>` 全部还原，最终 `git status` 与 `git diff --stat` 不再包含任何 UI 文件。
+- **A. 只读评论 MVP（不做点赞/发评/删评等写操作）**:
+  - Rust 新增 `src-tauri/src/api/comment.rs` 与 `src-tauri/src/commands/comment.rs`，在 `main.rs` 注册 `comment_list`、`comment_floor`，`models.rs` 追加 camelCase 评论 DTO（`CommentPage{totalCount,hasMore,cursor,comments}`、`CommentItem{commentId,content,time,timeStr,likedCount,replyCount,ipLocation,user{userId,nickname,avatarUrl,vipType},beReplied}`）。
+  - `comment_list` 支持 `song/playlist/album` 与 `recommend/hot/latest`，游标/页码分页，统一返回结构；eapi 主路径 `/eapi/v2/resource/comments`（`interfacepc.music.163.com`，新增 `ApiClient::post_eapi_app` 带 App UA 与设备 `header`），仅传输/404/结构异常时降级一次旧 weapi；`comment_floor` 走 weapi `/weapi/resource/comment/floor/get`（首屏 time=-1，后续取游标）。301/250/-460/460/405/503/400/404 返回可读中文错误且全程不自动重试。宽松兼容多版本字段；纯文本保留 `[表情名]`，不解析图片；游标不透明（`p{page}|{upstream}`）。
+  - 前端 `src/lib/comments.ts`（类型、invoke 封装、时间格式化）、`src/lib/demoComments.ts`（每资源 23 条、10/10/3 分页、三排序、楼层 0/1/3/12/5 条完整演示数据）、`src/stores/comments.ts`（`useCommentsStore`：抽屉开关、资源与排序、列表/分页/loading/error、楼层展开与分页、requestSeq 防切歌竞态；非 Tauri 自动走 demo）。
+- **B. 云盘稳定拉取与 P0 修复**:
+  - `src-tauri/src/api/cloud.rs`：严格业务码（number/string，缺失即报错），301/250/-460/405/503 可读错误不重试；删除/匹配/发布/秒传校验只接受明确成功标记；列表主路径 `/weapi/v1/cloud/get`，仅 404 或 200 无曲目数组时降级旧 `/weapi/v1/user/cloud`，旧路径也必须有曲目数组；兼容 data 数组/对象与多字段容量、count、hasMore（bool/数字/字符串），缺失 count 时按 offset+已取条数回显并满页推断 hasMore；字段缺失/异常类型不 panic、不空白，曲目音质标签仅由云盘文件码率/格式得出。`commands/cloud.rs` 无需改动（保持 require_uid + 透传错误；认证由 ApiClient Cookie 负责）。
+  - `src/stores/cloud.ts`：新增 `requestSeq/loadingMore/refreshing/nextOffset/uploadError/loadMoreError`；hydrate/refresh/loadMore/匹配写入均带代次守卫（登出/重置后旧响应丢弃）；`refresh` 按页顺序拉取覆盖已加载数量，不再截断 >100 首；`loadMore` 使用 `nextOffset` 且单飞、去重、失败保留游标并暴露 `loadMoreError`；上传轮询失败暴露 `uploadError` 并停止定时器（不静默吞错）。
+  - `src/lib/demoCloud.ts` / `models.ts`：`applyCloudMatch` 保留云盘文件原始 `quality_label`，官方标签另存 `catalog_quality_label?: string`；`track=null` 的匹配结果仍绑定 `matched_song_id/simple_song_id` 并触发刷新。
+- **C. 契约与文档**: 新增 `docs/comments-cloud-contract.md`（useCommentsStore / useCloudStore 精确 state/actions 签名、类型路径、Rust 命令参数与返回、demo 说明与 UI 对接规则）。
+- **验证结果**:
+  - `cargo test --manifest-path src-tauri/Cargo.toml`（`TEMP/TMP` 指向 `src-tauri\target\test-tmp`，规避环境对 %TEMP% 的拒绝写）→ **286 passed; 0 failed; 3 ignored**（含评论解析/风控/游标 20 个新测、云盘严格校验/列表兼容/降级选择新测、client truncate/eapi header 新测）。
+  - `npx tsc --noEmit` → **exit 0**。
+  - `npm test` → **35 test files passed / 347 tests passed**（含 comments 3 文件 70 测、cloud.race 11 测、cloud/demoCloud 更新测）。
+  - **第 1 次验收打回后独立复核（UI 已还原为 HEAD）**: `git status --short` 仅列出 `src-tauri/**`、`src/lib/**`、`src/stores/**`、`docs/`、`DELIVERY.md` 变更，无 `src/App.tsx`、`src/components/**`、`src/views/**`；`cargo test --manifest-path src-tauri/Cargo.toml`（TEMP/TMP 指向工作区临时目录，测后清理）→ **286 passed; 0 failed; 3 ignored**；`npx tsc --noEmit` → **exit 0**；`npm test` → **35 files / 347 tests passed**。
+  - 未执行真实账号联网联调（评论/云盘线上字段与风控以测试账号实测为准）。
+- **改动文件**:
+  - 新建 `src-tauri/src/api/comment.rs`、`src-tauri/src/commands/comment.rs`
+  - 修改 `src-tauri/src/api/models.rs`、`src-tauri/src/api/client.rs`、`src-tauri/src/api/cloud.rs`、`src-tauri/src/api/mod.rs`、`src-tauri/src/commands/mod.rs`、`src-tauri/src/main.rs`
+  - 新建 `src/lib/comments.ts`、`src/lib/demoComments.ts`、`src/lib/comments.test.ts`、`src/lib/demoComments.test.ts`、`src/stores/comments.ts`、`src/stores/comments.test.ts`、`src/stores/cloud.race.test.ts`
+  - 修改 `src/lib/models.ts`、`src/lib/demoCloud.ts`、`src/lib/demoCloud.test.ts`、`src/stores/cloud.ts`、`src/stores/cloud.test.ts`
+  - 新增 `docs/comments-cloud-contract.md`；追加 `DELIVERY.md`
+
+---
+
+## 2027-01-01 主分支只读评论 MVP UI + 音乐云盘稳定拉取与 P0 如实反馈对接
+
+- **状态**: done（未 git commit / 未 push / 未打安装包）
+- **范围边界**: 仅新增/修改 `src/components/CommentsDrawer.{tsx,module.css}`、`src/components/PlayerBar.{tsx,module.css}`、`src/components/LyricPanel.tsx`、`src/views/Cloud.{tsx,module.css}`、`src/App.tsx` 与 `DELIVERY.md`；严禁触碰的 `src-tauri/**`、`src/stores/**`、`src/lib/**` 零修改。
+- **A. 只读评论 MVP UI（零写操作）**:
+  - 新建 `src/components/CommentsDrawer.tsx` + `CommentsDrawer.module.css`：右侧滑出抽屉（`z-index: 120`，高于底栏 `PlayerBar` 的 `80`），支持 Esc 与点击遮罩关闭；零 `backdrop-filter` + 1px 香槟金细边，完整适配四套主题（白昼剧场 / 星夜独舞 / 浅澜 / 深海）与三档动效（`calm` / `ripple` / `vivid`）及 `useAnimatedPresence` 退场防误触；内置 `useSlidingIndicator` 排序分段滑块（推荐 / 热门 / 最新）。
+  - 完整对接 `useCommentsStore`：顶栏展示资源类型/标题/副标题/评论总数/只读标记与刷新按钮；评论列表纯文本安全渲染（原样保留 `[表情名]` 占位符，含头像/昵称/VIP 徽标/时间/IP 属地/只读点赞数/引用被回复片段 `beReplied` 含已删除态）；`replyCount > 0` 支持点击「查看 N 条回复」懒加载展开楼层（含楼层骨架、首屏错误重试、楼层「加载更多回复」与分页错误重试）；支持列表底部「加载更多评论」、分页行内重试与 `FurinaEmptyState` 空态；打开期间切歌自动同步更新歌曲评论。
+  - 入口与挂载：在 `PlayerBar` 右侧工具区与沉浸播放页 `LyricPanel` 顶栏分别新增「评论」按钮（含 tooltip / `aria-label` / 激活态）；在 `src/App.tsx` 挂载 `<CommentsDrawer />`，并在 Esc 优先层叠判断及登录态切换时同步 `useCommentsStore.getState().reset()`。
+- **B. 音乐云盘稳定拉取与 P0 如实反馈对接（`src/views/Cloud.tsx` + `Cloud.module.css`）**:
+  - 对照 `docs/comments-cloud-contract.md` 接入 `useCloudStore` 新增字段：`refreshing`（刷新时保留旧列表并显示顶部刷新提示与按钮禁用）、`loadingMore`（底部「加载更多」加载态与禁用）、`loadMoreError`（行内错误条与「重试加载」，失败保留已加载曲目）、`uploadError`（上传队列区显式报错与「重新同步」）、`nextOffset` 与 `catalog_quality_label`（列表优先展示云盘文件原始 `quality_label`，tooltip 补充关联曲库参考音质）。
+  - 修复 P0 反馈缺陷：成功提示 `toast` 自动 3s 清除不再常驻；删除与匹配失败时均不误关弹窗，在弹窗内如实展示错误信息；将云盘弹窗遮罩 `z-index` 提至 `125` 避免层级冲突。
+- **验证结果**:
+  - `npx tsc --noEmit`：**exit 0**（0 errors）
+  - `npm test`（`vitest run`）：**exit 0**，**35 test files passed (35) / 347 tests passed (347)**（2.53s）
+- **改动文件**:
+  - 新建 `src/components/CommentsDrawer.tsx`、`src/components/CommentsDrawer.module.css`
+  - 修改 `src/components/PlayerBar.tsx`、`src/components/PlayerBar.module.css`、`src/components/LyricPanel.tsx`、`src/views/Cloud.tsx`、`src/views/Cloud.module.css`、`src/App.tsx`、`DELIVERY.md`
+
+---
+
+## 2027-01-01 打包与无损覆盖安装（当前 main 工作树）
+
+- **质量门**: `pnpm exec tsc --noEmit` exit 0（0 error，8.2s）；`pnpm test` → **35 test files / 347 tests passed**（3.7s）；`cargo test`（在 `src-tauri` 下，`TEMP/TMP` 指向 `src-tauri\target\test-tmp`，测后已清理）→ **286 passed; 0 failed; 3 ignored**（6.02s）。
+- **Release 构建**: `pnpm tauri build --no-bundle` exit 0，总耗时 **285.23s**（前端 Vite 4.12s，Rust release 编译 4m 29s）；产物 `src-tauri\target\release\furina-ncm.exe`，10,478,592 B，SHA-256 `6bef1e10a06a5649c63bd8c12e20a46d0793e5eb966b6d57dd7b59918fba0d5b`。
+- **安装包**: `scripts/build-installer.ps1 -SkipBuild` exit 0，耗时 25.96s；生成 `installer\out\FurinaNCM-Setup-0.1.0-x64.exe`，43,447,070 B（41.43 MB），SHA-256 `8173dcac518c4bf3ab0e0d8b72c36449970815184b79a7558b3f2f1e87defece`，并生成 `.sha256` 校验文件。
+- **安装前数据快照**: 仅结束旧 `furina-ncm.exe`（PID 40132）后，对 `%APPDATA%\FurinaNCM` 共 82 个文件、75,406,041 B 记录路径/大小/SHA-256/修改时间（UTC）；`session.enc` 仅记录元数据（大小 2083 B、mtime `2027-01-01T04:58:32.7489198Z`），不读取内容也不计算内容哈希。
+- **静默覆盖安装**: 以 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /DIR="D:\Program Files\FurinaNCM"` 运行新安装包（使用与仓库产物 SHA-256 完全一致的临时副本），退出码 **0**（5.79s）；安装后 `D:\Program Files\FurinaNCM\furina-ncm.exe` 10,478,592 B、SHA-256 `6bef1e10a06a5649c63bd8c12e20a46d0793e5eb966b6d57dd7b59918fba0d5b`，与 release 产物一致。
+- **数据无损结论**: 安装完成后再次快照 82 个文件，逐文件比对路径/大小/SHA-256/修改时间，**DIFF_COUNT=0（零差异）**；`session.enc` 元数据不变，全程未读取其内容。
+- **启动验证**: 手动启动 `D:\Program Files\FurinaNCM\furina-ncm.exe` 后单进程存活（PID 50476）、窗口标题 `FurinaNCM`、`Responding=True`。
+- **如实说明**: 直接以仓库内安装包路径启动时进程立即返回 exit 1（未写入文件）；改用字节一致（SHA-256 校验相同）的临时副本并携带全部指定参数执行后 exit 0，安装结果与哈希校验通过，临时副本已清理。
+- **边界**: 未修改任何源码，未执行 git commit / push，未发布 GitHub。
+
+---
+
+## 2027-01-01 主分支实机 UI 精准修复（Portal 顶层封面飞行 / 纯文字歌词与纯音乐 / 侧栏开关收口）
+
+- **状态**: done（未 git commit / 未 push / 未打安装包）
+- **范围边界**: 仅修改 `src/components/LyricPanel.tsx`、`src/components/LyricPanel.module.css`、`src/App.tsx`、`src/App.module.css` 与 `DELIVERY.md`；严格未改动 `src-tauri/**`、`src/stores/**`、`src/lib/**`。
+- **改动明细**:
+  1. **根治沉浸播放页开合封面被底栏 PlayerBar 压住**（`src/components/LyricPanel.tsx`、`src/components/LyricPanel.module.css`）：在 `entering` / `exiting` 非静谧动效飞行期间改用 `createPortal(..., document.body)` 渲染独立顶层飞行封面 `.flyingCoverPortal`（`position: fixed; z-index: 9999; pointer-events: none`，完全脱离 `.shell` / `.panel` 祖先层叠上下文），同步隐藏原位 `.coverPulse`（`visibility: hidden`）与频谱环画布并在动画结束帧无缝交接，确保打开和关闭两个方向专辑封面全程 100% 浮在底栏 `PlayerBar`（`z-index: 80`）最上层、无截断无压暗。
+  2. **四套主题歌词与纯音乐彻底纯文字化 + 居中与杂项清理**（`src/components/LyricPanel.tsx`、`src/components/LyricPanel.module.css`）：
+     - 彻底移除 `.instrumentalCard` 的背景色、边框、圆角卡片框、阴影与音符图标，仅保留无框纯文字提示（空态同步移除 `♪` 图标）；
+     - 彻底移除全部 4 套主题（白昼剧场 / 星夜独舞 / 浅澜 / 深海）侧栏与沉浸页歌词行及当前活跃行的任何背景框、边框、圆角胶囊、阴影光晕及前后 `♪` 装饰符，仅靠字号、字重、强调色逐字扫光与透明度表现当前播放行；
+     - 补齐上下对称 `.lyricSpacer`（`--lyric-center-pad` 动态同步 `Math.ceil(clientHeight / 2)` + `ResizeObserver`）使高亮歌词行恒定上下正中，并同步清理 `.operaSeal` 与 `.vinylWrap`/`.vinylPeek` 残留。
+  3. **侧边栏深浅色开关收口至顶栏主题胶囊**（`src/App.tsx`、`src/App.module.css`）：移除侧边栏左下角 `.sidebarFooter` / `.themeCapsule` 双按钮开关及相关 ref/样式，将顶栏右上角 `.arkheChip` 扩展至四套主题通用（`flat` 切换白昼剧场 / 星夜独舞，`ocean` 切换浅澜 / 深海，保留图标、名称、tooltip 与 `aria-pressed`）。
+- **验证结果**:
+  - `npx tsc --noEmit`：**exit 0**（0 errors）
+  - `npm test`（`vitest run`）：**exit 0** — **35 test files passed (35) / 347 tests passed (347)**（耗时 3.02s）
+- **本轮改动文件**:
+  - `src/components/LyricPanel.tsx`
+  - `src/components/LyricPanel.module.css`
+  - `src/App.tsx`
+  - `src/App.module.css`
+  - `DELIVERY.md`
+
+---
+
+## 2027-01-01 后端与状态层：冷启动恢复起播 / 显式 loading / 单曲真实音质（供 gemini-web 对接待办）
+
+- **状态**: done（未 git commit / 未 push / 未打安装包）
+- **范围边界**: 仅修改 `src-tauri/**`、`src/lib/**`、`src/stores/**` 与 `DELIVERY.md`；未触碰 `src/components/**`、`src/views/**`、`src/App.tsx`、`src/App.module.css`；未执行任何 git checkout / restore / reset。
+
+### 一、Bug 1：冷启动恢复上次歌曲后点播放长时间不播、切下一首立刻播
+
+- **根因**:
+  1. `restore_memory` 只恢复内核状态（`Paused`、保留进度、`mpv_media_active=false`、无 preload），真正把音源交给 mpv 只有各入口手写的 `consume_play_source_at`。全局热键 `TogglePlay`（`commands/settings.rs`）完全没调用取源；IPC / 托盘 / SMTC 三处各自复制判断且以 `is_consumed` 为唯一守卫；暂停且 mpv 无媒体时 `toggle_play_at` 只对空 mpv 执行 `pause(false)`。
+  2. 断点续播依赖 mpv `start` 属性 + `pending_resume` 状态机：`tick` 在 `time-pos` 刚可读（可能仍是旧值/文件尚未消费 start）就清 `start=none`；显式 seek 只发一次不重试；6s deadline 从 `open_url_at` 起算，冷启动 DNS/TLS/缓冲超过即清 pending 并解除位置抑制 → 进度跳回 0/数秒；首帧前 END_FILE/失败因 `mpv_seen_pos` 永不为真而卡在 `Playing` 无声无错；过期 preload（`start>0` 分支被 `start_pos_ms==0` 条件丢弃并强制重新解析）与 `song_url_v1` 逐档串行请求（jymaster→hires→lossless→exhigh→standard 再 3 次 legacy，单档 `?` 传输错误还会中断整个降级链）叠加成十几秒等待。
+  3. `AppState.consumed` 在 spawn 后立刻写入、`mark_consumed` 顺手清 `resolving`，加载中重复点播放/暂停再播/切音质会重复 spawn，旧任务完成后再次 `open_url_at` 造成回跳重缓冲。
+- **修复**:
+  - 所有入口（IPC `player_toggle_play`、托盘 toggle、SMTC Play/Toggle、全局热键 TogglePlay）统一走 `ensure_playback_started(app, state, engine)` + 纯判断 `needs_source_start(is_consumed, has_active_media, loading)`（`commands/player.rs`）；同一曲正在解析中不重复 spawn；暂停/seek/切歌/改音质会作废在飞解析（`AppState.play_seq` 世代 token）；`consumed` 只在 `open_url_at` 成功（rc>=0）后写入，失败立即 `fail_stream` 并可重试。
+  - `open_url_at` 一律 `start=none`；需要断点续播时由 `tick()` 在本次 load 的 file-loaded/有效 time-pos 后发一次显式绝对 `seek`，落点前把上报位置钉在 target（容差 800ms），落点后取 `max(mpv_pos, target)` 防回跳；早期 END_FILE/EOF/超时统一视为加载失败（`Paused` + `stream_error="音源加载失败，请重试"` + `loading=false`），**不会**自动切下一首；恢复位置在 `duration-1500ms` 以内时归零重播。
+  - `start_pos_ms>0` 时允许复用本次进程内的 preload URL（冷启动本就没有 preload，会 fresh 解析）；`song_url_v1` 单档传输层错误只记录并继续降级。
+
+### 二、Bug 2：显式加载态 `loading` 字段契约
+
+- **字段名**: Rust `PlayerSnapshot.loading: bool`（`src-tauri/src/audio/engine.rs`，`#[serde(default)]`）；TS `PlayerSnapshot.loading?: boolean`（`src/lib/models.ts`）；Zustand `usePlayerStore` 状态 `loading: boolean`（初始 `false`）。
+- **Rust 侧行为契约**:
+  - `loading=true`：`activate_locked`（选曲/播放队列/心动队列/下一首/上一首/自动切歌）、`toggle_play` 从 `Paused→Playing` 且 `!mpv_media_active`（冷启动/恢复后起播）、`open_url_at` loadfile 成功（rc>=0）、异步解析 URL 期间；**已加载后再次 `paused-for-cache`（网络缓存卡顿）也会重新置 true**。
+  - `loading=false`：mpv 真正开始出声（本次 load 收到 file-loaded/playback-restart、time-pos 可用、非 `paused-for-cache`、非 idle/EOF）、播放中暂停、`fail_stream`、加载失败/超时、`restore_memory`（恢复态始终 false）、切歌取消（旧曲 loading 被新曲取代）。
+  - `loading=true` 期间：`tick_locked` 不推进墙钟，`snapshot_from` 不做时间外推，`position_ms` 恒为真实位置（冷启动=恢复进度；缓存卡顿=最后一次真实位置）；`snapshot_from` 输出 `stream_*` 元数据。
+  - `main.rs` 心跳循环把 `snap.loading` 与 `stream_level/stream_br/stream_encode_type/stream_sample_rate/stream_codec` 变化纳入 `state_changed`，状态翻转立即 `emit("furina://player-state")`。
+- **前端 store 行为契约（`src/stores/player.ts`）**:
+  - `applySnapshot`：`backendLoading = Boolean(snap.loading) && snap.mpv_loaded`（仅 libmpv 后端生效，WebAudio 兜底/演示模式忽略）；`loading = backendLoading`；**`loading=true` 时对外的 `playing` 强制为 `false`**（现有 PlayerBar 的 rAF 只认 `playing`，因此即使尚未接入 loading 图标，进度条也会立刻冻结、不再假前进/回跳）；`positionMs = snap.position_ms`，`hostTimestampMs = 收到时间`；`loading=false` 时 `playing = snap.playing`。
+  - 乐观态：Tauri 桌面端点播放且需要起播/恢复时先 `{ loading: true, playing: false }`，**保持 `positionMs` 不变**（冷启动不跳 0）；`selectTrack` / `playQueue` 乐观 `positionMs: 0, loading: true, playing: false` 并清空上一首实际音质；`loading=true` 期间再次点击播放走“取消/暂停”分支（只 invoke 后端，不再乐观置 playing=true）；invoke 失败统一 `loading=false, playing=false, streamError`。
+  - `src/lib/lyric.ts` 的 `PlaybackClock` 新增可选 `loading?: boolean`：`loading===true` 时 `interpolatePositionMs` 不做墙钟外推，直接返回 clamp 后的 `positionMs`（store 内部 `setPlaybackRate` 已传入 `loading`）。
+- **给 gemini-web 的对接点（PlayerBar）**:
+  - 加载动态图标：读取 `usePlayerStore((s) => s.loading)`；加载期间 `playing` 为 `false`，播放/暂停按钮应以 `loading` 优先显示加载态，不要用 `playing` 推断“正在准备播放”。
+  - 冻结进度条 rAF：现有实现因 `playing=false` 已冻结；接入后建议在 `paint()` 里传 `loading: s.loading` 给 `interpolatePositionMs` 作为双重保险，并在 `subscribe` 比较条件与 `wakeProgressRef` 判断里加入 `loading`（`loading=true` 时不唤醒 rAF）。
+  - 加载期间 `positionMs` 已是后端冻结的真实位置/恢复进度，UI 无需归零或做偏移；切歌加载中 `streamLevel/streamBr/...` 会被清空，不要回退显示上一首。
+
+### 三、Bug 3：单曲真实音质（不再虚标 / 默认最高档 + 单曲自动回落）
+
+- **Rust `Track` 新增字段**（`src-tauri/src/api/models.rs`，均 `#[serde(default)]`，旧 SQLite / 播放记忆 JSON 可兼容反序列化）:
+  - `playable_qualities: Vec<String>` — **该单曲**在当前账号下真实可播放的档位（降序，如 `["exhigh","standard"]`；未知/无 privilege 时保守为 `["standard"]`）。
+  - `max_playable_quality: Option<String>` — `playable_qualities` 首项。
+  - `quality_label: String`（已有字段，语义修正）— 列表展示标签，改为 `quality_label(max_playable_quality)` 的真实值（仅有 standard/exhigh 的歌不再出现“无损 FLAC / Hi-Res / 超清母带”）。
+- **TS `Track`**（`src/lib/models.ts`）新增可选字段：`playable_qualities?: string[]`、`max_playable_quality?: string | null`；`quality_label` 保持必填并展示真实最高可播标签。
+- **真实播放音质字段**（切歌/加载未完成时清空，绝不用上一首或期望档位充数）:
+  - Rust `PlayerSnapshot`: `stream_level: Option<String>`（已有，真实取流返回的 level，如 `"exhigh"`/`"standard"`/`"local"`；`open_url_at` 成功时由 `mark_stream_ready(track_id, level, br, encode_type)` 写入）；`stream_br: u32`（实际 br，bps，本地为 0）；`stream_encode_type: Option<String>`（实际 `type`/`encodeType`，如 `"flac"`/`"mp3"`）；`stream_sample_rate: Option<u32>`（mpv 实测 `audio-params/samplerate`）；`stream_codec: Option<String>`（mpv 实测 `audio-codec-name`）。
+  - TS `PlayerSnapshot` / store：`stream_level` → `streamLevel`（已有）、`stream_br` → `streamBr`、`stream_encode_type` → `streamEncodeType`、`stream_sample_rate` → `streamSampleRate`、`stream_codec` → `streamCodec`（初始 `0/null/null/null/null`）。`applySnapshot` 在 `backendLoading && 曲目切换` 时强制清空这五项；`mark_stream_ready`（元数据到达）不清 `loading`，`loading` 只在 mpv 真正出声/暂停/出错时翻转。
+  - **全局偏好与实际音质分离**：`usePlayerStore.quality` / Rust `engine.quality()` 是全局偏好（默认 `"jymaster"`，`AppSettings::default`、`src/lib/models.ts` `DEFAULT_SETTINGS.quality`、player store 初始值、`src/lib/settings.ts` 非法值兜底均已改为 `jymaster`）；播放某首只有 320k 的歌只回落该曲 `resolve_request_level(preferred, track)`（实际请求档与 `stream_level`），**不会修改全局偏好**；切到有母带的歌自动恢复请求/显示母带。
+- **解析规则**（`api/models.rs` + `api/music.rs`）:
+  - `canonical_quality_level` 识别 `jymaster/sky/jyeffect→jymaster`、`hires/hr→hires`、`lossless/sq→lossless`、`exhigh/h/higher→exhigh`、`standard/m/l→standard` 及中文标签；码率兜底 `>=4_000_000 jymaster / >=1_500_000 hires / >=900_000 lossless / >=300_000 exhigh / else standard`（纠正 999_000 误标 Hi-Res、1_999_000 误标母带）。
+  - `MembershipTier::{Free,Vip,Svip}`（`from_vip(vip_type, red_vip_level)`：`vip_type<=0→Free`、`red_vip_level>=1→Svip`、否则 `Vip`；上限 `Free→exhigh / Vip→hires / Svip→jymaster`）；全局账号档位由 `ApiClient::set_profile` / `clear_session` 同步（`set_account_membership` / `account_membership`）。
+  - `playable_qualities_for(privilege, song_fee, tier)` 逐曲取 `maxBrLevel` / `playMaxBrLevel` / `plLevel` / `maxbr`/`playMaxbr`/`pl`/`dl`/`fl` 与 `h/m/l/sq/hr` 证据，`play_cap = min(曲目最高, 账号 playMax, plLevel, 会员上限)`；`st<0` 或免费账号遇 `fee∈{1,4}` 且 `pl==0` 且无 play 证据时保守回落到 `["standard"]`；`dl/fl` 只作存在证据不作播放上限。
+  - `resolve_request_level(preferred, track)`：在 `playable_qualities` 中选“质量 ≤ 偏好”的最高档（偏好本身偏低时尊重偏好，如偏好 `standard` 时母带曲也只请求 `standard`）；列表为空（老数据/无 privilege）回落 `canonical(preferred)`。`song_url_v1` 从该档开始逐档降级，`parse_url_item` 以服务端返回的 `level`/`br`/`type|encodeType` 为准（服务端静默降档时如实报告低档）；`song_url_v1_for_track` 为便捷入口。
+  - 云盘：`api/cloud.rs` 未调用 `map_track`，`CloudTrack` 仍按自有文件原档码率/`quality_label_for_bitrate` 计算，不被官方音质字段覆盖（未改动云盘逻辑）。
+- **给 gemini-web 的对接点（PlayerBar 音质弹窗与列表徽标）**:
+  - 列表/当前曲徽标：用 `currentTrack.quality_label`（真实最高可播标签）或 `currentTrack.max_playable_quality` 映射 `QUALITY_LABEL`（`standard/exhigh/lossless/hires/jymaster`）。
+  - 音质弹窗可选项：按 `currentTrack.playable_qualities` 逐项渲染并置灰/隐藏不可播档位（为空时回退 `QUALITY_CYCLE`）；选中项高亮用全局偏好 `quality`，同时可标注“当前实际 `streamLevel`”；不要用 `state.quality` 当实际播放音质。
+  - 实际播放音质（Hi-Res/母带徽标、弹窗“正在播放”）：读取 `streamLevel / streamBr / streamEncodeType / streamSampleRate / streamCodec`；`loading===true` 或切歌瞬间这些字段为 `null/0`，此时显示加载中而不是上一首音质。
+
+### 四、验证结果
+
+- `cargo test`（`src-tauri/`）：**307 passed / 0 failed / 3 ignored**（新增 engine 状态机测试：`cold_start_restored_then_toggle_play_holds_position_until_audio_starts`、`track_switch_enters_loading_and_freezes_until_audio_started`、`paused_for_cache_reenters_loading_and_freezes`、`pause_error_and_restore_clear_loading`、`stream_quality_snapshot_reflects_provider_result_and_clears_on_track_switch`、`per_track_request_level_falls_back_without_polluting_global_preference`；`api::music` 37 项含会员分级/虚标/降级/解析；`player.rs::needs_source_start_matrix`）。运行后已确认无遗留 `test-tmp`。
+- `npx tsc --noEmit`：**exit 0**。
+- `npm test`（`vitest run`）：**36 files / 362 tests passed**（含新增 `src/stores/player.loading.test.ts` 与 `player.test.ts` 的 loading 冻结、真实音质与偏好分离、连续跨档切歌 `playable_qualities` 互不串扰用例，`lyric.test.ts` 的 loading 不外推用例）。
+- **遗留说明**: 未在真实 Windows 桌面 + 在线音源上做人工长听验证（本轮仅单测/状态机与静态校验）；`ACCOUNT_TIER` 为进程级全局原子量，运行时单账号无影响；旧库中缺 `playable_qualities` 的历史 Track 反序列化后为空，播放时回落到全局偏好并由服务端实际返回决定 `stream_level`；`AppSettings` 中已保存的旧用户偏好值（如显式保存过 `hires`）不会被强制覆盖，仅默认值与非法值兜底改为 `jymaster`。
+- **本轮改动文件**:
+  - `src-tauri/src/audio/engine.rs`
+  - `src-tauri/src/commands/player.rs`
+  - `src-tauri/src/commands/settings.rs`
+  - `src-tauri/src/main.rs`
+  - `src-tauri/src/state.rs`
+  - `src-tauri/src/system/tray.rs`
+  - `src-tauri/src/api/models.rs`
+  - `src-tauri/src/api/music.rs`
+  - `src-tauri/src/api/auth.rs`
+  - `src-tauri/src/api/client.rs`
+  - `src-tauri/src/storage/settings.rs`（仅测试期望随默认音质更新）
+  - `src-tauri/src/audio/queue.rs`、`src-tauri/src/commands/downloads.rs`、`src-tauri/src/storage/db.rs`、`src-tauri/src/commands/library.rs`（仅补齐新字段字面量）
+  - `src/lib/models.ts`
+  - `src/lib/lyric.ts`、`src/lib/lyric.test.ts`
+  - `src/lib/settings.ts`、`src/lib/settings.test.ts`
+  - `src/stores/player.ts`、`src/stores/player.test.ts`、`src/stores/player.loading.test.ts`（新增）
+  - `src/stores/settings.test.ts`
+  - `DELIVERY.md`
+
+---
+
+## 2027-01-01 主分支最终前端接线（队列居中 / 沙龙纯图标 / loading 加载态与进度冻结 / 单曲与正在播放真实音质）
+
+- **状态**: done（未 git commit / 未 push / 未打安装包）
+- **范围边界**: 仅修改 `src/components/PlayerBar.tsx`、`src/components/PlayerBar.module.css`、`src/components/LyricPanel.tsx` 与 `DELIVERY.md`；未改动或回滚 `src-tauri/**`、`src/stores/**`、`src/lib/**`、`src/App.*`、`CommentsDrawer.*`、`Cloud.*` 以及 `LyricPanel` 纯文字歌词与 `flyingCoverPortal`。
+- **改动明细**:
+  1. **恢复播放队列打开自动居中定位**（`src/components/PlayerBar.tsx`、`PlayerBar.module.css`）：恢复 `queueListRef` / `.queueList { position: relative }`、按唯一 `activeQueueIndex` 绑定活跃行 ref、`centerQueueActiveRow`（`offsetTop` 居中计算）及 `useLayoutEffect` + 双帧 `requestAnimationFrame`，打开队列/切歌/切播放模式/队列变化与点击定位按钮均自动居中定位到当前播放曲目。
+  2. **恢复底栏沙龙成员切换按钮纯图标化**（`src/components/PlayerBar.tsx`、`PlayerBar.module.css`）：移除成员名字文字，改用 `28×28` 圆形按钮呈现 `22×22` 成员头像（`.salonSwitchIcon`），保留 `title`、`aria-label` 与悬停金边光环动效，并移除窄屏隐藏规则。
+  3. **接入 `loading` 歌曲加载态与进度条 rAF 严格冻结**（`src/components/PlayerBar.tsx`、`PlayerBar.module.css`）：
+     - 订阅 `usePlayerStore((s) => s.loading)`，当 `loading === true` 时主播控按钮显示旋转加载环 `IconLoading`（`data-loading="true"`、`aria-busy`、`aria-label="正在加载音源，点击取消"`，且隐藏 `BeatRipple`），适配四套主题并在 `data-motion="calm"` 降级为温和呼吸脉冲、`prefers-reduced-motion: reduce` 静止。
+     - 进度条 `paint()` 向 `interpolatePositionMs` 传入 `loading: s.loading`，且在 `paint()` 返回值、`wakeProgressRef`、初始唤醒、`usePlayerStore.subscribe` 与 `visibilitychange` 全路径门控 `!loading`，确保加载期间进度条 rAF 严格冻结不前进不回跳。
+  4. **接入单曲真实可播音质与正在播放真实音质**（`src/components/PlayerBar.tsx`、`PlayerBar.module.css`、`src/components/LyricPanel.tsx`）：
+     - 音质选择弹窗仅按 `currentTrack.playable_qualities` 列出当前曲目在当前账号下真实可播的档位（缺失时回退 `QUALITY_ORDER`），顶部概要条清晰区分「全局偏好」与本曲上限自动回落提示，各选项分别用「播放中」/「偏好」徽标区分当前实际档位与全局偏好。
+     - 底栏左侧小标（`.miniQuality`）、底栏右侧双行音质徽标（`.qualityBadge`）及沉浸播放页 `LyricPanel` 音质徽标均展示 `streamLevel / streamBr / streamSampleRate / streamEncodeType` 真实正在播放音质（如 `FLAC 96kHz` / `MP3 320kbps` / `本地离线`）；`loading === true` 时显示「加载中」，绝不沿用上一首旧音质。
+- **验证结果**:
+  - `npx tsc --noEmit`：**exit 0**（0 errors）
+  - `npm test`（`vitest run`）：**exit 0** — **36 test files passed (36) / 362 tests passed (362)**（耗时 2.49s）
+- **本轮改动文件**:
+  - `src/components/PlayerBar.tsx`
+  - `src/components/PlayerBar.module.css`
+  - `src/components/LyricPanel.tsx`
+  - `DELIVERY.md`
+
+---
+
+## 2027-01-01 终版打包与无损覆盖安装
+
+- **状态**: done（未修改任何源码、未 commit / push、未发布 GitHub）
+- **分支**: `main`
+- **边界确认**: 未执行 `git checkout` / `git restore` / `git reset`；未读取 `session.enc` 内容；仅按流程更新本 `DELIVERY.md`，其余既有工作区改动保持原样。
+
+### 质量门复核
+
+| 检查项 | 命令 | 结果 |
+| :--- | :--- | :--- |
+| TypeScript 类型检查 | `pnpm exec tsc --noEmit` | **exit 0，0 errors** |
+| 前端测试 | `pnpm test` | **exit 0，36 test files / 362 tests passed** |
+| Rust 单元测试 | `src-tauri` 下 `cargo test`（`TEMP` / `TMP` 指向 `src-tauri\target\test-tmp`） | **exit 0，307 passed / 0 failed / 3 ignored**；测试后 `test-tmp` 内无残留并已删除该目录 |
+
+### Release 构建与安装包
+
+- `pnpm tauri build --no-bundle`：**exit 0**，生成 `src-tauri\target\release\furina-ncm.exe`（`10,501,120` bytes，版本 `0.1.0`）。Cargo 仅报告 1 条 `src/api/music.rs` 未使用 import 警告；未为消除警告修改源码。
+- `scripts\build-installer.ps1 -SkipBuild`：通过 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File` 调起成功（当前会话 ExecutionPolicy 拦截直接执行），生成 `installer\out\FurinaNCM-Setup-0.1.0-x64.exe`（`43,453,441` bytes）。
+- 安装包 SHA-256：`b7b620c462ddf7026abd6f301cbafc3a0a86edbcfeda19ac898534ef1cb2fcf9`（与 `.sha256` 文件一致）。
+- Release 可执行文件 SHA-256：`d4a8c92cb7e72479d490ed577b2763c95c6a8ef7387998c5e8dfb1d6ea4d536a`。
+
+### 安装前 APPDATA 元数据快照
+
+- 仅结束旧 `furina-ncm.exe` 进程：停止前 1 个（PID `50476`，`D:\Program Files\FurinaNCM\furina-ncm.exe`），停止后 0 个。
+- 快照时间（UTC）：`2027-01-01T07:03:12.8758924Z`；根目录：`C:\Users\34982\AppData\Roaming\FurinaNCM`。
+- 快照规模：**76 个文件 + 1 个目录（`covers`）= 77 项**；记录路径、大小、SHA-256、UTC 修改时间（含 ticks）。`session.enc`（`2,083` bytes，mtime `2027-01-01T06:11:00.7279651Z`）仅记录路径/大小/修改时间，**SHA-256 标记为未计算，未读取其内容**；其余 75 个文件均计算 SHA-256。
+
+### 静默覆盖安装
+
+- 复制安装包到无空格临时路径：`C:\Users\34982\AppData\Local\Temp\FurinaNCM-final-install-20270101\FurinaNCM-Setup-0.1.0-x64.exe`。
+- 复制校验：源文件与副本均为 `43,453,441` bytes，SHA-256 均为 `b7b620c462ddf7026abd6f301cbafc3a0a86edbcfeda19ac898534ef1cb2fcf9`，`fc.exe /b` 字节比对 exit 0。
+- 安装参数：`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /DIR="D:\Program Files\FurinaNCM"`。
+- 安装器退出码：**0**；临时安装包副本已清理并确认不存在。
+- 安装后校验：`D:\Program Files\FurinaNCM\furina-ncm.exe` 大小 `10,501,120` bytes、版本 `0.1.0`，SHA-256 `d4a8c92cb7e72479d490ed577b2763c95c6a8ef7387998c5e8dfb1d6ea4d536a`，与 release 产物**一致**。
+
+### 安装后 APPDATA 零差异确认
+
+- 快照时间（UTC）：`2027-01-01T07:03:57.5895786Z`（启动新版应用之前）。
+- 规模仍为 **76 个文件 + 1 个目录（77 项）**。
+- 逐项比对路径、类型、大小、SHA-256、SHA-256 备注、修改时间字符串与 UTC ticks：**0 项差异（0 missing / 0 changed）**。
+- 安装后、启动前 `furina-ncm` 进程数为 0。
+
+### 新版启动验证
+
+- 启动 `D:\Program Files\FurinaNCM\furina-ncm.exe`；复核时进程数 **1**（PID `41620`），路径为新安装目录，窗口标题 **`FurinaNCM`**，`Responding=True`。
+- 全程未修改源码、未读取 `session.enc` 内容、未执行 commit / push / GitHub 发布。
+
+---
+
+## 2027-01-01 歌单/「我喜欢的音乐」下行同步、1000 首截断与红心缓存修复
+
+- **状态**: done（未 git commit / push，未打安装包）
+- **范围边界**: 仅修改 `src-tauri/src/api/models.rs`、`src-tauri/src/api/music.rs`、`src-tauri/src/storage/db.rs`、`src-tauri/src/commands/library.rs`、`src/stores/library.ts`、新增 `src/stores/library.sync.test.ts` 与 `DELIVERY.md`；未触碰 `src/components/**`、`src/views/Cloud.*`、`src/App.*`，未执行 `git checkout/restore/reset`。
+
+### 根因确认（按主人最终澄清）
+
+1. **5 首红心其实已成功写入网易云官方服务端**（官方客户端为 1005 首、顶部正是 nightfall / Lost Aria / ソラの議事録 / Infinity Heaven / 曇り空の向こうは晴れている）；FurinaNCM 仍显示旧的 1000 首，是**下行读取 + 本地缓存**问题，不是上行丢收藏。
+2. **1000 首截断/陈旧缓存的来源**：
+   - `library_playlist_detail`（`commands/library.rs`）在 `force=false` 时只要 SQLite 有 `playlist_tracks` 命中就直接返回，没有任何 TTL / 完整性校验；前端 `loadPlaylist` 又永远传 `force:false`，且从不后台强刷。于是旧的 1000 首快照被永久锁死，云端后续新增的 5 首永远看不到。
+   - 旧 `playlist_detail` 在 `trackIds` 缺失/为空时会回退到服务端截断的 `playlist.tracks`，没有任何防护；同时 `tracks` 详情缺失时缓存映射与歌单 `track_count` 可能不一致。
+   - `cached_playlist_detail` 只比较 `tracks.len()` 与缓存映射自身 `ids.len()`，不比较歌单真实 `track_count`；旧的截断快照始终被判定为“完整命中”。
+   - `save_playlists(&[detail.playlist])` 会把该歌单 `sort_order` 重置为 0；歌单元数据、曲目载荷、映射关系分三个事务写入，失败被 `let _ =` 吞掉，可能留下半更新。
+3. **红心链路**：
+   - 旧 `like_track` 走 `/weapi/radio/like`（私人 FM 通道），只做宽松 `ensure_ok`——响应缺少整数 `code` 时被默认当 200，且不校验 `data=false`，可能把服务端未确认的写入当成功；
+   - `toggle_like` 成功后只更新 `tracks.payload.liked` 和播放器镜像，**不更新**「我喜欢的音乐」在 SQLite 的 `playlist_tracks` 成员关系、顺序与 `playlists.track_count`，也不触发前端红心歌单刷新。
+
+### 修复内容
+
+**Rust 下行（`api/music.rs`、`api/models.rs`）**
+- `Playlist` 新增 `update_time`（映射 `playlist.updateTime`）；`PlaylistDetail` 新增 `from_cache: bool`（前端据此判断是否需要后台强刷）。
+- `extract_playlist_track_ids` 严格以完整有序的 `playlist.trackIds` 为准；无 `trackIds` 且内联 `tracks` 少于 `trackCount` 时直接报错，不再把截断的 `tracks` 当全量。
+- `/weapi/v3/song/detail` 每批 **500** 个 ID（`SONG_DETAIL_BATCH_SIZE`，≤500），串行读完所有批次；每批按请求 ID 顺序严格重组，`songs`/`privileges` 优先按 `privilege.id` 配对、否则按位置配对，保证单曲真实音质档位跟着正确曲目。
+- `playlist_detail` 最终把 `playlist.track_count` 设为完整 `trackIds.len()`（如 1005），绝不保留服务端截断的 1000。
+- 抽出 `playlist_detail_with` / `like_track_with` 传输泛型，便于离线单测。
+
+**Rust 缓存与红心（`storage/db.rs`、`commands/library.rs`）**
+- 新增 `Db::save_playlist_snapshot`：单个 SQLite 事务内 upsert 歌单（保留原 `sort_order`）、upsert 曲目载荷、`DELETE playlist_tracks` 后按最新 `trackIds` 顺序重写 `sort_order`；比较歌单元数据（含 `update_time`）与完整 ID 顺序，只有变化才写并返回 `true`。
+- `cached_playlist_detail` 在 `ids.len() < playlist.track_count` 时视为不完整缓存（返回 `None` 走云端）；缓存命中统一标记 `from_cache=true`。
+- `library_playlist_detail`：`force=false` 时缓存仅作为**秒开占位**返回；`force=true` 时强制拉取云端并用 `save_playlist_snapshot` 原子更新缓存，网络失败回退旧缓存；未登录/无缓存报真实错误。
+- `like_track` 改走现代网页红心接口 `/weapi/song/like`，参数按网页端发送（`trackId`/`like` 字符串、`time:"3"`，CSRF 由 `post_weapi` 同时注入 body 与 query）；`validate_like_response` **严格要求响应包含整数 `code == 200`**，缺 `code`、`code` 非整数、非 200（301/250/-460/405/502 等）或 `data === false` 全部返回真实错误；仅当 `/weapi/song/like` 返回 `code=404`（接口缺失）时才 fallback 到 `/weapi/radio/like`，并严格校验 + 双错误合并上报。
+- `toggle_like` 仅在 `like_track` 成功后写库：`set_track_liked` + `sync_liked_playlist_toggle`（喜欢时把曲目前插到位置 0，取消时移除，同步刷新 `playlist_tracks` 与 `playlists.track_count`；空缓存不伪造单曲快照）；失败时命令直接返回 Err，不写库、不改播放器镜像。
+
+**前端（`src/stores/library.ts`）**
+- `loadPlaylist(id, force?)` 改为 **stale-while-revalidate**：先取 `force:false` 的 SQLite 占位立即渲染；若返回 `from_cache === true` 且已登录，再自动调用 `force:true` 后台拉取云端 1005+ 首并覆盖。`force:true` 直接走云端。新增 `refreshPlaylist(id?)` 供后续 UI 刷新入口调用。
+- 云端权威详情（`from_cache === false`）不再合并旧 `likedTracks` extras，完全以云端顺序/数量/成员为准；同时把详情中的红心曲目并入 `likedIds` 并同步播放器镜像，修复 `likelist` 滞后时「我喜欢」视图过滤掉新红心的问题。缓存占位仍保留 extras 合并，避免旧详情吞掉刚确认的红心。
+- `toggleLike` 失败回滚除 `likedIds`、`likedTracks`、红心歌单、`track_count`、播放器镜像外，还恢复该曲目在 `likedTracks`/`playlistTracks` 中的原始位置；成功保持前插最新红心并同步计数。
+
+### 新增测试
+
+- Rust `api::music::tests`：
+  - `extract_playlist_track_ids_keeps_all_1005_and_ignores_truncated_tracks`
+  - `playlist_detail_fetches_1005_tracks_in_batches_and_preserves_track_ids_order`（3 批 500/500/5、逆序响应仍还原严格 `trackIds` 顺序、`track_count=1005`、`privileges` 跟随正确曲目）
+  - `parse_song_detail_batch_keeps_requested_order_and_pairs_privileges`
+  - `like_uses_web_song_like_string_params_and_strict_code_200`
+  - `like_rejects_non_200_missing_code_and_data_false_without_fake_success`
+  - `like_falls_back_to_radio_like_only_when_song_like_is_missing_and_reports_both_failures`
+- Rust `storage::db::tests`：
+  - `playlist_snapshot_rewrites_all_1005_in_order_and_reports_changes`（旧 1000 快照 → 新 1005 顺序写入、幂等、仅换序也判定变化）
+  - `liked_playlist_toggle_prepends_new_heart_and_removes_unlike`
+- Vitest `src/stores/library.sync.test.ts`（6 项）：1000 首缓存占位 → 自动 `force:true` 覆盖为 1005 首严格顺序；直接强制刷新；后台刷新失败保留占位；点赞失败回滚 likedIds/likedTracks/红心歌单/计数/播放器；取消喜欢失败按原位置回滚；确认成功后新红心前插并同步计数。
+
+### 验证结果
+
+| 检查项 | 命令 | 结果 |
+| :--- | :--- | :--- |
+| Rust 全量单测 | `src-tauri` 下 `cargo test` | **exit 0：315 passed / 0 failed / 3 ignored** |
+| TypeScript 类型检查 | `npx tsc --noEmit` | **exit 0** |
+| 前端全量测试 | `npm test`（Vitest） | **exit 0：37 test files / 368 tests passed** |
+| 临时目录 | 检查仓库内 `test-tmp` | 无残留（不存在该目录） |
+
+- 未在真实登录账号 + 网易云在线接口上做人工端到端复核（本轮仅离线单测/类型检查；红心接口 payload 依据网页端实现与社区实测证据调整）。
+
+## 打包与无损覆盖安装（Release 0.1.0）
+
+- **Date**: 2027-01-01
+- **Status: done**
+- **边界**: 未修改任何源码；未执行 `git checkout/restore/reset`、`git commit/push`；未发布 GitHub；未读取 `session.enc` 内容（仅目录元数据快照）。工作区原有的源码改动保持原样。
+
+### 1. 质量门复核
+
+| 检查项 | 命令 | 结果 |
+| :--- | :--- | :--- |
+| TypeScript 类型检查 | `pnpm exec tsc --noEmit` | **exit 0，0 error** |
+| 前端单元测试 | `pnpm test`（Vitest） | **exit 0：37 test files / 368 passed / 0 failed** |
+| Rust 全量单测 | `src-tauri` 下 `cargo test` | **exit 0：315 passed / 0 failed / 3 ignored** |
+| 临时目录清理 | `src-tauri\target\test-tmp` | 测试后不存在，无需删除，复核仍不存在 |
+
+### 2. Release 构建与安装包
+
+| 检查项 | 命令 | 结果 |
+| :--- | :--- | :--- |
+| Release 构建 | `pnpm tauri build --no-bundle` | **exit 0**（`Finished release profile in 3m 38s`）；产物 `src-tauri\target\release\furina-ncm.exe`，**10,513,920 字节**，LastWriteTime `2027-01-01 15:32:44`；编译期有 1 条既有 `unused_imports` warning（`src-tauri/src/api/music.rs:12`），未改源码 |
+| 安装包构建 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\build-installer.ps1 -SkipBuild` | **exit 0**（`Successful compile`）；产物 `installer\out\FurinaNCM-Setup-0.1.0-x64.exe`，**43,460,134 字节**，LastWriteTime `2027-01-01 15:33:24`（直接调用 `.ps1` 被执行策略拦截，改用 `-ExecutionPolicy Bypass` 子进程完成） |
+
+- Release 产物 SHA-256：`ad76b13251204ee09296a5d81c2b8a0fde2ff57f77df9f77db77bd485365424f`
+- 安装包 SHA-256：`64a6bdfc95fa24f0b9bc48a204afc909dc7f6cfe94311f213a92db33375d3007`（与 `installer\out\FurinaNCM-Setup-0.1.0-x64.exe.sha256` 一致）
+
+### 3. 安装前进程与 APPDATA 只读元数据快照
+
+- 仅结束旧 `furina-ncm.exe` 进程：PID `41620`（路径 `D:\Program Files\FurinaNCM\furina-ncm.exe`）；结束后同名进程计数 `0`。
+- 对 `%APPDATA%\FurinaNCM` 做递归**只读元数据**快照（相对路径、是否目录、长度、CreationTimeUtc、LastWriteTimeUtc、Attributes），共 **78 条**（`covers\` 目录 + 73 个封面文件 + `.lru.json` + `flutter_store.json.tmp` + `furina.db` + `furina.db-shm` + `furina.db-wal` + `session.enc`）。
+- `session.enc` 仅记录名称/长度 2103 字节/时间戳，**未打开、未读取、未哈希其内容**；其余文件同样未读取内容。
+- 快照落盘于 `%TEMP%\furina-install-audit\appdata-pre.json`（位于 APPDATA 之外，不污染被观测目录）。
+
+### 4. 临时副本校验与静默覆盖安装
+
+- 复制目标：`C:\Users\34982\AppData\Local\Temp\furina-install-audit\FurinaNCM-Setup-0.1.0-x64.exe`（无空格路径，43,460,134 字节）。
+- 复制后 SHA-256 与源文件及 `.sha256` 清单三方一致（`64a6bdfc…3007`）。
+- 安装参数：`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /DIR="D:\Program Files\FurinaNCM"`。
+- **安装器退出码 0**，耗时约 6.2 秒；安装目录 `furina-ncm.exe` 为 10,513,920 字节 / LastWriteTime `2027-01-01 15:32:44`。
+- 安装目录 `furina-ncm.exe` SHA-256：`ad76b13251204ee09296a5d81c2b8a0fde2ff57f77df9f77db77bd485365424f`，与 Release 产物**一致**。
+- 临时安装包副本已删除并复核不存在；快照 JSON 保留在 `%TEMP%\furina-install-audit\` 供审计。
+
+### 5. APPDATA 零差异与启动验证
+
+- 安装完成后（启动新版之前）重新采集同样的 78 条元数据并逐字段比对：**diff count = 0**（无新增、无删除、长度/时间戳/属性均无变化）。
+- 启动 `D:\Program Files\FurinaNCM\furina-ncm.exe`：PID `41144`；同名进程数 **1**；`MainWindowTitle = FurinaNCM`；`Responding = True`；主窗口句柄 `13567882`；启动时间 `2027-01-01 15:34:21`。
+- 说明：安装包内嵌的 `DELIVERY.md` 是打包时刻的版本，其后的安装记录只追加在仓库本文件中。
+
+---
+
+## 2027-01-01 移除沉浸播放页右上角评论入口（仅保留底栏评论入口）
+
+- **状态**: done（未 git commit / 未 push / 未打安装包）
+- **改动**: 仅修改 `src/components/LyricPanel.tsx`（移除沉浸页右上角「评论」按钮、无用的 `IconComment` 组件及 `useCommentsStore` 导入/订阅，`LyricPanel.module.css` 确认无评论专用残留样式）；未触碰纯文字歌词、`flyingCoverPortal`、`PlayerBar` 及其他源码。
+- **验证**: `npx tsc --noEmit` → **exit 0**；`npm test` → **37 test files / 368 tests passed**。
+
+---
+
+## 2027-01-01 控件开合动画全面完善（Batch 1 → 2 → 3 全量落地）
+
+- **状态**: done（未 git commit / 未 push / 未打安装包）
+- **依据方案**: `docs/motion-polish-plan.md`
+- **红线核查**: 未触碰 `src-tauri/**`；未执行 `git checkout/restore/reset/commit/push`；全仓 `src/**` 实时 `backdrop-filter` 声明数为 **0**；10 项既有成果零回滚（`sidebarFooter=0`、`themeCapsule=0`、`operaSeal=0`、`vinylPeek=0`、`LyricPanel` 无评论按钮、`flyingCoverPortal` 与 `lyricSpacer` 纯文字歌词、`centerQueueActiveRow`、`salonSwitchIcon`、`IconLoading`、`playable_qualities` 均已逐项核实完好）。
+- **Batch 1 — 底座共性升级**:
+  - `src/styles/tokens.css` & `src/styles/base.css`：新增浅/深双主题遮罩 `--bg-scrim`（浅 `0.24` / 深 `0.52`）及语义退场时长 `--dur-drawer`、`--dur-exit-pop`、`--dur-exit-drop`、`--dur-exit-modal`、`--dur-exit-drawer`，同步适配 `calm / ripple / vivid` 三档与 `prefers-reduced-motion: reduce`。
+  - `src/lib/motion.ts` & `src/lib/motion.test.ts`：校准 `MOTION_DURATIONS`（`popoverExitMs: 150`、`modalExitMs: 165`、`drawerExitMs: 190`、`dropdownExitMs: 135`、`inlineExitMs: 155`，均含 `+25ms` 安全缓冲防截断）并更新单测。
+  - `src/hooks/useAnimatedPresence.ts`：升级进场为双 rAF 消除 WebView2 首帧跳闪；新增 `onExitTransitionEnd` 精准卸载、`useInert`（`closing` 态禁用指针+键盘误触）与 `useLazyEntrance`（修复 `Suspense` 懒加载首开吞动画）。
+  - `src/components/AnchoredPopoverPortal.tsx` & `src/components/SignalPathPopover.{tsx,module.css}`：增加未测量首帧 `visibility: hidden` 防跳位、动态计算 `--popover-origin-x/y` 锚点缩放、`closing` 态自动置 `inert`、`onTransitionEnd` 透传，并将 `SignalPathPopover` 合并复用 `AnchoredPopoverPortal`。
+- **Batch 2 — 抽屉、全模态弹窗、沉浸页与主题切换**:
+  - `src/components/PlayerBar.{tsx,module.css}` & `src/App.{tsx,module.css}` & `src/views/Search.{tsx,module.css}`：全部浮层接入 `onExitTransitionEnd` 与动态 `transform-origin`；`PlayerBar` 5 浮层统一改为 `::after` 1px 香槟金叠层细边防缩放毛刺并补齐 `calm` 档 120ms 齐步过渡；搜索联想改外部 `pointerdown` 立即收起。
+  - `src/components/CommentsDrawer.{tsx,module.css}`：切换 `drawerExitMs (165/190ms)`、改 `document.body` Portal + `--bg-scrim` + `useInert` + `::after` 细边，并为楼层回复 `FloorSection` 补齐平滑展开/收起过渡。
+  - 全部模态弹窗（`LoginModal`、`AudioDiagnosticsModal`、`OfflineDuplicatesModal`、`OfflineTagEditModal`、`PlaylistBackupModal`、`Cloud` 匹配/删除弹窗 + `Downloads`/`Playlist`/`Settings` 调用端）：统一迁移至 `document.body` Portal、`--bg-scrim`、`useInert`、`onExitTransitionEnd`、`::after` 金边及 `useLazyEntrance` 首开动画修复；`LoginModal` 遮罩统一改用 `onMouseDown`。
+  - `src/components/LyricPanel.tsx`：飞行期改只隐藏 `.coverFrame` 解耦 `.miniHatPin` 小帽子，消除扁平主题封面落地瞬闪；`src/components/OceanBackdrop.{tsx,module.css}`：补齐 `calm` 档直接切换拦截并将水线过渡由 `top` 迁至纯 GPU `transform: translate3d`；`src/components/ArkheCurtain.tsx`：微调 `vivid` 档梯度。
+- **Batch 3 — 视图内轻展开过渡**:
+  - 新增公共组件 `src/components/InlineCollapse.{tsx,module.css}`（`grid-template-rows: 0fr→1fr` + `opacity` + `translate3d`，含 `useInert` 与三档降级）。
+  - 接入 `EqEditor`（APO 粘贴面板与导入提示）、`DailyRec`（心动说明栏 / 批量下载条 / 状态条）、`Playlist`（批量下载条 / 下载反馈条）、`History`（本机清空内联确认条与状态提示色过渡）、`Settings`（频谱调参展开区）。
+- **验证结果**:
+  - `npx tsc --noEmit`：**exit 0**（0 errors）
+  - `npm test`（`vitest run`）：**exit 0** — **37 test files passed (37) / 368 tests passed (368)**（含 `motion.test.ts` 15 tests 全绿）
+
+---
+
+## 打包与无损覆盖安装（Release 0.1.0，2027-01-01 16:00–16:06）
+
+- **Date**: 2027-01-01
+- **Status: done**
+- **边界**: 未修改任何源码；未执行 `git checkout/restore/reset`、`git commit/push`；未发布 GitHub；未读取 `session.enc` 内容（仅文件名/大小/时间戳元数据）。工作区原有未提交改动（`DELIVERY.md`）保持原样，仅在其尾部追加本记录。
+
+### 1. 质量门复核
+
+| 检查项 | 命令 | 结果 |
+| :--- | :--- | :--- |
+| TypeScript 类型检查 | `pnpm exec tsc --noEmit` | **exit 0，0 error** |
+| 前端单元测试 | `pnpm test`（Vitest） | **exit 0：37 test files / 368 passed / 0 failed**（3.53s） |
+| Rust 全量单测 | `src-tauri` 下 `cargo test` | **exit 0：315 passed / 0 failed / 3 ignored**（5.16s） |
+| 临时目录清理 | `src-tauri\target\test-tmp` | 测试后本就不存在，已复核仍为 `GONE` |
+
+### 2. Release 构建与安装包
+
+| 检查项 | 命令 | 结果 |
+| :--- | :--- | :--- |
+| Release 构建 | `pnpm tauri build --no-bundle` | **exit 0**（`Finished release profile … in 4m 14s`）；产物 `src-tauri\target\release\furina-ncm.exe`，**10,518,016 字节**，LastWriteTime `2027-01-01 16:05:15`；编译期仅 1 条既有 `unused_imports` warning（`src\api\music.rs:12`：`highest_playable_level`、`set_account_membership`），未改源码 |
+| 安装包构建 | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-installer.ps1 -SkipBuild` | **exit 0**（`Successful compile (30.954 sec)`）；产物 `installer\out\FurinaNCM-Setup-0.1.0-x64.exe`，**43,474,555 字节（41.46 MB）**，LastWriteTime `2027-01-01 16:05:51` |
+
+- Release 产物 SHA-256：`3af30f6bc156b236448caff3b1b2e00a3f74728eea1aa8f180634bf06b7d8f2a`
+- 安装包 SHA-256：`e7c118a99d40ed2c3d51654a4caff68c69301df0f2e7478d7749d7260af05a6a`（与 `installer\out\FurinaNCM-Setup-0.1.0-x64.exe.sha256` 一致）
+
+### 3. 安装前进程与 APPDATA 只读元数据快照
+
+- 仅结束旧 `furina-ncm.exe`：PID `41144`（路径 `D:\Program Files\FurinaNCM\furina-ncm.exe`，标题 `FurinaNCM`）；结束后同名进程计数 `0`。未触碰其他任何进程。
+- 对 `%APPDATA%\FurinaNCM`（`C:\Users\34982\AppData\Roaming\FurinaNCM`）做递归**只读元数据**快照（相对路径、类型、长度、CreationTimeUtc、LastWriteTimeUtc、Attributes），共 **78 条**（`covers\` 目录 + 73 个封面文件 + `.lru.json` + `flutter_store.json.tmp` + `furina.db` + `furina.db-shm` + `furina.db-wal` + `session.enc`）。
+- `session.enc` 仅记录：名称、长度 `2103` 字节、mtime `2027-01-01T07:34:22.4033764Z`、ctime `2027-01-01T07:34:22.4023783Z`；**未打开、未读取、未哈希其内容**。其余文件同样未读取内容。
+- 快照落盘于 `%TEMP%\furina-install-audit\appdata-pre.json`（位于 APPDATA 之外，不污染被观测目录）。
+
+### 4. 临时副本校验与静默覆盖安装
+
+- 复制目标：`C:\Users\34982\AppData\Local\Temp\furina-install-audit\FurinaNCM-Setup-0.1.0-x64.exe`（**无空格路径**，43,474,555 字节）。
+- 复制后 SHA-256 与源文件及 `.sha256` 清单三方一致（`e7c118a9…5a6a`）。
+- 安装参数：`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /DIR="D:\Program Files\FurinaNCM"`。
+- **安装器退出码 0**，耗时 7.82 秒；无残留 setup 进程；安装目录含 `furina-ncm.exe`(10,518,016)、`libmpv-2.dll`、`README.md`、`DELIVERY.md`、`unins000.exe/.dat`。
+- 安装目录 `furina-ncm.exe` SHA-256：`3af30f6bc156b236448caff3b1b2e00a3f74728eea1aa8f180634bf06b7d8f2a`，与 Release 产物**完全一致**（字节数同为 10,518,016）。
+- 临时安装包副本已删除并复核 `STILL_EXISTS = False`；两份快照 JSON 保留在 `%TEMP%\furina-install-audit\` 供审计。
+
+### 5. APPDATA 零差异与启动验证
+
+- 安装完成后（启动新版之前）重新采集同样的 78 条元数据并逐字段比对：**PRE_COUNT = 78 / POST_COUNT = 78 / DIFF_COUNT = 0**（无新增、无删除，`length`/`ctimeUtc`/`mtimeUtc`/`attrs` 全等）；`session.enc` 前后元数据完全一致。
+- 启动 `D:\Program Files\FurinaNCM\furina-ncm.exe`：PID `50232`；同名进程数 **1**（持续 5 秒后复核仍为 1，单实例守卫生效）；`MainWindowTitle = FurinaNCM`；`Responding = True`；主窗口句柄 `17956966`；工作集 51.6 MB；启动时间 `2027-01-01 16:06:19`。
+- 说明：安装包内嵌的 `DELIVERY.md` 是打包时刻（15:58:20）的版本，本记录只追加在仓库本文件中。
+
+---
+
+## 2027-01-01 外科手术动效补齐：沉浸播放页开合时右侧歌词栏双方向水阻过渡
+
+- **状态**: done（未 git commit / 未 push / 未打安装包）
+- **范围边界**: 仅修改 `src/components/LyricPanel.tsx`、`src/components/LyricPanel.module.css` 与 `DELIVERY.md`（已清理 `src/App.tsx` / `src/App.module.css` 中重复的 `.lyricsDockExit` 层，确保右侧栏双向动画统一收口在 `LyricPanel` 单一来源）；严格未触碰 `src-tauri/**`、`PlayerBar`、`CommentsDrawer`、`Cloud` 及其他文件，零实时 `backdrop-filter`，全部既有 12 项成果完整保留。
+- **改动明细**:
+  - **关闭沉浸页（`exiting → docked` 右侧栏丝滑浮入）**（`src/components/LyricPanel.tsx`、`LyricPanel.module.css`）：通过 `pendingDockEntranceRef` 与 `useLayoutEffect` 精确捕获 `exiting → docked` 回落瞬间（免疫 React 19 StrictMode 双调用），使用纯 GPU WAAPI `translate3d + opacity`（`fill: "backwards"` 消除首帧瞬闪；`ripple` 20px / 280ms / 18ms 微延迟接棒封面落位 / `--ease-water-glide`、`vivid` 28px / 320ms、`calm` 130ms 纯淡入、`prefers-reduced-motion: reduce` 0ms 跳过），动画期间无 `scale` 避免影响 `CoverSpectrumRing` 几何测量与 `lyricSpacer` 纯文字歌词居中；快速二次点开沉浸页时自动取消旧动画无残影。
+  - **打开沉浸页（`docked → entering` 右侧栏优雅退场）**（`src/components/LyricPanel.tsx`、`LyricPanel.module.css`）：在 `docked → entering` 期间于 `grid-area: lyrics` 挂载静态轻量化退场快照 `.dockExitGhost`（`z-index: 1`，严格位于 `LyricPanel` 沉浸壳 `70` 与顶层 `flyingCoverPortal` `9999` 之下，`pointer-events: none`），以纯 GPU WAAPI `translate3d + opacity` 沿 `--ease-water-exit` 平滑右滑淡出（`ripple` 18px / 220ms、`vivid` 26px / 250ms、`calm` 120ms 纯淡出、`prefers-reduced-motion` 自动跳过），与侧边栏/顶栏/主视图退场协调一致；同时确认移除 `App.tsx` / `App.module.css` 重复的 `.lyricsDockExit` 层，消除双重位移与视觉叠影风险。
+- **验证结果**:
+  - `npx tsc --noEmit`：**exit 0**（0 errors）
+  - `npm test`（`vitest run`）：**exit 0** — **37 test files passed (37) / 368 tests passed (368)**（6.97s）
+---
+
+## 2027-01-01 v0.1.5-demo 发版一条龙：质量门 → Release 构建 → 无损覆盖安装 → 提交/推送 → GitHub Pre-release
+
+- **Status**: done（已完成质量门、Release 构建、安装包编译、无损覆盖安装与实机启动验证；随后 git commit / tag v0.1.5-demo / push origin main + tag / gh release create Pre-release）
+- **执行边界**: 未修改任何源码（改动均为此前迭代已存在的未提交成果）；未读取、未哈希 `session.enc` 内容（仅文件名/大小/时间戳元数据）；未执行 `git checkout --` / `git restore` / `git reset --hard` / `git clean`（队友脏文件全程保留）；并行只读任务产出的 `docs/research-essential-music-apis.md` **刻意排除**在本次 commit 之外。
+- **工作树基线**: `main` 分支，HEAD = `2ce45ac`（fix: v0.1.4-demo likedIds heart sync and realtime PlayerBar seek preview）；`git diff --stat` = **70 files changed, 7620 insertions(+), 1465 deletions(-)**，另有 16 项未跟踪新增项目文件（含 `docs/` 目录）。
+
+### 1. 质量门复核
+
+| 检查项 | 命令 | 结果 |
+| :--- | :--- | :--- |
+| TypeScript 类型检查 | `pnpm exec tsc --noEmit` | **exit 0，0 error** |
+| 前端单元测试 | `pnpm test`（Vitest） | **exit 0，37 test files passed / 368 tests passed**（3.98s） |
+| Rust 全量单测 | `src-tauri` 下 `cargo test` | **exit 0，315 passed / 0 failed / 3 ignored**（4.29s） |
+| 临时目录清理 | `src-tauri\target\test-tmp` | 测试后**不存在**（无残留，无需清理） |
+
+- **偶发失败如实记录**: 本轮首次全量 `cargo test` 出现 1 次偶发失败 —— `api::music::tests::maps_album_detail_fields_and_complete_tracks`（`src\api\music.rs:2717`，期望 `无损 FLAC`、实际 `极高`）。单跑该用例 **pass**，随后连续两次全量复跑均 **315 passed / 0 failed**。定位为该用例 `let _tier = tier_scope(MembershipTier::Svip)` 操作的**进程级会员档位全局状态**与并行用例相互干扰（测试间竞争，非本次发版引入，未改动任何源码以规避）。建议后续为该类全局档位用例加互斥（`serial_test` 或共享 `Mutex`）。
+
+### 2. Release 构建与安装包
+
+| 检查项 | 命令 | 结果 |
+| :--- | :--- | :--- |
+| Release 构建（不打 bundle） | `pnpm tauri build --no-bundle` | **exit 0**，`Finished release profile [optimized] target(s) in 5m 46s`；前端 `vite build` 一并通过 |
+| Inno Setup 打包 | `powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1 -SkipBuild` | **exit 0**，`Successful compile (34.141 sec)` |
+
+- Release 产物: `src-tauri\target\release\furina-ncm.exe` —— **10,518,016 字节**，mtime `2027-01-01 16:28:27`
+  - SHA-256 = `2e07cbedcb11581e9ddd4eaf4f5e85889b973dc0b76afa454bfedffe5389e7ef`
+- 安装包: `installer\out\FurinaNCM-Setup-0.1.0-x64.exe` —— **43,473,183 字节（41.46 MB）**
+  - SHA-256 = `f117f0f0bb1030cdd106ed4f5e3f3f6533e17e375a204bd2c5511ecc19edad83`
+  - 与自动生成的 `FurinaNCM-Setup-0.1.0-x64.exe.sha256` 清单**完全一致**
+- 编译告警: 1 条既存 `unused_imports`（`src\api\music.rs:12` 的 `highest_playable_level`、`set_account_membership`），按“严禁修改源码”边界未处理。
+
+### 3. 安装前进程与 APPDATA 只读元数据快照
+
+- **仅结束旧 `furina-ncm.exe`**: PID `50232`（`D:\Program Files\FurinaNCM\furina-ncm.exe`），强制结束后同名进程计数 **0**；未触碰任何其他进程。
+- 对 `%APPDATA%\FurinaNCM`（`C:\Users\34982\AppData\Roaming\FurinaNCM`）做递归**只读元数据**快照（相对路径 / 是否目录 / 长度 / CreationTimeUtc / LastWriteTimeUtc / Attributes），共 **78 条**：`covers\` 目录 + 73 个封面图 + `.lru.json` + `flutter_store.json.tmp` + `furina.db` + `furina.db-shm` + `furina.db-wal` + `session.enc` + 根目录。
+- `session.enc` 仅记录：名称、长度 `2103` 字节、ctime `2027-01-01T08:06:21.3066486Z`、mtime `2027-01-01T08:06:21.3076579Z`；**未打开、未读取、未哈希其内容**。
+- 附加内容级证据（不含 `session.enc`）：
+  - `furina.db` = `9483d04dffbfc5e4a0006bb6174cb4080b0108dcdea46933fa6422f04d3285f3`
+  - `furina.db-shm` = `0ff1b8f2828416e3217aefbfe19281c5e5295fc8bf707671998d77d5bf03dad9`
+  - `furina.db-wal` = `86ec2270b10f314899e730f1ef8abd8bc6190a7111b73fd72fcaa5ef11d764c5`
+  - `covers\.lru.json` = `c58f28363804d669a5c34b2930cbd1f968d64f9a13a2862bef38ebc03b942a53`
+  - `flutter_store.json.tmp` = `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`（0 字节空文件）
+- 快照落盘于 `%TEMP%\furina-install-audit\appdata-pre.json`（位于 APPDATA 之外，不污染被观测目录）。
+
+### 4. 临时副本校验与静默覆盖安装
+
+- **首次尝试（参数被空格截断，如实记录）**: 以数组形式传入 `/DIR=D:\Program Files\FurinaNCM` 被当作两个参数拆开，Inno 将安装目录解析为 `D:\Program`；安装器仍返回 **exit 0**，但**安装路径不符预期**。已判定失败并回滚：执行 `D:\Program\unins000.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART` 卸载（exit 0），复核 `D:\Program` 目录**已不存在**、注册表 `{9F4C2E7B-5A18-4D63-8B29-3E71C6F04A12}_is1` **无残留**、无遗留进程。
+- **修正后重跑（整行参数串，引号原样保留）**:
+  - 临时副本: `C:\Users\34982\AppData\Local\Temp\furina-install-audit\FurinaNCM-Setup-0.1.0-x64.exe`（**无空格路径**，43,473,183 字节）
+  - 复制后 SHA-256 **三方一致**（源文件 = 副本 = `.sha256` 清单 = `f117f0f0…dad83`）
+  - 参数: `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /DIR="D:\Program Files\FurinaNCM"`
+  - **安装器退出码 0**，耗时 **5.16 秒**；无残留 setup 进程
+  - 临时副本已删除，复核 `STILL_EXISTS = False`
+  - 注册表 `InstallLocation = D:\Program Files\FurinaNCM\`，`DisplayVersion = 0.1.0`；误建的 `D:\Program` **不再存在**
+- 安装目录内容: `furina-ncm.exe`(10,518,016)、`libmpv-2.dll`(123,267,584)、`README.md`、`DELIVERY.md`（打包时刻快照）、`unins000.exe` / `unins000.dat`
+
+### 5. 安装后校验：exe 一致性 + APPDATA 零差异 + 实机启动
+
+- **exe SHA-256 一致**: 安装目录 `D:\Program Files\FurinaNCM\furina-ncm.exe` = `2e07cbedcb11581e9ddd4eaf4f5e85889b973dc0b76afa454bfedffe5389e7ef`，与 Release 产物**完全一致**（字节数同为 10,518,016，mtime 继承 16:28:26）。
+- **APPDATA 零差异**: 安装完成后（启动新版之前）重新采集同样的 78 条元数据并逐字段比对 → **PRE_COUNT = 78 / POST_COUNT = 78 / DIFF_COUNT = 0**（无新增、无删除，`isDir` / `len` / `ctime` / `mtime` / `attrs` 全等）。
+  - 5 个附加 SHA-256 前后**全等**（`furina.db`、`-shm`、`-wal`、`covers\.lru.json`、`flutter_store.json.tmp`）。
+  - `session.enc` 元数据前后全等（2103 字节，ctime/mtime 未变）——登录态会话文件未被动过。
+- **实机启动验证**: 启动 `D:\Program Files\FurinaNCM\furina-ncm.exe` → PID `48416`；进程数 **1**（11 秒后复核仍为 1，单实例守卫生效）；`Responding = True`；`MainWindowTitle = FurinaNCM`；主窗口句柄 `1902898`；工作集 57.7 MB；进程 Path 与安装路径**匹配**；启动时间 `2027-01-01 16:30:11`。
+- **说明**: 安装包内嵌的 `DELIVERY.md` 是打包时刻（16:19 权重快照 / 16:29 编译）的版本，其后的发版记录只追加在仓库本文件里。
+
+### 6. 提交、标签与发布（计划与产物清单）
+
+- 提交信息: `feat: v0.1.5-demo readonly comments, cloud fetch P0, playback loading & real audio quality, playlist 1000+ sync, and motion polish`
+- 注释标签: `v0.1.5-demo`（`-m "FurinaNCM v0.1.5 Demo"`），推送 `git push origin main v0.1.5-demo`
+- GitHub Pre-release: 仓库 `kong-shou/furina-ncm`，标题 `FurinaNCM v0.1.5 Demo`，资产
+  - `FurinaNCM-Setup-0.1.0-x64.exe`（43,473,183 字节，SHA-256 `f117f0f0bb1030cdd106ed4f5e3f3f6533e17e375a204bd2c5511ecc19edad83`）
+  - `FurinaNCM-Setup-0.1.0-x64.exe.sha256`（校验清单）
+- 本轮发布覆盖的能力亮点（对应提交信息五项）
+  1. **只读评论 MVP**: Rust `api/comment.rs` + `commands/comment.rs`（eapi `/eapi/v2/resource/comments` 主路径 + weapi 楼层，301/250/-460/405/503 等返回可读中文错误且不自动重试，游标不透明）；前端 `CommentsDrawer` 抽屉（Esc/遮罩关闭、四主题、三档动效、楼层懒加载与分页重试、切歌自动同步）。
+  2. **云盘稳定拉取与 P0 如实反馈**: 严格业务码校验、列表主/降级路径与多形态 count/hasMore 兼容；`useCloudStore` 增加 `requestSeq/loadingMore/refreshing/nextOffset/uploadError/loadMoreError` 代次守卫，`refresh` 不再截断 >100 首；UI 侧 toast 自动清除、失败不误关弹窗、错误如实展示。
+  3. **加载态与单曲真实音质**: 冷启动恢复起播、显式 loading 与进度冻结、单曲/正在播放的真实音质档位（`quality_label` 由码率/格式推导，云盘文件音质与曲库参考音质分离为 `catalog_quality_label`）。
+  4. **歌单 1000+ 同步与红心缓存修复**: `trackIds` 全量按 500/批 串行拉取并严格还原顺序（1005 首不再截断）、`save_playlist_snapshot` 单事务原子重写、`cached_playlist_detail` 不完整缓存判定、`loadPlaylist` stale-while-revalidate、`/weapi/song/like` 严格 `code == 200` 校验与失败零写库。
+  5. **动效全面打磨**: `useAnimatedPresence` 单 rAF 进场 + `useInert` + 精确卸载，`AnchoredPopoverPortal` 首帧 `visibility:hidden` 防跳位与锚点缩放，抽屉/全部模态统一 `document.body` Portal + `--bg-scrim` + `::after` 香槟金细边，`InlineCollapse` 视图内轻展开，沉浸页与主题切换水阻过渡，`calm/ripple/vivid` 三档 + `prefers-reduced-motion` 全覆盖，全仓实时 `backdrop-filter` 归零。
+- 测试与质量数据: TypeScript **0 error**；前端 **37 files / 368 tests passed**；Rust **315 passed / 0 failed / 3 ignored**。

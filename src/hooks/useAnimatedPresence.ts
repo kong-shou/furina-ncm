@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject, type TransitionEvent } from "react";
 import { MOTION_DURATIONS, resolveExitDurationMs } from "../lib/motion";
 
 export type PresenceState = "entering" | "open" | "closing";
@@ -15,8 +15,10 @@ export interface AnimatedPresenceResult {
   mounted: boolean;
   /** Current lifecycle phase for `[data-state="entering" | "open" | "closing"]`. */
   state: PresenceState;
-  /** Optional handler to pass to onTransitionEnd / onAnimationEnd for earlier unmount. */
+  /** Optional handler to trigger immediate unmount on exit completion. */
   onExitComplete: () => void;
+  /** Ready-to-bind `onTransitionEnd` handler that unmounts precisely when opacity exit settles. */
+  onExitTransitionEnd: (event: TransitionEvent<HTMLElement>) => void;
 }
 
 /**
@@ -92,12 +94,17 @@ export function useAnimatedPresence(
   const openRef = useRef(open);
   openRef.current = open;
   const rafRef = useRef<number | null>(null);
+  const raf2Ref = useRef<number | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const clearScheduled = useCallback(() => {
     if (rafRef.current !== null && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
+    }
+    if (raf2Ref.current !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(raf2Ref.current);
+      raf2Ref.current = null;
     }
     if (timerRef.current !== null) {
       clearTimeout(timerRef.current);
@@ -112,6 +119,16 @@ export function useAnimatedPresence(
     setMounted(false);
   }, [clearScheduled]);
 
+  const onExitTransitionEnd = useCallback(
+    (event: TransitionEvent<HTMLElement>) => {
+      if (openRef.current) return;
+      if (event.target !== event.currentTarget) return;
+      if (event.propertyName && event.propertyName !== "opacity") return;
+      onExitComplete();
+    },
+    [onExitComplete]
+  );
+
   useEffect(() => {
     clearScheduled();
     const effectiveExitMs = instantExit && !open ? 0 : resolveExitDurationMs(baseExitMs);
@@ -123,28 +140,79 @@ export function useAnimatedPresence(
 
     if (plan.scheduleOpenRaf) {
       if (typeof requestAnimationFrame === "function") {
+        // Double rAF guarantees the browser paints the initial `entering` frame
+        // before transitioning to `open`, preventing first-frame flash on WebView2.
         rafRef.current = requestAnimationFrame(() => {
           rafRef.current = null;
-          if (openRef.current) {
-            setState("open");
-          }
+          raf2Ref.current = requestAnimationFrame(() => {
+            raf2Ref.current = null;
+            if (openRef.current) {
+              setState("open");
+            }
+          });
         });
       } else {
         setState("open");
       }
     } else if (plan.scheduleUnmountMs !== null) {
-      // +10ms cushion ensures the CSS exit transition finishes before DOM removal while staying snappy.
+      // Fallback timer guarantees unmount even when CSS transitionend does not fire.
       timerRef.current = setTimeout(() => {
         timerRef.current = null;
         if (!openRef.current) {
           mountedRef.current = false;
           setMounted(false);
         }
-      }, plan.scheduleUnmountMs + 10);
+      }, plan.scheduleUnmountMs);
     }
 
     return clearScheduled;
   }, [open, baseExitMs, instantExit, clearScheduled]);
 
-  return { mounted, state, onExitComplete };
+  return { mounted, state, onExitComplete, onExitTransitionEnd };
+}
+
+/**
+ * Preserves entrance transition even when a lazy-loaded modal/popover mounts
+ * via React `<Suspense>` after the parent's `useAnimatedPresence` has already
+ * advanced from `"entering"` to `"open"`.
+ */
+export function useLazyEntrance(presenceState: PresenceState): PresenceState {
+  const [localEntering, setLocalEntering] = useState<boolean>(() => {
+    if (presenceState !== "open") return false;
+    return resolveExitDurationMs(MOTION_DURATIONS.popoverExitMs) > 0;
+  });
+
+  useEffect(() => {
+    if (!localEntering) return;
+    if (presenceState === "closing") {
+      setLocalEntering(false);
+      return;
+    }
+    if (typeof requestAnimationFrame !== "function") {
+      setLocalEntering(false);
+      return;
+    }
+    let raf2: number | null = null;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        setLocalEntering(false);
+      });
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      if (raf2 !== null) cancelAnimationFrame(raf2);
+    };
+  }, [localEntering, presenceState]);
+
+  return localEntering && presenceState === "open" ? "entering" : presenceState;
+}
+
+/** Sets DOM `inert` on a modal/drawer container while closing to block keyboard & pointer mistouches. */
+export function useInert(ref: RefObject<HTMLElement | null>, active: boolean): void {
+  useEffect(() => {
+    const el = ref.current as (HTMLElement & { inert?: boolean }) | null;
+    if (el) {
+      el.inert = active;
+    }
+  }, [ref, active]);
 }

@@ -103,9 +103,12 @@ describe("Phase 24 motion primitives", () => {
     });
 
     it("caps exit duration tightly in calm tier and differentiates ripple/vivid", () => {
-      expect(resolveExitDurationMs(125, { osReduced: false, tier: "calm" })).toBe(80);
-      expect(resolveExitDurationMs(110, { osReduced: false, tier: "ripple" })).toBe(110);
-      expect(resolveExitDurationMs(110, { osReduced: false, tier: "vivid" })).toBe(119);
+      expect(resolveExitDurationMs(165, { osReduced: false, tier: "calm" })).toBe(105);
+      expect(resolveExitDurationMs(150, { osReduced: false, tier: "ripple" })).toBe(150);
+      expect(resolveExitDurationMs(150, { osReduced: false, tier: "vivid" })).toBe(162);
+      expect(MOTION_DURATIONS.drawerExitMs).toBeGreaterThan(MOTION_DURATIONS.modalExitMs);
+      expect(MOTION_DURATIONS.popoverExitMs).toBeGreaterThan(125);
+      expect(MOTION_DURATIONS.inlineExitMs).toBeGreaterThan(130);
     });
   });
 

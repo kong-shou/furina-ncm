@@ -8,6 +8,7 @@ const AudioDiagnosticsModal = lazy(() =>
   import("../components/AudioDiagnosticsModal").then((m) => ({ default: m.AudioDiagnosticsModal }))
 );
 import { EqEditor } from "../components/EqEditor";
+import { InlineCollapse } from "../components/InlineCollapse";
 import type { MotionTier, WaterTheme, WeatherKind } from "../engine/OceanEngine";
 import { SALON_MEMBERS } from "../lib/furinaFlat";
 import {
@@ -574,7 +575,7 @@ export function Settings() {
                 onChange={(v) => update({ spectrum_mode: v }, { skipRuntime: true })}
               />
             </div>
-            {spectrumMode !== "off" ? (
+            <InlineCollapse open={spectrumMode !== "off"}>
               <div className={styles.spectrumPanel} data-setting="spectrum-tuning">
                 <div className={styles.spectrumHead}>
                   <span className={styles.spectrumTitle}>频谱算法与调参</span>
@@ -741,7 +742,7 @@ export function Settings() {
                   />
                 </div>
               </div>
-            ) : null}
+            </InlineCollapse>
             <div className={styles.row} data-setting="fps-cap-30">
               <span className={styles.label}>
                 限制 30 fps
@@ -1168,6 +1169,7 @@ export function Settings() {
           <AudioDiagnosticsModal
             open={diagOpen}
             presenceState={diagPresence.state}
+            onTransitionEnd={diagPresence.onExitTransitionEnd}
             onClose={() => setDiagOpen(false)}
             onAfterFix={() => void refreshAudioDevices()}
           />

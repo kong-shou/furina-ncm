@@ -23,11 +23,14 @@ export interface IndicatorMetrics {
 /**
  * Canonical fallback durations (ms) used by presence hooks to guarantee unmount
  * even when CSS transitionend/animationend does not fire.
+ * Each value includes a +25ms cushion above the matching CSS `--dur-exit-*` token.
  */
 export const MOTION_DURATIONS = {
-  popoverExitMs: 110,
-  modalExitMs: 125,
-  dropdownExitMs: 100,
+  popoverExitMs: 150,
+  modalExitMs: 165,
+  drawerExitMs: 190,
+  dropdownExitMs: 135,
+  inlineExitMs: 155,
   coverCrossfadeMs: 220,
 } as const;
 
@@ -67,8 +70,8 @@ export function isSpatialMotionDisabled(tier?: MotionTier): boolean {
 /**
  * Resolves the effective exit timeout (ms) for animated presence hooks:
  * - OS `prefers-reduced-motion`: 0ms (immediate unmount)
- * - `calm` tier: short opacity fade (90ms capped)
- * - `ripple` / `vivid`: full exit duration (with slight vivid breathing room)
+ * - `calm` tier: short opacity fade (105ms capped, keeping +15-25ms cushion over 75-90ms CSS)
+ * - `ripple` / `vivid`: full exit duration (with vivid breathing room)
  */
 export function resolveExitDurationMs(
   baseMs: number,
@@ -77,8 +80,8 @@ export function resolveExitDurationMs(
   const osReduced = options?.osReduced ?? isOsReducedMotion();
   if (osReduced || baseMs <= 0) return 0;
   const tier = options?.tier ?? readDocumentMotionTier();
-  if (tier === "calm") return Math.min(baseMs, 80);
-  if (tier === "vivid") return Math.min(Math.round(baseMs * 1.08), baseMs + 10);
+  if (tier === "calm") return Math.min(baseMs, 105);
+  if (tier === "vivid") return Math.min(Math.round(baseMs * 1.08), baseMs + 16);
   return baseMs;
 }
 

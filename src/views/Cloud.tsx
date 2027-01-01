@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { FurinaEmptyState } from "../components/FurinaEmptyState";
 import { PlayingBars } from "../components/PlayingBars";
-import { useAnimatedPresence } from "../hooks/useAnimatedPresence";
+import { useAnimatedPresence, useInert } from "../hooks/useAnimatedPresence";
 import { MOTION_DURATIONS } from "../lib/motion";
 import {
   cloudUploadModeLabel,
@@ -84,8 +85,13 @@ export function Cloud() {
   const totalBytes = useCloudStore((s) => s.totalBytes);
   const hasMore = useCloudStore((s) => s.hasMore);
   const loading = useCloudStore((s) => s.loading);
+  const refreshing = useCloudStore((s) => s.refreshing);
+  const loadingMore = useCloudStore((s) => s.loadingMore);
   const hydrated = useCloudStore((s) => s.hydrated);
+  const nextOffset = useCloudStore((s) => s.nextOffset);
   const storeError = useCloudStore((s) => s.error);
+  const loadMoreError = useCloudStore((s) => s.loadMoreError);
+  const uploadError = useCloudStore((s) => s.uploadError);
   const uploads = useCloudStore((s) => s.uploads);
 
   const hydrate = useCloudStore((s) => s.hydrate);
@@ -110,6 +116,8 @@ export function Cloud() {
   const matchPresence = useAnimatedPresence(matchTarget !== null, {
     exitMs: MOTION_DURATIONS.modalExitMs,
   });
+  const matchOverlayRef = useRef<HTMLDivElement | null>(null);
+  useInert(matchOverlayRef, matchPresence.state === "closing");
   const [matchInput, setMatchInput] = useState("");
   const [candQuery, setCandQuery] = useState("");
   const [matchSelectedId, setMatchSelectedId] = useState<number | null>(null);
@@ -125,11 +133,23 @@ export function Cloud() {
   const deletePresence = useAnimatedPresence(deleteTarget !== null, {
     exitMs: MOTION_DURATIONS.modalExitMs,
   });
+  const deleteOverlayRef = useRef<HTMLDivElement | null>(null);
+  useInert(deleteOverlayRef, deletePresence.state === "closing");
   const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const demo = !isTauri();
   const desktopLoggedOut = isTauri() && authStatus !== "logged_in";
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  // Auto-dismiss transient success feedback after 3 seconds.
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => {
+      setToast(null);
+    }, 3000);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
 
   useEffect(() => {
     void hydrate();
@@ -143,6 +163,7 @@ export function Cloud() {
       if (matchBusy || deleteBusy) return;
       setMatchTarget(null);
       setDeleteTarget(null);
+      setDeleteError(null);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -216,6 +237,18 @@ export function Cloud() {
     setMatchError(null);
   };
 
+  const openDelete = (track: CloudTrack) => {
+    setDeleteTarget(track);
+    setDeleteError(null);
+    setDeleteBusy(false);
+  };
+
+  const closeDelete = () => {
+    if (deleteBusy) return;
+    setDeleteTarget(null);
+    setDeleteError(null);
+  };
+
   const confirmMatch = async () => {
     if (!matchTarget || matchBusy) return;
     const targetId = effectiveTargetId;
@@ -225,26 +258,38 @@ export function Cloud() {
     }
     setMatchBusy(true);
     setMatchError(null);
-    const res: CloudMatchResult = await matchCloudTrack(matchTarget.song_id, targetId);
-    setMatchBusy(false);
-    if (!res.matched) {
-      setMatchError(res.message || "匹配失败，请稍后重试");
-      return;
+    try {
+      const res: CloudMatchResult = await matchCloudTrack(matchTarget.song_id, targetId);
+      if (!res.matched) {
+        setMatchError(res.message || "匹配失败，请稍后重试");
+        return;
+      }
+      setToast(res.message || `已将「${matchTarget.title}」匹配至 #${res.matched_song_id || targetId}`);
+      setMatchTarget(null);
+    } catch (err) {
+      setMatchError(err instanceof Error && err.message ? err.message : "匹配曲库失败，请稍后重试");
+    } finally {
+      setMatchBusy(false);
     }
-    setToast(res.message);
-    setMatchTarget(null);
   };
 
   const confirmDelete = async () => {
     if (!deleteTarget || deleteBusy) return;
     setDeleteBusy(true);
-    const ok = await deleteCloudTrack(deleteTarget.song_id);
-    setDeleteBusy(false);
-    if (ok) {
-      setToast(`已从音乐云盘删除「${deleteTarget.title}」`);
-      setDeleteTarget(null);
-    } else {
-      setDeleteTarget(null);
+    setDeleteError(null);
+    try {
+      const ok = await deleteCloudTrack(deleteTarget.song_id);
+      if (ok) {
+        setToast(`已从音乐云盘删除「${deleteTarget.title}」`);
+        setDeleteTarget(null);
+        setDeleteError(null);
+      } else {
+        setDeleteError(useCloudStore.getState().error || "删除云盘曲目失败，请稍后重试");
+      }
+    } catch (err) {
+      setDeleteError(err instanceof Error && err.message ? err.message : "删除云盘曲目失败，请稍后重试");
+    } finally {
+      setDeleteBusy(false);
     }
   };
 
@@ -292,10 +337,10 @@ export function Cloud() {
               <button
                 type="button"
                 className={styles.ghostBtn}
-                disabled={loading}
+                disabled={loading || refreshing}
                 onClick={() => void refresh()}
               >
-                {loading ? "同步中…" : "刷新云盘"}
+                {refreshing || loading ? "同步中…" : "刷新云盘"}
               </button>
             </>
           )}
@@ -330,9 +375,19 @@ export function Cloud() {
         </div>
       </section>
 
-      {storeError ? (
+      {storeError && storeError !== uploadError ? (
         <div className={styles.errorBar} role="alert">
-          {storeError}
+          <span>{storeError}</span>
+          {!desktopLoggedOut ? (
+            <button
+              type="button"
+              className={styles.errorRetryBtn}
+              disabled={loading || refreshing}
+              onClick={() => void (tracks.length > 0 ? refresh() : hydrate(true))}
+            >
+              重试
+            </button>
+          ) : null}
         </div>
       ) : null}
 
@@ -347,6 +402,19 @@ export function Cloud() {
               读取 lofty 标签 → 计算 MD5 → 秒传校验 → NOS 4 MiB 分片 → 发布入库
             </span>
           </header>
+          {uploadError ? (
+            <div className={styles.inlineErrorBar} role="alert">
+              <span>{uploadError}</span>
+              <button
+                type="button"
+                className={styles.errorRetryBtn}
+                disabled={loading}
+                onClick={() => void hydrate(true)}
+              >
+                重新同步
+              </button>
+            </div>
+          ) : null}
           {uploads.length === 0 ? (
             <div className={styles.emptyLine}>暂无上传任务，点击右上角「上传本地音频」开始。</div>
           ) : (
@@ -424,12 +492,35 @@ export function Cloud() {
           <header className={styles.cardHead}>
             <div className={styles.cardTitleWrap}>
               <h2 className={styles.cardTitle}>云盘曲目</h2>
-              <span className={styles.cardCount}>{count} 首</span>
+              <span className={styles.cardCount}>
+                {count > tracks.length && tracks.length > 0
+                  ? `已加载 ${tracks.length} / ${count} 首`
+                  : `${count} 首`}
+              </span>
+              {refreshing ? <span className={styles.refreshingPill}>正在刷新…</span> : null}
             </div>
             <span className={styles.cardHint}>点击曲目播放 · 未匹配曲目可绑定官方曲目 ID 获取封面与歌词</span>
           </header>
-          {!hydrated ? (
+          {!hydrated || (loading && tracks.length === 0) ? (
             <div className={styles.emptyLine}>正在读取音乐云盘…</div>
+          ) : tracks.length === 0 && storeError ? (
+            <div className={styles.emptyLine}>
+              <FurinaEmptyState
+                compact
+                title="读取音乐云盘失败"
+                description={storeError}
+                action={
+                  <button
+                    type="button"
+                    className={styles.primaryBtn}
+                    disabled={loading}
+                    onClick={() => void hydrate(true)}
+                  >
+                    重新加载
+                  </button>
+                }
+              />
+            </div>
           ) : tracks.length === 0 ? (
             <div className={styles.emptyLine}>
               <FurinaEmptyState
@@ -481,7 +572,15 @@ export function Cloud() {
                         {t.album ? ` · ${t.album}` : ""}
                       </span>
                     </div>
-                    <span className={styles.qualityBadge} data-gold={isLosslessCloudLabel(t.quality_label) ? "true" : "false"}>
+                    <span
+                      className={styles.qualityBadge}
+                      data-gold={isLosslessCloudLabel(t.quality_label) ? "true" : "false"}
+                      title={
+                        t.catalog_quality_label && t.catalog_quality_label !== t.quality_label
+                          ? `云盘原文件：${t.quality_label} · 关联曲库最高：${t.catalog_quality_label}`
+                          : `云盘原文件音质：${t.quality_label}`
+                      }
+                    >
                       {t.quality_label}
                     </span>
                     <span className={styles.sizeText}>{formatBytes(t.file_size)}</span>
@@ -506,7 +605,7 @@ export function Cloud() {
                         aria-label={`删除云盘曲目 ${t.title}`}
                         onClick={(event) => {
                           event.stopPropagation();
-                          setDeleteTarget(t);
+                          openDelete(t);
                         }}
                       >
                         删除
@@ -515,11 +614,36 @@ export function Cloud() {
                   </div>
                 );
               })}
-              {hasMore ? (
-                <button type="button" className={styles.moreBtn} disabled={loading} onClick={() => void loadMore()}>
-                  {loading ? "加载中…" : "加载更多云盘曲目"}
-                </button>
+              {loadMoreError ? (
+                <div className={styles.inlineErrorBar} role="alert">
+                  <span>{loadMoreError}</span>
+                  <button
+                    type="button"
+                    className={styles.errorRetryBtn}
+                    disabled={loadingMore || loading || refreshing}
+                    onClick={() => void loadMore()}
+                  >
+                    重试加载
+                  </button>
+                </div>
               ) : null}
+              {hasMore ? (
+                <button
+                  type="button"
+                  className={styles.moreBtn}
+                  disabled={loading || loadingMore || refreshing}
+                  data-next-offset={nextOffset}
+                  onClick={() => void loadMore()}
+                >
+                  {loadingMore
+                    ? "加载更多中…"
+                    : count > tracks.length
+                      ? `加载更多云盘曲目（已加载 ${tracks.length} / ${count}）`
+                      : "加载更多云盘曲目"}
+                </button>
+              ) : (
+                <div className={styles.listEndNote}>已展示全部 {tracks.length} 首云盘曲目</div>
+              )}
             </div>
           )}
         </section>
@@ -529,25 +653,28 @@ export function Cloud() {
         </p>
       </div>
 
-      {matchPresence.mounted && lastMatchTargetRef.current ? (
-        (() => {
-          const activeMatch = lastMatchTargetRef.current;
-          return (
-        <div
-          className={styles.overlay}
-          data-state={matchPresence.state}
-          role="presentation"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget && matchPresence.state !== "closing") closeMatch();
-          }}
-        >
-          <div
-            className={styles.modal}
-            data-state={matchPresence.state}
-            role="dialog"
-            aria-modal="true"
-            aria-label="匹配曲库"
-          >
+      {matchPresence.mounted && lastMatchTargetRef.current
+        ? (() => {
+            const activeMatch = lastMatchTargetRef.current;
+            const modalNode = (
+              <div
+                ref={matchOverlayRef}
+                className={styles.overlay}
+                data-state={matchPresence.state}
+                role="presentation"
+                onMouseDown={(event) => {
+                  if (event.target === event.currentTarget && matchPresence.state !== "closing") closeMatch();
+                }}
+              >
+                <div
+                  className={styles.modal}
+                  data-state={matchPresence.state}
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label="匹配曲库"
+                  onTransitionEnd={matchPresence.onExitTransitionEnd}
+                >
+                  <div className={styles.modalScroll}>
             <header className={styles.modalHead}>
               <div className={styles.modalGlyph} aria-hidden="true">
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -689,33 +816,38 @@ export function Cloud() {
                 </button>
               </div>
             </footer>
-          </div>
-        </div>
-          );
-        })()
-      ) : null}
+                  </div>
+                </div>
+              </div>
+            );
+            return typeof document !== "undefined" ? createPortal(modalNode, document.body) : modalNode;
+          })()
+        : null}
 
-      {deletePresence.mounted && lastDeleteTargetRef.current ? (
-        (() => {
-          const activeDelete = lastDeleteTargetRef.current;
-          return (
-        <div
-          className={styles.overlay}
-          data-state={deletePresence.state}
-          role="presentation"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget && !deleteBusy && deletePresence.state !== "closing") {
-              setDeleteTarget(null);
-            }
-          }}
-        >
-          <div
-            className={`${styles.modal} ${styles.confirmModal}`}
-            data-state={deletePresence.state}
-            role="dialog"
-            aria-modal="true"
-            aria-label="删除云盘曲目确认"
-          >
+      {deletePresence.mounted && lastDeleteTargetRef.current
+        ? (() => {
+            const activeDelete = lastDeleteTargetRef.current;
+            const deleteNode = (
+              <div
+                ref={deleteOverlayRef}
+                className={styles.overlay}
+                data-state={deletePresence.state}
+                role="presentation"
+                onMouseDown={(event) => {
+                  if (event.target === event.currentTarget && !deleteBusy && deletePresence.state !== "closing") {
+                    closeDelete();
+                  }
+                }}
+              >
+                <div
+                  className={`${styles.modal} ${styles.confirmModal}`}
+                  data-state={deletePresence.state}
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label="删除云盘曲目确认"
+                  onTransitionEnd={deletePresence.onExitTransitionEnd}
+                >
+                  <div className={styles.modalScroll}>
             <header className={styles.modalHead}>
               <div className={`${styles.modalGlyph} ${styles.modalGlyphDanger}`} aria-hidden="true">
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -731,7 +863,7 @@ export function Cloud() {
                 className={styles.closeBtn}
                 aria-label="关闭删除弹窗"
                 disabled={deleteBusy}
-                onClick={() => setDeleteTarget(null)}
+                onClick={closeDelete}
               >
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
                   <path d="m7 7 10 10M17 7 7 17" />
@@ -749,10 +881,15 @@ export function Cloud() {
                 </div>
               </div>
             </div>
+            {deleteError ? (
+              <div className={styles.matchError} role="alert">
+                {deleteError}
+              </div>
+            ) : null}
             <footer className={styles.modalActions}>
               <span className={styles.modalFootnote}>删除后容量将立即释放，本地已下载文件不受影响。</span>
               <div className={styles.modalBtns}>
-                <button type="button" className={styles.ghostBtn} disabled={deleteBusy} onClick={() => setDeleteTarget(null)}>
+                <button type="button" className={styles.ghostBtn} disabled={deleteBusy} onClick={closeDelete}>
                   取消
                 </button>
                 <button
@@ -765,11 +902,13 @@ export function Cloud() {
                 </button>
               </div>
             </footer>
-          </div>
-        </div>
-          );
-        })()
-      ) : null}
+                  </div>
+                </div>
+              </div>
+            );
+            return typeof document !== "undefined" ? createPortal(deleteNode, document.body) : deleteNode;
+          })()
+        : null}
     </div>
   );
 }

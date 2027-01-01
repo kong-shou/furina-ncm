@@ -599,6 +599,7 @@ export function Downloads() {
           <OfflineTagEditModal
             task={lastTagEditTaskRef.current}
             presenceState={tagEditPresence.state}
+            onTransitionEnd={tagEditPresence.onExitTransitionEnd}
             onClose={() => setTagEditTask(null)}
             onSaved={(view: OfflineTagsView) => {
               setTagNotice(`已写回标签：${view.title}${view.artist ? ` — ${view.artist}` : ""}`);
@@ -611,6 +612,7 @@ export function Downloads() {
         <Suspense fallback={null}>
           <OfflineDuplicatesModal
             presenceState={duplicatesPresence.state}
+            onTransitionEnd={duplicatesPresence.onExitTransitionEnd}
             onClose={closeDuplicates}
           />
         </Suspense>

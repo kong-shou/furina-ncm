@@ -407,7 +407,8 @@
 }
 
 .playGlyph,
-.pauseGlyph {
+.pauseGlyph,
+.loadingGlyph {
   position: absolute;
   inset: 0;
   display: inline-flex;
@@ -420,7 +421,8 @@
 }
 
 .playGlyph[data-visible="true"],
-.pauseGlyph[data-visible="true"] {
+.pauseGlyph[data-visible="true"],
+.loadingGlyph[data-visible="true"] {
   opacity: 1;
   transform: scale(1) rotate(0deg);
 }
@@ -433,6 +435,48 @@
 .pauseGlyph[data-visible="false"] {
   opacity: 0;
   transform: scale(0.62) rotate(24deg);
+}
+
+.loadingGlyph[data-visible="false"] {
+  opacity: 0;
+  transform: scale(0.72);
+}
+
+.playBtn[data-loading="true"] {
+  box-shadow:
+    0 4px 16px color-mix(in srgb, var(--accent) 42%, transparent),
+    0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+.loadingSpinner {
+  display: block;
+  animation: playBtnSpin 820ms linear infinite;
+}
+
+@keyframes playBtnSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes playBtnCalmPulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+:global(:root[data-motion="calm"]) .loadingSpinner {
+  animation: playBtnCalmPulse 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .loadingSpinner {
+    animation: none;
+  }
 }
 
 .playBtn:hover {
@@ -679,33 +723,39 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: 28px;
   height: 28px;
-  padding: 0 9px;
-  border-radius: var(--radius-pill);
+  padding: 2px;
+  border-radius: 50%;
   border: 1px solid var(--border-subtle);
   background: var(--pill-bg);
   color: var(--text-secondary);
-  font-family: inherit;
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 1;
   cursor: pointer;
-  white-space: nowrap;
+  flex-shrink: 0;
   transition:
     border-color var(--dur-micro) ease,
-    color var(--dur-micro) ease,
-    background var(--dur-micro) ease,
+    background-color var(--dur-micro) ease,
+    box-shadow var(--dur-micro) ease,
     transform var(--dur-micro) var(--ease-water-spring);
 }
 
 .salonSwitchBtn:hover {
-  border-color: var(--accent);
-  color: var(--accent);
+  border-color: var(--gold-border);
   background: var(--accent-soft);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+  transform: translateY(-1px) scale(1.06);
 }
 
 .salonSwitchBtn:active {
-  transform: scale(var(--motion-press, 0.97));
+  transform: scale(0.92);
+}
+
+.salonSwitchIcon {
+  display: block;
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+  pointer-events: none;
 }
 
 .volumeAnchor {
@@ -760,16 +810,30 @@
   gap: 8px;
   padding: 10px 6px 8px;
   border-radius: 14px;
-  border: 1px solid var(--gold-border);
+  border: none;
   background: var(--bg-popover);
   box-shadow: var(--shadow-subtle);
   color: var(--text-primary);
-  transform-origin: bottom center;
+  transform-origin: var(--popover-origin-x, 50%) var(--popover-origin-y, 100%);
   opacity: 1;
   transform: translate3d(0, 0, 0) scale(1);
   transition:
     opacity var(--dur-ui) var(--ease-water-flow),
     transform var(--dur-ui) var(--ease-water-flow);
+}
+
+.volumePopover::after,
+.sleepPopover::after,
+.speedPopover::after,
+.qualityPopover::after,
+.queuePopover::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1px solid var(--gold-border);
+  pointer-events: none;
+  z-index: 5;
 }
 
 .volumePercent {
@@ -1014,13 +1078,14 @@
   max-width: calc(100vw - 24px);
   display: flex;
   flex-direction: column;
+  padding: 1px;
   border-radius: 14px;
-  border: 1px solid var(--gold-border);
+  border: none;
   background: var(--bg-popover);
   box-shadow: var(--shadow-subtle);
   overflow: hidden;
   color: var(--text-primary);
-  transform-origin: bottom right;
+  transform-origin: var(--popover-origin-x, 100%) var(--popover-origin-y, 100%);
   opacity: 1;
   transform: translate3d(0, 0, 0) scale(1);
   transition:
@@ -1050,8 +1115,8 @@
   pointer-events: none;
   z-index: 114;
   transition:
-    opacity var(--dur-exit) var(--ease-water-exit),
-    transform var(--dur-exit) var(--ease-water-exit);
+    opacity var(--dur-exit-pop, var(--dur-exit)) var(--ease-water-exit),
+    transform var(--dur-exit-pop, var(--dur-exit)) var(--ease-water-exit);
 }
 
 .sleepPopHead {
@@ -1288,13 +1353,14 @@
   max-width: calc(100vw - 24px);
   display: flex;
   flex-direction: column;
+  padding: 1px;
   border-radius: 14px;
-  border: 1px solid var(--gold-border);
+  border: none;
   background: var(--bg-popover);
   box-shadow: var(--shadow-subtle);
   overflow: hidden;
   color: var(--text-primary);
-  transform-origin: bottom right;
+  transform-origin: var(--popover-origin-x, 100%) var(--popover-origin-y, 100%);
   opacity: 1;
   transform: translate3d(0, 0, 0) scale(1);
   transition:
@@ -1422,6 +1488,10 @@
   border-color: var(--gold-border);
 }
 
+.qualityBadge[data-loading="true"] {
+  opacity: 0.78;
+}
+
 .qualityMain {
   font-size: 10.5px;
   font-weight: 700;
@@ -1444,13 +1514,14 @@
   max-width: calc(100vw - 24px);
   display: flex;
   flex-direction: column;
+  padding: 1px;
   border-radius: 14px;
-  border: 1px solid var(--gold-border);
+  border: none;
   background: var(--bg-popover);
   box-shadow: var(--shadow-subtle);
   overflow: hidden;
   color: var(--text-primary);
-  transform-origin: bottom right;
+  transform-origin: var(--popover-origin-x, 100%) var(--popover-origin-y, 100%);
   opacity: 1;
   transform: translate3d(0, 0, 0) scale(1);
   transition:
@@ -1478,6 +1549,26 @@
   font-size: 10px;
   color: var(--accent);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.qualityPopSummary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--pill-bg) 62%, transparent);
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+
+.qualityPopFallback {
+  color: var(--badge-lossless-fg);
+  font-weight: 600;
 }
 
 .qualityOptions {
@@ -1533,7 +1624,28 @@
 .qualityOptTop {
   display: flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.qualityOptTag {
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.qualityOptTag[data-kind="actual"] {
+  color: var(--pill-active-fg);
+  background: var(--accent);
+}
+
+.qualityOptTag[data-kind="pref"] {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent) 36%, transparent);
 }
 
 .qualityOptTitle {
@@ -1583,6 +1695,43 @@
   color: var(--text-muted);
 }
 
+.commentBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background var(--dur-micro) ease,
+    color var(--dur-micro) ease,
+    border-color var(--dur-micro) ease,
+    opacity var(--dur-micro) ease,
+    transform var(--dur-micro) var(--ease-water-spring);
+}
+
+.commentBtn:hover:not(:disabled),
+.commentBtn[data-active="true"] {
+  background: var(--pill-bg);
+  border-color: var(--gold-border);
+  color: var(--accent);
+}
+
+.commentBtn:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+.commentBtn:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
 .queueAnchor {
   position: relative;
 }
@@ -1627,13 +1776,14 @@
   max-height: min(340px, calc(100vh - 96px));
   display: flex;
   flex-direction: column;
+  padding: 1px;
   border-radius: 14px;
-  border: 1px solid var(--gold-border);
+  border: none;
   background: var(--bg-popover);
   box-shadow: var(--shadow-subtle);
   overflow: hidden;
   color: var(--text-primary);
-  transform-origin: bottom right;
+  transform-origin: var(--popover-origin-x, 100%) var(--popover-origin-y, 100%);
   opacity: 1;
   transform: translate3d(0, 0, 0) scale(1);
   transition:
@@ -1728,6 +1878,7 @@
 }
 
 .queueList {
+  position: relative;
   flex: 1;
   overflow-y: auto;
   padding: 6px;
@@ -1830,10 +1981,6 @@
     gap: 5px;
   }
 
-  .salonSwitchBtn {
-    display: none;
-  }
-
   .buttons {
     gap: 6px;
   }
@@ -1841,6 +1988,13 @@
   .bar[data-immersive="true"] .buttons {
     gap: 10px;
   }
+}
+
+:global(:root[data-motion="calm"]) .bar,
+:global(:root[data-motion="calm"]) .nowPlaying,
+:global(:root[data-motion="calm"]) .buttons,
+:global(:root[data-motion="calm"]) .progressRow {
+  transition-duration: 120ms;
 }
 
 @media (prefers-reduced-motion: reduce) {

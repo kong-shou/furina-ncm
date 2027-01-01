@@ -245,6 +245,64 @@
   gap: 7px;
   font-size: 11.5px;
   color: var(--text-muted);
+  transition: color var(--dur-micro) ease;
+}
+
+.syncStatus[data-notice="true"] {
+  color: var(--accent);
+}
+
+.confirmStrip {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--heart-active) 40%, transparent);
+  background: color-mix(in srgb, var(--heart-active) 10%, transparent);
+  color: var(--heart-active);
+  font-size: 11.5px;
+}
+
+.confirmActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.confirmCancelBtn,
+.confirmDangerBtn {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background var(--dur-micro) ease,
+    border-color var(--dur-micro) ease,
+    transform var(--dur-micro) var(--ease-water-spring);
+}
+
+.confirmCancelBtn {
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+}
+
+.confirmDangerBtn {
+  border: 1px solid transparent;
+  background: var(--heart-active);
+  color: #ffffff;
+}
+
+.confirmCancelBtn:active,
+.confirmDangerBtn:active {
+  transform: scale(var(--motion-press, 0.96));
 }
 
 .statusDot {

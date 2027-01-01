@@ -14,7 +14,7 @@
   box-shadow: var(--shadow-subtle);
   overflow: hidden;
   color: var(--text-primary);
-  transform-origin: bottom right;
+  transform-origin: var(--popover-origin-x, 100%) var(--popover-origin-y, 100%);
   opacity: 1;
   transform: translate3d(0, 0, 0) scale(1);
   transition:
@@ -495,8 +495,8 @@
   pointer-events: none;
   z-index: 110;
   transition:
-    opacity var(--dur-exit) var(--ease-water-exit),
-    transform var(--dur-exit) var(--ease-water-exit);
+    opacity var(--dur-exit-pop, var(--dur-exit)) var(--ease-water-exit),
+    transform var(--dur-exit-pop, var(--dur-exit)) var(--ease-water-exit);
 }
 
 @media (prefers-reduced-motion: reduce) {

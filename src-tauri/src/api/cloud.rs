@@ -24,6 +24,11 @@ use crate::api::models::{
 pub const CLOUD_PAGE_LIMIT: u32 = 30;
 pub const CLOUD_PAGE_LIMIT_MAX: u32 = 100;
 
+/// Current cloud listing endpoint (NCM 4.x `/api/v1/cloud/get` after weapi).
+pub const CLOUD_LIST_PATH: &str = "/weapi/v1/cloud/get";
+/// Legacy cloud listing endpoint kept as a fallback for older clients.
+pub const CLOUD_LIST_LEGACY_PATH: &str = "/weapi/v1/user/cloud";
+
 /// NOS audio bucket used by NetEase's private-cloud audio uploads.
 pub const NOS_BUCKET: &str = "jd-musicrep-privatecloud-audio-public";
 /// NOS upload gateway origin (chunk uploads go to `nosup-hz1`).
@@ -37,28 +42,210 @@ pub const UPLOAD_ACTIVE_STATES: [&str; 4] = ["hashing", "checking", "uploading",
 // Small JSON helpers
 // ---------------------------------------------------------------------------
 
+/// Best-effort unsigned integer parse used by display/mapping fields. Accepts
+/// JSON numbers (including integral floats like `123.0`), numeric strings and
+/// boolean-ish strings (`"true"` → 1, `"false"` → 0). Anything else is 0.
 fn as_u64(v: &Value) -> u64 {
-    v.as_u64()
-        .or_else(|| v.as_i64().map(|n| n.max(0) as u64))
-        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-        .unwrap_or(0)
+    match v {
+        Value::Number(n) => {
+            if let Some(u) = n.as_u64() {
+                u
+            } else if let Some(i) = n.as_i64() {
+                i.max(0) as u64
+            } else if let Some(f) = n.as_f64() {
+                if f.is_finite() && f > 0.0 {
+                    f.trunc() as u64
+                } else {
+                    0
+                }
+            } else {
+                0
+            }
+        }
+        Value::String(s) => {
+            let t = s.trim();
+            if t.is_empty() {
+                return 0;
+            }
+            if t.eq_ignore_ascii_case("true") {
+                return 1;
+            }
+            if t.eq_ignore_ascii_case("false") {
+                return 0;
+            }
+            if let Ok(u) = t.parse::<u64>() {
+                return u;
+            }
+            if let Ok(i) = t.parse::<i64>() {
+                return i.max(0) as u64;
+            }
+            t.parse::<f64>()
+                .ok()
+                .filter(|f| f.is_finite() && *f > 0.0)
+                .map(|f| f.trunc() as u64)
+                .unwrap_or(0)
+        }
+        Value::Bool(b) => {
+            if *b {
+                1
+            } else {
+                0
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// Strict boolean-like flag: bool, 1/0 (numbers or strings) and "true"/"false".
+/// Returns `None` for missing, null or unrecognised values — never guesses.
+fn parse_bool_like(v: &Value) -> Option<bool> {
+    match v {
+        Value::Bool(b) => Some(*b),
+        Value::Number(n) => {
+            if let Some(u) = n.as_u64() {
+                match u {
+                    1 => Some(true),
+                    0 => Some(false),
+                    _ => None,
+                }
+            } else if let Some(i) = n.as_i64() {
+                match i {
+                    1 => Some(true),
+                    0 => Some(false),
+                    _ => None,
+                }
+            } else {
+                n.as_f64().and_then(|f| {
+                    if f == 1.0 {
+                        Some(true)
+                    } else if f == 0.0 {
+                        Some(false)
+                    } else {
+                        None
+                    }
+                })
+            }
+        }
+        Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" => Some(true),
+            "false" | "0" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 fn as_str(v: &Value) -> String {
-    v.as_str().map(|s| s.to_string()).unwrap_or_default()
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
+        _ => String::new(),
+    }
 }
 
+/// Extract the business status code from a response. Accepts integers, integral
+/// floats and numeric strings (e.g. `"200"`); missing or other types are `None`.
+pub fn parse_biz_code(resp: &Value) -> Option<i64> {
+    let v = resp.get("code")?;
+    match v {
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Some(i)
+            } else if let Some(u) = n.as_u64() {
+                if u <= i64::MAX as u64 {
+                    Some(u as i64)
+                } else {
+                    None
+                }
+            } else {
+                let f = n.as_f64()?;
+                if f.is_finite()
+                    && f.fract() == 0.0
+                    && f >= i64::MIN as f64
+                    && f < 9_223_372_036_854_775_808.0
+                {
+                    Some(f as i64)
+                } else {
+                    None
+                }
+            }
+        }
+        Value::String(s) => {
+            let t = s.trim();
+            if t.is_empty() {
+                return None;
+            }
+            if let Ok(i) = t.parse::<i64>() {
+                return Some(i);
+            }
+            let f: f64 = t.parse().ok()?;
+            if f.is_finite()
+                && f.fract() == 0.0
+                && f >= i64::MIN as f64
+                && f < 9_223_372_036_854_775_808.0
+            {
+                Some(f as i64)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Upstream error message; `msg` is preferred over `message`.
+fn resp_message(resp: &Value) -> String {
+    ["msg", "message"]
+        .iter()
+        .find_map(|key| resp.get(*key).map(as_str))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_default()
+}
+
+fn biz_error_summary(code: i64) -> Option<&'static str> {
+    match code {
+        301 => Some("登录失效，需重新登录"),
+        250 | -460 | 460 => Some("触发风控/请求过频"),
+        405 => Some("触发限流/风控"),
+        503 => Some("服务繁忙"),
+        400 => Some("参数错误"),
+        404 => Some("接口或资源不存在"),
+        _ => None,
+    }
+}
+
+fn biz_error_message(resp: &Value, code: i64, context: &str) -> String {
+    let msg = resp_message(resp);
+    match biz_error_summary(code) {
+        Some(summary) => {
+            if msg.is_empty() {
+                format!("{context} 失败：{summary}（code={code}）")
+            } else {
+                format!("{context} 失败：{summary}（code={code}）：{msg}")
+            }
+        }
+        None => {
+            if msg.is_empty() {
+                format!("{context} 失败：code={code}")
+            } else {
+                format!("{context} 失败：code={code} {msg}")
+            }
+        }
+    }
+}
+
+/// Strict business envelope check: `code` must be present and 200. Never
+/// retries and never echoes cookies/tokens in the error text.
 fn json_ok(resp: &Value, context: &str) -> Result<(), String> {
-    let code = resp.get("code").and_then(|v| v.as_i64()).unwrap_or(200);
+    let Some(code) = parse_biz_code(resp) else {
+        return Err(format!("{context} 响应缺少业务码 code"));
+    };
     if code == 200 {
         Ok(())
     } else {
-        let msg = resp
-            .get("message")
-            .or_else(|| resp.get("msg"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        Err(format!("{context} failed: code={code} msg={msg}"))
+        Err(biz_error_message(resp, code, context))
     }
 }
 
@@ -111,6 +298,30 @@ fn normalize_add_time(raw: u64) -> u64 {
     }
 }
 
+/// Flatten an artist field that may be a plain string, an array of strings,
+/// an array of `{name}` objects or a single `{name}` object.
+fn artists_to_string(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| match item {
+                Value::String(s) => s.trim().to_string(),
+                Value::Object(_) => as_str(item.get("name").unwrap_or(&Value::Null))
+                    .trim()
+                    .to_string(),
+                _ => String::new(),
+            })
+            .filter(|name| !name.is_empty())
+            .collect::<Vec<_>>()
+            .join(" / "),
+        Value::Object(_) => as_str(v.get("name").unwrap_or(&Value::Null))
+            .trim()
+            .to_string(),
+        _ => String::new(),
+    }
+}
+
 /// Map one raw `/user/cloud` entry to the internal `CloudTrack`.
 pub fn map_cloud_track(item: &Value) -> CloudTrack {
     let simple = item.get("simpleSong").filter(|v| v.is_object());
@@ -146,20 +357,16 @@ pub fn map_cloud_track(item: &Value) -> CloudTrack {
         }
     };
     let artist = {
-        let raw = as_str(item.get("artist").unwrap_or(&Value::Null));
+        let raw = item
+            .get("artist")
+            .map(artists_to_string)
+            .unwrap_or_default();
         if !raw.trim().is_empty() {
             raw
         } else {
             simple
                 .and_then(|s| s.get("ar").or_else(|| s.get("artists")))
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .map(|a| as_str(a.get("name").unwrap_or(&Value::Null)))
-                        .filter(|n| !n.is_empty())
-                        .collect::<Vec<_>>()
-                        .join(" / ")
-                })
+                .map(artists_to_string)
                 .unwrap_or_default()
         }
     };
@@ -192,7 +399,10 @@ pub fn map_cloud_track(item: &Value) -> CloudTrack {
             title.clone()
         }
     };
-    let file_type_raw = as_str(item.get("fileType").unwrap_or(&Value::Null)).to_ascii_lowercase();
+    let file_type_raw = as_str(item.get("fileType").unwrap_or(&Value::Null))
+        .trim()
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
     let file_type = if file_type_raw.is_empty() {
         Path::new(&file_name)
             .extension()
@@ -238,37 +448,121 @@ pub fn map_cloud_track(item: &Value) -> CloudTrack {
     }
 }
 
-/// Map a raw `/user/cloud` response into a `CloudPage` (tracks + capacity).
-pub fn map_cloud_page(resp: &Value, limit: u32, offset: u32) -> CloudPage {
-    let list = ["data", "allSongs", "cloudSongs", "songs"]
-        .iter()
-        .find_map(|key| resp.get(*key).and_then(|v| v.as_array()))
-        .cloned()
-        .unwrap_or_default();
-    let tracks: Vec<CloudTrack> = list.iter().map(map_cloud_track).collect();
-    let count = as_u64(resp.get("count").unwrap_or(&Value::Null));
-    let used_bytes = as_u64(
-        resp.get("size")
-            .or_else(|| resp.get("usedSize"))
-            .unwrap_or(&Value::Null),
-    );
-    let total_bytes = as_u64(
-        resp.get("maxSize")
-            .or_else(|| resp.get("totalSize"))
-            .unwrap_or(&Value::Null),
-    );
-    let has_more = resp
-        .get("hasMore")
-        .and_then(|v| v.as_bool())
-        .unwrap_or_else(|| {
-            if tracks.is_empty() {
-                false
-            } else if count > 0 {
-                offset as u64 + (tracks.len() as u64) < count
-            } else {
-                false
+/// Locate the track array inside a cloud listing response.
+///
+/// Order: `data` when it is an array; otherwise `data.songs` / `data.allSongs`
+/// / `data.cloudSongs` / `data.data`; then root `allSongs` / `cloudSongs` /
+/// `songs` / `list`. Returns `None` when no array exists anywhere — the caller
+/// decides whether that is a structural mismatch worth falling back for.
+pub fn extract_cloud_song_array(resp: &Value) -> Option<&Vec<Value>> {
+    if let Some(data) = resp.get("data") {
+        if let Some(arr) = data.as_array() {
+            return Some(arr);
+        }
+        if data.is_object() {
+            for key in ["songs", "allSongs", "cloudSongs", "data"] {
+                if let Some(arr) = data.get(key).and_then(|v| v.as_array()) {
+                    return Some(arr);
+                }
             }
-        });
+        }
+    }
+    for key in ["allSongs", "cloudSongs", "songs", "list"] {
+        if let Some(arr) = resp.get(key).and_then(|v| v.as_array()) {
+            return Some(arr);
+        }
+    }
+    None
+}
+
+/// Only a missing endpoint (code 404) or a 200 response without a track array
+/// may fall back to the legacy listing endpoint. Auth/risk/rate-limit codes are
+/// final answers and must never trigger another request.
+pub fn should_fallback_to_legacy(resp: &Value) -> bool {
+    match parse_biz_code(resp) {
+        Some(404) => true,
+        Some(200) => extract_cloud_song_array(resp).is_none(),
+        _ => false,
+    }
+}
+
+/// Transport-level HTTP 404 (as formatted by `ApiClient::post_weapi`).
+pub fn is_http_not_found(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    let needle = "http 404";
+    let mut rest = lower.as_str();
+    while let Some(idx) = rest.find(needle) {
+        let after = &rest[idx + needle.len()..];
+        let followed_by_digit = after
+            .as_bytes()
+            .first()
+            .map(|b| b.is_ascii_digit())
+            .unwrap_or(false);
+        if !followed_by_digit {
+            return true;
+        }
+        rest = after;
+    }
+    false
+}
+
+/// First positive value among `candidates`, or 0 when none is present.
+fn first_positive_u64(candidates: &[Option<&Value>]) -> u64 {
+    for candidate in candidates.iter().flatten() {
+        let n = as_u64(candidate);
+        if n > 0 {
+            return n;
+        }
+    }
+    0
+}
+
+/// Map a raw cloud listing response into a `CloudPage` (tracks + capacity).
+pub fn map_cloud_page(resp: &Value, limit: u32, offset: u32) -> CloudPage {
+    let limit = limit.clamp(1, CLOUD_PAGE_LIMIT_MAX);
+    let data = resp.get("data").filter(|v| v.is_object());
+    let list = extract_cloud_song_array(resp).cloned().unwrap_or_default();
+    let tracks: Vec<CloudTrack> = list.iter().map(map_cloud_track).collect();
+    let raw_count = first_positive_u64(&[
+        resp.get("count"),
+        data.and_then(|d| d.get("count")),
+    ]);
+    let used_bytes = first_positive_u64(&[
+        resp.get("size"),
+        resp.get("usedSize"),
+        data.and_then(|d| d.get("size")),
+        data.and_then(|d| d.get("usedSize")),
+    ]);
+    let total_bytes = first_positive_u64(&[
+        resp.get("maxSize"),
+        resp.get("totalSize"),
+        data.and_then(|d| d.get("maxSize")),
+        data.and_then(|d| d.get("totalSize")),
+    ]);
+    let explicit_has_more = [
+        resp.get("hasMore"),
+        data.and_then(|d| d.get("hasMore")),
+        resp.get("hasMoreSongs"),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(parse_bool_like);
+    let has_more = if tracks.is_empty() {
+        false
+    } else if let Some(flag) = explicit_has_more {
+        flag
+    } else if raw_count > 0 {
+        offset as u64 + (tracks.len() as u64) < raw_count
+    } else {
+        // No count at all: only a full page implies there may be more.
+        tracks.len() as u32 >= limit
+    };
+    let count = if raw_count == 0 && !tracks.is_empty() {
+        // Never display "0 tracks" when the server returned tracks but no count.
+        offset as u64 + tracks.len() as u64
+    } else {
+        raw_count
+    };
     CloudPage {
         tracks,
         count,
@@ -280,20 +574,51 @@ pub fn map_cloud_page(resp: &Value, limit: u32, offset: u32) -> CloudPage {
     }
 }
 
-/// `/user/cloud` — paginated cloud drive listing + capacity.
+async fn fetch_legacy_cloud_page(
+    client: &ApiClient,
+    params: &Value,
+    limit: u32,
+    offset: u32,
+) -> Result<CloudPage, String> {
+    let resp = client
+        .post_weapi(CLOUD_LIST_LEGACY_PATH, params.clone())
+        .await
+        .map_err(|err| format!("拉取云盘列表失败：{err}"))?;
+    json_ok(&resp, "拉取云盘列表")?;
+    if extract_cloud_song_array(&resp).is_none() {
+        return Err("云盘列表响应格式异常：缺少曲目列表".to_string());
+    }
+    Ok(map_cloud_page(&resp, limit, offset))
+}
+
+/// Paginated cloud drive listing + capacity.
+///
+/// Tries `/weapi/v1/cloud/get` first. Only an HTTP 404, a business code 404 or
+/// a 200 response without any track array falls back to the legacy
+/// `/weapi/v1/user/cloud`; auth/risk/rate-limit failures are surfaced as-is.
 pub async fn user_cloud(
     client: &ApiClient,
     limit: u32,
     offset: u32,
 ) -> Result<CloudPage, String> {
     let limit = limit.clamp(1, CLOUD_PAGE_LIMIT_MAX);
-    let resp = client
-        .post_weapi(
-            "/weapi/v1/user/cloud",
-            json!({ "limit": limit, "offset": offset }),
-        )
-        .await?;
-    json_ok(&resp, "user/cloud")?;
+    let params = json!({ "limit": limit, "offset": offset });
+    let resp = match client.post_weapi(CLOUD_LIST_PATH, params.clone()).await {
+        Ok(resp) => resp,
+        Err(err) => {
+            if is_http_not_found(&err) {
+                return fetch_legacy_cloud_page(client, &params, limit, offset).await;
+            }
+            return Err(format!("拉取云盘列表失败：{err}"));
+        }
+    };
+    if should_fallback_to_legacy(&resp) {
+        return fetch_legacy_cloud_page(client, &params, limit, offset).await;
+    }
+    json_ok(&resp, "拉取云盘列表")?;
+    if extract_cloud_song_array(&resp).is_none() {
+        return Err("云盘列表响应格式异常：缺少曲目列表".to_string());
+    }
     Ok(map_cloud_page(&resp, limit, offset))
 }
 
@@ -307,13 +632,17 @@ pub fn build_del_params(song_id: u64) -> Value {
 
 pub fn map_delete_response(resp: &Value) -> Result<bool, String> {
     json_ok(resp, "cloud/del")?;
-    if let Some(ok) = resp.get("data").and_then(|v| v.as_bool()) {
-        return Ok(ok);
+    let data_flag = resp.get("data").and_then(parse_bool_like);
+    let success_flag = resp.get("success").and_then(parse_bool_like);
+    // Any explicit negative wins: never report a delete as done when the
+    // server said it failed, even if the other flag is missing/in conflict.
+    if data_flag == Some(false) || success_flag == Some(false) {
+        return Ok(false);
     }
-    if let Some(ok) = resp.get("success").and_then(|v| v.as_bool()) {
-        return Ok(ok);
+    if data_flag == Some(true) || success_flag == Some(true) {
+        return Ok(true);
     }
-    Ok(true)
+    Err("删除云盘曲目失败：服务端未返回明确的成功标记".to_string())
 }
 
 /// `/weapi/cloud/del` — remove a track from the cloud drive.
@@ -342,14 +671,36 @@ pub fn build_match_params(uid: u64, cloud_song_id: u64, target_song_id: u64) -> 
 /// Interpret the `/cloud/match` response. `target_song_id` is the official
 /// catalog id the client asked to bind the cloud file to.
 pub fn map_match_response(resp: &Value, cloud_song_id: u64, target_song_id: u64) -> CloudMatchResult {
-    let code = resp.get("code").and_then(|v| v.as_i64()).unwrap_or(200);
+    let not_matched = |message: String| CloudMatchResult {
+        cloud_song_id,
+        matched_song_id: 0,
+        matched: false,
+        message,
+        track: None,
+    };
+
+    let Some(code) = parse_biz_code(resp) else {
+        return not_matched("匹配结果未确认：响应缺少业务码 code".to_string());
+    };
+    let upstream_msg = resp_message(resp);
+    if code != 200 {
+        let message = if !upstream_msg.is_empty() {
+            upstream_msg
+        } else {
+            biz_error_message(resp, code, "cloud/match")
+        };
+        return not_matched(message);
+    }
+
     let data = resp.get("data").filter(|v| v.is_object()).unwrap_or(resp);
+    // Only an explicit true counts as matched. Missing / false / malformed is
+    // "not confirmed" — never defaulted to success just because code == 200.
     let matched_flag = data
         .get("matched")
-        .and_then(|v| v.as_bool())
-        .or_else(|| resp.get("matched").and_then(|v| v.as_bool()))
-        .unwrap_or(code == 200);
-    let matched_id = [
+        .and_then(parse_bool_like)
+        .or_else(|| resp.get("matched").and_then(parse_bool_like))
+        .unwrap_or(false);
+    let mut matched_id = [
         data.get("as"),
         data.get("songId"),
         data.get("matchedSongId"),
@@ -360,29 +711,28 @@ pub fn map_match_response(resp: &Value, cloud_song_id: u64, target_song_id: u64)
     .flatten()
     .map(as_u64)
     .find(|id| *id > 0)
-    .unwrap_or(if code == 200 && matched_flag { target_song_id } else { 0 });
-    let matched = code == 200 && matched_flag && matched_id > 0;
-    let message = if matched {
-        format!("已匹配到官方曲目 #{matched_id}")
-    } else {
-        let raw = resp
-            .get("message")
-            .or_else(|| resp.get("msg"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        if !raw.trim().is_empty() {
-            raw.to_string()
-        } else {
-            format!("匹配失败（code={code}）")
-        }
-    };
-    CloudMatchResult {
-        cloud_song_id,
-        matched_song_id: if matched { matched_id } else { 0 },
-        matched,
-        message,
-        track: None,
+    .unwrap_or(0);
+    if matched_id == 0 && matched_flag && target_song_id > 0 {
+        matched_id = target_song_id;
     }
+    let matched = matched_flag && matched_id > 0;
+    if matched {
+        return CloudMatchResult {
+            cloud_song_id,
+            matched_song_id: matched_id,
+            matched: true,
+            message: format!("已匹配到官方曲目 #{matched_id}"),
+            track: None,
+        };
+    }
+    let message = if !upstream_msg.is_empty() {
+        upstream_msg
+    } else if matched_flag {
+        "匹配结果未确认：服务端未返回匹配曲目 ID".to_string()
+    } else {
+        "匹配结果未确认：服务端未明确确认匹配成功".to_string()
+    };
+    not_matched(message)
 }
 
 /// `/cloud/match` — bind a cloud track to an official catalog song id, then
@@ -540,21 +890,32 @@ pub fn build_upload_check_params(md5: &str, ext: &str, length_ms: u64, bitrate: 
 pub fn map_upload_check(resp: &Value) -> Result<UploadCheck, String> {
     json_ok(resp, "cloud/upload/check")?;
     let data = resp.get("data").filter(|v| v.is_object()).unwrap_or(resp);
-    let need_upload = data
+    let raw_need_upload = data
         .get("needUpload")
-        .and_then(|v| v.as_bool())
-        .or_else(|| resp.get("needUpload").and_then(|v| v.as_bool()))
-        .unwrap_or(false);
+        .filter(|v| !v.is_null())
+        .or_else(|| resp.get("needUpload").filter(|v| !v.is_null()));
+    let need_upload = match raw_need_upload {
+        None => None,
+        Some(v) => match parse_bool_like(v) {
+            Some(flag) => Some(flag),
+            // Malformed flag: cannot confirm an instant hit → really upload.
+            None => return Ok(UploadCheck::NeedsUpload),
+        },
+    };
     let song_id = [data.get("songId"), resp.get("songId")]
         .into_iter()
         .flatten()
         .map(as_u64)
         .find(|id| *id > 0)
         .unwrap_or(0);
-    if need_upload || song_id == 0 {
-        Ok(UploadCheck::NeedsUpload)
-    } else {
-        Ok(UploadCheck::Instant { song_id })
+    match need_upload {
+        Some(true) => Ok(UploadCheck::NeedsUpload),
+        Some(false) if song_id > 0 => Ok(UploadCheck::Instant { song_id }),
+        Some(false) => Ok(UploadCheck::NeedsUpload),
+        // Legacy behaviour kept for the old fixture: a positive songId without
+        // an explicit needUpload flag means the cloud already has the file.
+        None if song_id > 0 => Ok(UploadCheck::Instant { song_id }),
+        None => Ok(UploadCheck::NeedsUpload),
     }
 }
 
@@ -711,12 +1072,17 @@ pub fn build_pub_v2_params(song_id: u64) -> Value {
 
 pub fn map_pub_v2(resp: &Value) -> Result<bool, String> {
     json_ok(resp, "cloud/pub/v2")?;
-    if let Some(data_code) = resp.get("data").and_then(|d| d.get("code")).and_then(|v| v.as_i64()) {
-        if data_code != 200 {
-            return Err(format!("cloud/pub/v2 data.code={data_code}"));
+    let Some(data) = resp.get("data") else {
+        return Ok(true);
+    };
+    if data.is_object() && data.get("code").is_some() {
+        match parse_biz_code(data) {
+            Some(200) => {}
+            Some(data_code) => return Err(format!("cloud/pub/v2 失败：data.code={data_code}")),
+            None => return Err("cloud/pub/v2 data 缺少有效业务码 code".to_string()),
         }
     }
-    if let Some(ok) = resp.get("data").and_then(|d| d.as_bool()) {
+    if let Some(ok) = parse_bool_like(data) {
         if !ok {
             return Err("cloud/pub/v2 返回失败".to_string());
         }
@@ -1302,10 +1668,26 @@ mod tests {
     fn delete_params_and_response_mapping() {
         let params = build_del_params(1900001);
         assert_eq!(params["songIds"], json!([1900001]));
-        assert!(map_delete_response(&json!({"code": 200})).unwrap());
+        // A bare code=200 has no success marker: uncertain means Err, not Ok.
+        assert!(map_delete_response(&json!({"code": 200})).is_err());
         assert!(map_delete_response(&json!({"code": 200, "data": true})).unwrap());
+        assert!(map_delete_response(&json!({"code": "200", "success": "true"})).unwrap());
+        assert!(map_delete_response(&json!({"code": 200, "success": 1})).unwrap());
         assert!(!map_delete_response(&json!({"code": 200, "success": false})).unwrap());
+        assert!(!map_delete_response(&json!({"code": 200, "data": "false"})).unwrap());
+        assert!(!map_delete_response(&json!({"code": 200, "data": 0})).unwrap());
+        // Explicit false wins over a conflicting/missing positive flag.
+        assert!(!map_delete_response(&json!({"code": 200, "data": true, "success": false})).unwrap());
+        // Malformed marker types are not success.
+        assert!(map_delete_response(&json!({"code": 200, "data": {"ok": true}})).is_err());
+        assert!(map_delete_response(&json!({"code": 200, "success": "yes"})).is_err());
         assert!(map_delete_response(&json!({"code": 400, "message": "参数错误"})).is_err());
+        let missing_code = map_delete_response(&json!({"data": true})).unwrap_err();
+        assert!(missing_code.contains("业务码"), "{missing_code}");
+        let missing_marker = map_delete_response(&json!({"code": 200})).unwrap_err();
+        assert!(missing_marker.contains("未返回明确的成功标记"), "{missing_marker}");
+        let risk = map_delete_response(&json!({"code": 250})).unwrap_err();
+        assert!(risk.contains("风控"), "{risk}");
     }
 
     #[test]
@@ -1587,5 +1969,456 @@ mod tests {
         let failed = snap.iter().find(|t| t.id == taken.id).unwrap();
         assert_eq!(failed.state, "hashing");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // -----------------------------------------------------------------------
+    // Strict business codes + truthful success mapping (P0)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn biz_code_parsing_and_strict_json_ok_errors_are_readable() {
+        assert_eq!(parse_biz_code(&json!({"code": 200})), Some(200));
+        assert_eq!(parse_biz_code(&json!({"code": 200.0})), Some(200));
+        assert_eq!(parse_biz_code(&json!({"code": "200"})), Some(200));
+        assert_eq!(parse_biz_code(&json!({"code": " 200 "})), Some(200));
+        assert_eq!(parse_biz_code(&json!({"code": -460})), Some(-460));
+        assert_eq!(parse_biz_code(&json!({"code": -460.0})), Some(-460));
+        assert_eq!(parse_biz_code(&json!({})), None);
+        assert_eq!(parse_biz_code(&json!({"code": "abc"})), None);
+        assert_eq!(parse_biz_code(&json!({"code": null})), None);
+        assert_eq!(parse_biz_code(&json!({"code": true})), None);
+        assert_eq!(parse_biz_code(&json!({"code": 200.5})), None);
+        assert_eq!(parse_biz_code(&json!([1, 2, 3])), None);
+
+        assert!(json_ok(&json!({"code": 200}), "ctx").is_ok());
+        assert!(json_ok(&json!({"code": "200"}), "ctx").is_ok());
+        assert!(json_ok(&json!({"code": 200.0}), "ctx").is_ok());
+
+        let missing = json_ok(&json!({"msg": "ok"}), "ctx").unwrap_err();
+        assert!(missing.contains("响应缺少业务码 code"), "{missing}");
+        let bad_type = json_ok(&json!({"code": "oops"}), "ctx").unwrap_err();
+        assert!(bad_type.contains("业务码"), "{bad_type}");
+
+        let login = json_ok(&json!({"code": 301}), "ctx").unwrap_err();
+        assert!(login.contains("登录失效") && login.contains("重新登录"), "{login}");
+        assert!(login.contains("code=301"), "{login}");
+        for risk_code in [250, -460, 460] {
+            let err = json_ok(&json!({"code": risk_code}), "ctx").unwrap_err();
+            assert!(err.contains("风控") && err.contains("过频"), "{risk_code}: {err}");
+        }
+        let rate = json_ok(&json!({"code": 405}), "ctx").unwrap_err();
+        assert!(rate.contains("限流") && rate.contains("风控"), "{rate}");
+        let busy = json_ok(&json!({"code": 503}), "ctx").unwrap_err();
+        assert!(busy.contains("服务繁忙"), "{busy}");
+        let bad = json_ok(&json!({"code": 400}), "ctx").unwrap_err();
+        assert!(bad.contains("参数错误"), "{bad}");
+        let not_found = json_ok(&json!({"code": 404}), "ctx").unwrap_err();
+        assert!(not_found.contains("不存在"), "{not_found}");
+        let other = json_ok(&json!({"code": 500, "message": "内部错误"}), "ctx")
+            .unwrap_err();
+        assert!(other.contains("ctx 失败：code=500 内部错误"), "{other}");
+        let other_msg = json_ok(&json!({"code": 500, "msg": "上游失败"}), "ctx")
+            .unwrap_err();
+        assert!(other_msg.contains("上游失败"), "{other_msg}");
+        // Error text never contains cookies/tokens.
+        let lower = login.to_lowercase();
+        assert!(!lower.contains("cookie") && !lower.contains("token"));
+        let lower = bad.to_lowercase();
+        assert!(!lower.contains("cookie") && !lower.contains("token"));
+    }
+
+    #[test]
+    fn match_response_never_defaults_to_matched_and_prefers_msg() {
+        // code 200 but no matched flag → not matched (no more default true).
+        let missing_flag =
+            map_match_response(&json!({"code": 200, "data": {}}), 1900001, 2);
+        assert!(!missing_flag.matched);
+        assert_eq!(missing_flag.matched_song_id, 0);
+        assert!(
+            missing_flag.message.contains("未确认") || missing_flag.message.contains("未明确"),
+            "{}",
+            missing_flag.message
+        );
+
+        // Missing code → not matched even with matched=true in the body.
+        let missing_code =
+            map_match_response(&json!({"matched": true, "as": 2}), 1900001, 2);
+        assert!(!missing_code.matched);
+        assert_eq!(missing_code.matched_song_id, 0);
+        assert!(missing_code.message.contains("业务码"), "{}", missing_code.message);
+
+        // String / float code + string / numeric matched flag are accepted.
+        let string_code = map_match_response(
+            &json!({"code": "200", "data": {"matched": "true", "as": "777"}}),
+            1900001,
+            2,
+        );
+        assert!(string_code.matched);
+        assert_eq!(string_code.matched_song_id, 777);
+        let numeric_flag = map_match_response(
+            &json!({"code": 200.0, "matched": 1, "as": 888}),
+            1900001,
+            2,
+        );
+        assert!(numeric_flag.matched);
+        assert_eq!(numeric_flag.matched_song_id, 888);
+        let string_false = map_match_response(
+            &json!({"code": "200", "data": {"matched": "false", "as": 888}}),
+            1900001,
+            2,
+        );
+        assert!(!string_false.matched);
+        assert_eq!(string_false.matched_song_id, 0);
+        let numeric_false =
+            map_match_response(&json!({"code": 200, "data": {"matched": 0}}), 1900001, 2);
+        assert!(!numeric_false.matched);
+
+        // matched=true but no id anywhere → fallback only to a positive target id.
+        let fallback =
+            map_match_response(&json!({"code": 200, "data": {"matched": true}}), 1900001, 2);
+        assert!(fallback.matched);
+        assert_eq!(fallback.matched_song_id, 2);
+        let no_target = map_match_response(
+            &json!({"code": 200, "data": {"matched": true}}),
+            1900001,
+            0,
+        );
+        assert!(!no_target.matched);
+        assert!(
+            no_target.message.contains("未确认") || no_target.message.contains("未返回"),
+            "{}",
+            no_target.message
+        );
+
+        // matched=false with an id present must stay unmatched.
+        let explicit_false = map_match_response(
+            &json!({"code": 200, "data": {"matched": false, "as": 999}}),
+            1900001,
+            2,
+        );
+        assert!(!explicit_false.matched);
+        assert_eq!(explicit_false.matched_song_id, 0);
+
+        // Risk / auth codes are readable failures and never matched.
+        for code in [250, -460, 405, 503, 301] {
+            let risk = map_match_response(&json!({"code": code}), 1900001, 2);
+            assert!(!risk.matched, "code {code}");
+            assert_eq!(risk.matched_song_id, 0);
+            assert!(risk.message.contains("失败"), "code {code}: {}", risk.message);
+        }
+        let risk_msg =
+            map_match_response(&json!({"code": 250, "msg": "操作频繁"}), 1900001, 2);
+        assert!(!risk_msg.matched);
+        assert_eq!(risk_msg.message, "操作频繁");
+
+        // msg takes priority over message when both exist.
+        let both = map_match_response(
+            &json!({"code": 400, "msg": "优先msg", "message": "次级message"}),
+            1900001,
+            2,
+        );
+        assert_eq!(both.message, "优先msg");
+    }
+
+    // -----------------------------------------------------------------------
+    // Cloud listing: tolerant parsing + stable fallback selection
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn cloud_list_extraction_handles_every_known_shape() {
+        let item = json!({"songId": 1, "songName": "A", "fileName": "a.mp3"});
+        // data is an array.
+        let r = json!({"code": 200, "data": [item.clone()]});
+        assert_eq!(extract_cloud_song_array(&r).map(|v| v.len()), Some(1));
+        assert_eq!(map_cloud_page(&r, 30, 0).tracks.len(), 1);
+
+        // data is an object containing songs / allSongs / cloudSongs / data.
+        for key in ["songs", "allSongs", "cloudSongs", "data"] {
+            let mut inner = serde_json::Map::new();
+            inner.insert(key.to_string(), json!([item.clone()]));
+            let r = json!({"code": 200, "data": Value::Object(inner)});
+            let arr = extract_cloud_song_array(&r).unwrap_or_else(|| panic!("data.{key}"));
+            assert_eq!(arr.len(), 1, "data.{key}");
+            assert_eq!(map_cloud_page(&r, 30, 0).tracks.len(), 1, "data.{key}");
+        }
+
+        // Root-level allSongs / cloudSongs / songs / list.
+        for key in ["allSongs", "cloudSongs", "songs", "list"] {
+            let mut r = json!({"code": 200});
+            r.as_object_mut()
+                .unwrap()
+                .insert(key.to_string(), json!([item.clone()]));
+            assert_eq!(
+                extract_cloud_song_array(&r).map(|v| v.len()),
+                Some(1),
+                "root {key}"
+            );
+            assert_eq!(map_cloud_page(&r, 30, 0).tracks.len(), 1, "root {key}");
+        }
+
+        // No known shape → None so the caller can decide to fall back.
+        assert!(extract_cloud_song_array(&json!({"code": 200, "data": {"foo": 1}})).is_none());
+        assert!(extract_cloud_song_array(&json!({"code": 200})).is_none());
+        assert!(extract_cloud_song_array(&json!({"code": 200, "data": "oops"})).is_none());
+        // An empty array is a valid empty page, not a structural mismatch.
+        assert_eq!(
+            extract_cloud_song_array(&json!({"code": 200, "data": {"songs": []}})).map(|v| v.len()),
+            Some(0)
+        );
+        // Precedence: data array wins over root arrays; data.songs wins too.
+        let r = json!({"code": 200, "data": [item.clone()], "songs": [item.clone(), item.clone()]});
+        assert_eq!(extract_cloud_song_array(&r).map(|v| v.len()), Some(1));
+        let r = json!({"code": 200, "data": {"songs": [item.clone()], "allSongs": []}});
+        assert_eq!(extract_cloud_song_array(&r).map(|v| v.len()), Some(1));
+    }
+
+    #[test]
+    fn cloud_page_has_more_fallbacks_count_floor_and_data_capacity() {
+        let make = |n: usize| -> Vec<Value> {
+            (0..n)
+                .map(|i| json!({"songId": i + 1, "songName": format!("S{i}")}))
+                .collect()
+        };
+        // No count, full page (30/30) → there may be more; 29/30 → stop.
+        let full = json!({"code": 200, "data": make(30)});
+        let page = map_cloud_page(&full, 30, 0);
+        assert!(page.has_more);
+        assert_eq!(page.count, 30, "count floor = offset + tracks.len()");
+        let short = json!({"code": 200, "data": make(29)});
+        let page = map_cloud_page(&short, 30, 0);
+        assert!(!page.has_more);
+        assert_eq!(page.count, 29);
+
+        // Empty page never reports hasMore even when the flag claims true.
+        let empty = json!({"code": 200, "hasMore": true, "data": []});
+        let page = map_cloud_page(&empty, 30, 0);
+        assert!(!page.has_more);
+        assert_eq!(page.count, 0);
+
+        // Explicit hasMore shapes: bool / number / string.
+        for flag in [json!(true), json!(1), json!("1"), json!("true"), json!("TRUE")] {
+            let r = json!({"code": 200, "hasMore": flag, "count": 100, "data": make(2)});
+            assert!(map_cloud_page(&r, 30, 0).has_more, "flag {flag}");
+        }
+        for flag in [json!(false), json!(0), json!("0"), json!("false")] {
+            let r = json!({"code": 200, "hasMore": flag, "count": 100, "data": make(2)});
+            assert!(!map_cloud_page(&r, 30, 0).has_more, "flag {flag}");
+        }
+        // Explicit value wins over count math.
+        let explicit =
+            json!({"code": 200, "data": {"hasMore": "true", "count": 1, "songs": make(2)}});
+        assert!(map_cloud_page(&explicit, 30, 0).has_more);
+        // hasMore inside data, and root hasMoreSongs.
+        let data_has_more = json!({"code": 200, "data": {"hasMore": 1, "songs": make(1)}});
+        assert!(map_cloud_page(&data_has_more, 30, 0).has_more);
+        let root_songs = json!({"code": 200, "hasMoreSongs": "true", "allSongs": make(1)});
+        assert!(map_cloud_page(&root_songs, 30, 0).has_more);
+
+        // count as string works; explicit hasMore=false respected with count > len.
+        let r = json!({"code": 200, "count": "45", "hasMore": false, "data": make(2)});
+        let page = map_cloud_page(&r, 2, 0);
+        assert_eq!(page.count, 45);
+        assert!(!page.has_more);
+
+        // Capacity fields nested inside data (numbers, strings, floats).
+        let r = json!({"code": 200, "data": {
+            "count": "3.0",
+            "size": 3221225472u64,
+            "maxSize": "64424509440",
+            "songs": make(2)
+        }});
+        let page = map_cloud_page(&r, 30, 0);
+        assert_eq!(page.count, 3);
+        assert_eq!(page.used_bytes, 3221225472);
+        assert_eq!(page.total_bytes, 64424509440);
+        assert!(page.has_more, "offset 0 + 2 < 3");
+
+        // usedSize / totalSize aliases inside data.
+        let r = json!({"code": 200, "data": {"usedSize": 123.0, "totalSize": "456", "allSongs": make(1)}});
+        let page = map_cloud_page(&r, 30, 0);
+        assert_eq!(page.used_bytes, 123);
+        assert_eq!(page.total_bytes, 456);
+
+        // Missing / garbage capacity types do not panic and stay zero.
+        let r = json!({"code": 200, "count": "abc", "size": null, "maxSize": {}, "data": make(1)});
+        let page = map_cloud_page(&r, 30, 0);
+        assert_eq!(page.used_bytes, 0);
+        assert_eq!(page.total_bytes, 0);
+        assert_eq!(page.count, 1, "count floor");
+
+        // offset echo + limit clamped to [1, 100].
+        let r = json!({"code": 200, "data": make(3)});
+        let page = map_cloud_page(&r, 500, 120);
+        assert_eq!(page.limit, CLOUD_PAGE_LIMIT_MAX);
+        assert_eq!(page.offset, 120);
+        assert!(!page.has_more, "3 tracks < clamped limit 100");
+        assert_eq!(page.count, 123, "offset + tracks.len()");
+        let page = map_cloud_page(&r, 0, 0);
+        assert_eq!(page.limit, 1);
+        assert!(page.has_more, "3 tracks >= clamped limit 1");
+    }
+
+    #[test]
+    fn map_cloud_track_tolerates_malformed_fields() {
+        // simpleSong:null, dotted uppercase fileType, string bitrate, null songName.
+        let track = map_cloud_track(&json!({
+            "songId": "1900001",
+            "songName": null,
+            "fileName": "fallback.flac",
+            "fileType": ".FLAC",
+            "bitrate": "999000",
+            "duration": "222000",
+            "fileSize": "38797312",
+            "addTime": "1735000000",
+            "simpleSong": null
+        }));
+        assert_eq!(track.song_id, 1900001);
+        assert_eq!(track.title, "fallback.flac");
+        assert_eq!(track.file_name, "fallback.flac");
+        assert_eq!(track.file_type, "flac");
+        assert_eq!(track.bitrate, 999000);
+        assert_eq!(track.quality_label, "Hi-Res");
+        assert_eq!(track.duration_ms, 222000);
+        assert_eq!(track.file_size, 38797312);
+        assert_eq!(track.added_at, 1735000000000);
+        assert_eq!(track.simple_song_id, 0);
+        assert!(track.uploaded);
+
+        // Float / string songId, cloudSongId fallback, then simpleSong.id.
+        let t = map_cloud_track(&json!({"songId": 0, "cloudSongId": 123.0, "songName": "x"}));
+        assert_eq!(t.song_id, 123);
+        let t = map_cloud_track(&json!({"cloudSongId": 0, "simpleSong": {"id": "456"}}));
+        assert_eq!(t.song_id, 456);
+        assert_eq!(t.simple_song_id, 456);
+
+        // songName null → simpleSong.name; missing → fileName.
+        let t = map_cloud_track(
+            &json!({"songId": 1, "songName": null, "simpleSong": {"id": 1, "name": "来自 simpleSong"}}),
+        );
+        assert_eq!(t.title, "来自 simpleSong");
+
+        // artist can be an array of objects/strings or a plain string.
+        let t = map_cloud_track(&json!({"songId": 1, "songName": "s", "artist": [{"name": "A"}, "B"]}));
+        assert_eq!(t.artist, "A / B");
+        let t = map_cloud_track(
+            &json!({"songId": 1, "songName": "s", "simpleSong": {"ar": [{"name": "A"}, {"name": "B"}]}}),
+        );
+        assert_eq!(t.artist, "A / B");
+        let t = map_cloud_track(
+            &json!({"songId": 1, "songName": "s", "artist": "单曲歌手", "simpleSong": {"ar": [{"name": "其它"}]}}),
+        );
+        assert_eq!(t.artist, "单曲歌手");
+
+        // Garbage structure never panics and still yields sane defaults.
+        let t = map_cloud_track(
+            &json!({"simpleSong": [], "songId": {}, "artist": 42, "duration": null, "addTime": null}),
+        );
+        assert_eq!(t.song_id, 0);
+        assert_eq!(t.title, "");
+        assert_eq!(t.file_name, "");
+        assert_eq!(t.file_type, "mp3");
+        assert_eq!(t.bitrate, 0);
+        assert_eq!(t.quality_label, "标准");
+        assert_eq!(t.duration_ms, 0);
+        assert!(!t.uploaded);
+
+        // quality_label only follows cloud file bitrate/file_type; official
+        // catalog-looking fields never override the file label.
+        let t = map_cloud_track(
+            &json!({"songId": 1, "songName": "s", "fileType": "flac", "bitrate": "320000", "quality": "jymaster", "level": "hires"}),
+        );
+        assert_eq!(t.quality_label, "极高");
+    }
+
+    #[test]
+    fn cloud_list_fallback_selection_only_for_404_or_missing_array() {
+        // code 200 with a track array → no fallback.
+        assert!(!should_fallback_to_legacy(&json!({"code": 200, "data": []})));
+        assert!(!should_fallback_to_legacy(&json!({"code": "200", "data": {"songs": []}})));
+        // code 200 without any track array → structural mismatch → legacy.
+        assert!(should_fallback_to_legacy(&json!({"code": 200})));
+        assert!(should_fallback_to_legacy(&json!({"code": 200, "data": {"foo": 1}})));
+        // Business 404 → legacy.
+        assert!(should_fallback_to_legacy(&json!({"code": 404, "msg": "not found"})));
+        assert!(should_fallback_to_legacy(&json!({"code": "404"})));
+        // Risk / auth / rate-limit / missing code → never fall back.
+        for code in [250, -460, 460, 405, 503, 301, 400, 500] {
+            assert!(!should_fallback_to_legacy(&json!({"code": code})), "code {code}");
+        }
+        assert!(!should_fallback_to_legacy(&json!({"msg": "no code"})));
+        assert!(!should_fallback_to_legacy(&json!({"code": "abc"})));
+
+        // Transport 404 detection (case-insensitive) and non-404 errors.
+        assert!(is_http_not_found("http 404: {\"error\":\"not found\"}"));
+        assert!(is_http_not_found("HTTP 404: gone"));
+        assert!(is_http_not_found("upstream http 404"));
+        assert!(!is_http_not_found("network error: connection refused"));
+        assert!(!is_http_not_found("http 500: internal"));
+        assert!(!is_http_not_found("http 4040"));
+    }
+
+    #[test]
+    fn pub_and_upload_check_accept_string_codes_but_stay_strict() {
+        // pub/v2
+        assert!(map_pub_v2(&json!({"code": "200"})).unwrap());
+        assert!(map_pub_v2(&json!({"code": 200.0})).unwrap());
+        assert!(map_pub_v2(&json!({"code": "200", "data": {"code": "200"}})).unwrap());
+        assert!(map_pub_v2(&json!({"code": 200, "data": true})).unwrap());
+        assert!(map_pub_v2(&json!({"code": 200, "data": "false"})).is_err());
+        assert!(map_pub_v2(&json!({"code": 200, "data": {"code": 400}})).is_err());
+        assert!(map_pub_v2(&json!({"code": 200, "data": {"code": "400"}})).is_err());
+        assert!(map_pub_v2(&json!({"code": 200, "data": {"code": "abc"}})).is_err());
+        assert!(map_pub_v2(&json!({"data": {"code": 200}})).is_err());
+        assert!(map_pub_v2(&json!({"code": 250})).is_err());
+        let pub_err = map_pub_v2(&json!({"code": 503})).unwrap_err();
+        assert!(pub_err.contains("服务繁忙"), "{pub_err}");
+
+        // upload/check
+        assert_eq!(
+            map_upload_check(&json!({"code": "200", "needUpload": "false", "songId": "555"}))
+                .unwrap(),
+            UploadCheck::Instant { song_id: 555 }
+        );
+        assert_eq!(
+            map_upload_check(&json!({"code": 200.0, "needUpload": 0, "songId": 556.0})).unwrap(),
+            UploadCheck::Instant { song_id: 556 }
+        );
+        assert_eq!(
+            map_upload_check(
+                &json!({"code": 200, "data": {"needUpload": "true", "songId": 555}})
+            )
+            .unwrap(),
+            UploadCheck::NeedsUpload
+        );
+        assert_eq!(
+            map_upload_check(&json!({"code": 200, "data": {"needUpload": 1, "songId": 555}}))
+                .unwrap(),
+            UploadCheck::NeedsUpload
+        );
+        assert_eq!(
+            map_upload_check(&json!({"code": 200, "needUpload": false, "songId": 0})).unwrap(),
+            UploadCheck::NeedsUpload
+        );
+        assert_eq!(
+            map_upload_check(&json!({"code": 200, "songId": "abc"})).unwrap(),
+            UploadCheck::NeedsUpload
+        );
+        // Malformed needUpload → cannot confirm instant hit → upload for real.
+        assert_eq!(
+            map_upload_check(&json!({"code": 200, "needUpload": "maybe", "songId": 555})).unwrap(),
+            UploadCheck::NeedsUpload
+        );
+        assert!(map_upload_check(&json!({"needUpload": false, "songId": 555})).is_err());
+        let check_err =
+            map_upload_check(&json!({"code": 301, "needUpload": false, "songId": 555}))
+                .unwrap_err();
+        assert!(check_err.contains("登录失效"), "{check_err}");
+
+        // info/nos also go through the strict envelope now.
+        let info_err = map_upload_info(&json!({"songId": 888})).unwrap_err();
+        assert!(info_err.contains("业务码"), "{info_err}");
+        let alloc_err =
+            map_nos_alloc(&json!({"result": {"objectKey": "k", "token": "t"}})).unwrap_err();
+        assert!(alloc_err.contains("业务码"), "{alloc_err}");
     }
 }

@@ -1209,6 +1209,8 @@ mod tests {
             cover_url: String::new(),
             duration_ms: 200_000,
             quality_label: "无损 FLAC".to_string(),
+            playable_qualities: vec!["lossless".into(), "exhigh".into(), "standard".into()],
+            max_playable_quality: Some("lossless".into()),
             liked: false,
             fee: 0,
         }

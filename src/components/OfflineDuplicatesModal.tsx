@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import type { PresenceState } from "../hooks/useAnimatedPresence";
+import { useCallback, useEffect, useMemo, useRef, useState, type TransitionEventHandler } from "react";
+import { createPortal } from "react-dom";
+import { useInert, useLazyEntrance, type PresenceState } from "../hooks/useAnimatedPresence";
 import {
   defaultDuplicateSelection,
   summarizeDuplicateSelection,
@@ -10,13 +11,18 @@ import styles from "./OfflineDuplicatesModal.module.css";
 
 interface OfflineDuplicatesModalProps {
   presenceState?: PresenceState;
+  onTransitionEnd?: TransitionEventHandler<HTMLDivElement>;
   onClose: () => void;
 }
 
 export function OfflineDuplicatesModal({
   presenceState = "open",
+  onTransitionEnd,
   onClose,
 }: OfflineDuplicatesModalProps) {
+  const effectiveState = useLazyEntrance(presenceState);
+  const overlayRef = useRef<HTMLDivElement | null>(null);
+  useInert(overlayRef, effectiveState === "closing");
   const report = useLocalLibraryStore((s) => s.duplicates);
   const loading = useLocalLibraryStore((s) => s.duplicatesLoading);
   const busy = useLocalLibraryStore((s) => s.removalBusy);
@@ -62,20 +68,22 @@ export function OfflineDuplicatesModal({
     await removeTracks(Array.from(selectedIds));
   }, [busy, removeTracks, selectedIds]);
 
-  return (
+  const content = (
     <div
+      ref={overlayRef}
       className={styles.overlay}
-      data-state={presenceState}
+      data-state={effectiveState}
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy && presenceState !== "closing") handleClose();
+        if (event.target === event.currentTarget && !busy && effectiveState !== "closing") handleClose();
       }}
     >
       <div
         className={styles.dialog}
-        data-state={presenceState}
+        data-state={effectiveState}
         role="dialog"
         aria-modal="true"
         aria-labelledby="offline-duplicates-title"
+        onTransitionEnd={onTransitionEnd}
       >
         <div className={styles.head}>
           <div className={styles.headLeft}>
@@ -234,4 +242,7 @@ export function OfflineDuplicatesModal({
       </div>
     </div>
   );
+
+  if (typeof document === "undefined") return content;
+  return createPortal(content, document.body);
 }

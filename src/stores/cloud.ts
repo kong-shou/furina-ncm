@@ -24,7 +24,7 @@ import type {
 import { useLibraryStore } from "./library";
 import { usePlayerStore } from "./player";
 
-interface CloudState {
+export interface CloudState {
   tracks: CloudTrack[];
   count: number;
   usedBytes: number;
@@ -34,6 +34,18 @@ interface CloudState {
   hydrated: boolean;
   error: string | null;
   uploads: CloudUploadTask[];
+  /** 列表请求代次：每次新的列表加载/重置都会递增，旧响应据此丢弃。 */
+  requestSeq: number;
+  /** loadMore 正在请求中。 */
+  loadingMore: boolean;
+  /** refresh 正在逐页刷新中。 */
+  refreshing: boolean;
+  /** 下一次 loadMore 使用的服务端 offset。 */
+  nextOffset: number;
+  /** 上传队列同步/操作错误（不静默吞掉）。 */
+  uploadError: string | null;
+  /** 加载更多失败的错误（保留已有列表与分页游标以便重试）。 */
+  loadMoreError: string | null;
   hydrate: (force?: boolean) => Promise<void>;
   refresh: () => Promise<void>;
   loadMore: () => Promise<void>;
@@ -58,9 +70,32 @@ function errorText(err: unknown, fallback: string): string {
   return fallback;
 }
 
+function dedupeTracks(tracks: CloudTrack[]): CloudTrack[] {
+  const seen = new Set<number>();
+  const out: CloudTrack[] = [];
+  for (const t of tracks) {
+    if (seen.has(t.song_id)) continue;
+    seen.add(t.song_id);
+    out.push(t);
+  }
+  return out;
+}
+
+function pageOffset(page: CloudPage): number {
+  return typeof page.offset === "number" && Number.isFinite(page.offset) ? page.offset : 0;
+}
+
 let demoTimer: ReturnType<typeof setInterval> | null = null;
 let tauriTimer: ReturnType<typeof setInterval> | null = null;
 let demoSampleSeq = 0;
+
+/** 单调递增的请求代次；重置也继续递增，确保旧请求永远过期。 */
+let requestSeqCounter = 0;
+
+function nextRequestSeq(): number {
+  requestSeqCounter += 1;
+  return requestSeqCounter;
+}
 
 function stopDemoTimer(): void {
   if (demoTimer !== null) {
@@ -89,10 +124,13 @@ function stopTauriTimer(): void {
 }
 
 async function pollTauriUploads(): Promise<void> {
+  const seq = useCloudStore.getState().requestSeq;
   try {
     const prev = useCloudStore.getState().uploads;
     const uploads = await invoke<CloudUploadTask[]>("cloud_upload_list");
-    useCloudStore.setState({ uploads });
+    // 已登出 / 已重置 / 已切换到新代次：丢弃这次轮询结果。
+    if (!isDesktopLoggedIn() || useCloudStore.getState().requestSeq !== seq) return;
+    useCloudStore.setState({ uploads, uploadError: null });
     const newlyDone = uploads.some((u) => {
       if (u.state !== "done") return false;
       const before = prev.find((p) => p.id === u.id);
@@ -100,8 +138,11 @@ async function pollTauriUploads(): Promise<void> {
     });
     if (newlyDone) void useCloudStore.getState().refresh();
     if (!hasActiveCloudUploads(uploads)) stopTauriTimer();
-  } catch {
-    // Transient invoke failure
+  } catch (err) {
+    if (!isDesktopLoggedIn() || useCloudStore.getState().requestSeq !== seq) return;
+    // 不再静默吞错：暴露 uploadError 并停止轮询，等下一次用户操作/hydrate 重启。
+    useCloudStore.setState({ uploadError: errorText(err, "同步上传状态失败") });
+    stopTauriTimer();
   }
 }
 
@@ -127,13 +168,21 @@ export const useCloudStore = create<CloudState>((set, get) => ({
   hydrated: false,
   error: null,
   uploads: [],
+  requestSeq: 0,
+  loadingMore: false,
+  refreshing: false,
+  nextOffset: 0,
+  uploadError: null,
+  loadMoreError: null,
 
   hydrate: async (force = false) => {
     if (isTauri()) {
       stopDemoTimer();
       if (!isDesktopLoggedIn()) {
         stopTauriTimer();
+        const seq = nextRequestSeq();
         set({
+          requestSeq: seq,
           tracks: [],
           count: 0,
           usedBytes: 0,
@@ -141,38 +190,72 @@ export const useCloudStore = create<CloudState>((set, get) => ({
           hasMore: false,
           uploads: [],
           loading: false,
+          loadingMore: false,
+          refreshing: false,
           hydrated: true,
           error: null,
+          loadMoreError: null,
+          uploadError: null,
+          nextOffset: 0,
         });
         return;
       }
       if (get().loading) return;
-      set({ loading: true });
-      try {
-        const [page, uploads] = await Promise.all([
-          invoke<CloudPage>("cloud_list", { limit: 30, offset: 0 }),
-          invoke<CloudUploadTask[]>("cloud_upload_list"),
-        ]);
+      const seq = nextRequestSeq();
+      set({
+        loading: true,
+        loadingMore: false,
+        refreshing: false,
+        error: null,
+        loadMoreError: null,
+        requestSeq: seq,
+      });
+      const listPromise = invoke<CloudPage>("cloud_list", { limit: 30, offset: 0 });
+      const uploadsPromise = invoke<CloudUploadTask[]>("cloud_upload_list");
+      const [listRes, uploadsRes] = await Promise.allSettled([listPromise, uploadsPromise]);
+      if (get().requestSeq !== seq) return;
+      const uploadError =
+        uploadsRes.status === "rejected"
+          ? errorText(uploadsRes.reason, "同步上传状态失败")
+          : null;
+      if (listRes.status === "rejected") {
         set({
-          tracks: page.tracks,
-          count: page.count,
-          usedBytes: page.used_bytes,
-          totalBytes: page.total_bytes,
-          hasMore: page.has_more,
-          uploads,
           loading: false,
+          loadingMore: false,
           hydrated: true,
-          error: null,
+          error: errorText(listRes.reason, "无法读取音乐云盘"),
+          uploadError,
+          ...(uploadsRes.status === "fulfilled" ? { uploads: uploadsRes.value } : {}),
         });
-        syncTauriTimer(uploads);
-      } catch (err) {
-        set({ loading: false, hydrated: true, error: errorText(err, "无法读取音乐云盘") });
+        if (uploadsRes.status === "fulfilled") syncTauriTimer(uploadsRes.value);
+        return;
       }
+      const page = listRes.value;
+      const tracks = dedupeTracks(page.tracks);
+      const uploads = uploadsRes.status === "fulfilled" ? uploadsRes.value : get().uploads;
+      set({
+        tracks,
+        count: page.count,
+        usedBytes: page.used_bytes,
+        totalBytes: page.total_bytes,
+        hasMore: page.has_more && tracks.length > 0,
+        nextOffset: pageOffset(page) + page.tracks.length,
+        uploads,
+        loading: false,
+        loadingMore: false,
+        hydrated: true,
+        error: null,
+        uploadError,
+        requestSeq: seq,
+      });
+      if (uploadsRes.status === "fulfilled") syncTauriTimer(uploads);
       return;
     }
 
     stopTauriTimer();
+    const seq = nextRequestSeq();
     if (get().hydrated && !force) {
+      set({ requestSeq: seq });
       syncDemoTimer(get().uploads);
       return;
     }
@@ -180,15 +263,21 @@ export const useCloudStore = create<CloudState>((set, get) => ({
     const page = createDemoCloudPage(tracks);
     const uploads = createDemoCloudUploads();
     set({
+      requestSeq: seq,
       tracks: page.tracks,
       count: page.count,
       usedBytes: page.used_bytes,
       totalBytes: page.total_bytes,
       hasMore: page.has_more,
+      nextOffset: page.offset + page.tracks.length,
       uploads,
       loading: false,
+      loadingMore: false,
+      refreshing: false,
       hydrated: true,
       error: null,
+      loadMoreError: null,
+      uploadError: null,
     });
     syncDemoTimer(uploads);
   },
@@ -196,56 +285,111 @@ export const useCloudStore = create<CloudState>((set, get) => ({
   refresh: async () => {
     if (isTauri()) {
       if (!isDesktopLoggedIn()) {
-        set({ error: "请先扫码登录网易云音乐" });
+        set({ error: "请先扫码登录网易云音乐", loading: false, refreshing: false });
         return;
       }
+      const seq = nextRequestSeq();
+      const hadLoaded = get().tracks.length;
+      set({
+        refreshing: true,
+        loadingMore: false,
+        error: null,
+        loadMoreError: null,
+        requestSeq: seq,
+      });
+      const pageSize = hadLoaded > 30 ? 100 : 30;
+      const need = Math.max(pageSize, hadLoaded);
+      const maxPages = Math.ceil(need / pageSize) + 2;
+      let offset = 0;
+      const all: CloudTrack[] = [];
+      let last: CloudPage | null = null;
+      let hasMore = true;
+      let pages = 0;
       try {
-        const page = await invoke<CloudPage>("cloud_list", {
-          limit: Math.max(30, get().tracks.length),
-          offset: 0,
-        });
-        set({
-          tracks: page.tracks,
-          count: page.count,
-          usedBytes: page.used_bytes,
-          totalBytes: page.total_bytes,
-          hasMore: page.has_more,
-          error: null,
-        });
+        while (hasMore && all.length < need && pages < maxPages) {
+          pages += 1;
+          const page = await invoke<CloudPage>("cloud_list", { limit: pageSize, offset });
+          if (get().requestSeq !== seq) return;
+          last = page;
+          all.push(...page.tracks);
+          const got = page.tracks.length;
+          offset += got;
+          hasMore = page.has_more && got > 0;
+          if (got === 0) break;
+        }
       } catch (err) {
-        set({ error: errorText(err, "刷新音乐云盘失败") });
+        if (get().requestSeq !== seq) return;
+        // 第一页或中途任一页失败：保留旧列表/游标，只暴露错误，不丢已加载数据。
+        set({
+          refreshing: false,
+          loading: false,
+          error: errorText(err, "刷新音乐云盘失败"),
+        });
+        return;
       }
+      if (get().requestSeq !== seq) return;
+      const deduped = dedupeTracks(all);
+      set({
+        tracks: deduped,
+        count: last ? last.count : get().count,
+        usedBytes: last ? last.used_bytes : get().usedBytes,
+        totalBytes: last ? last.total_bytes : get().totalBytes,
+        hasMore: hasMore && deduped.length > 0,
+        nextOffset: offset,
+        refreshing: false,
+        loading: false,
+        error: null,
+        loadMoreError: null,
+      });
       return;
     }
+    const seq = nextRequestSeq();
     set((s) => ({
+      requestSeq: seq,
       count: s.tracks.length,
       usedBytes: demoCloudUsedBytes(s.tracks),
       hasMore: false,
       error: null,
+      loadMoreError: null,
+      refreshing: false,
     }));
   },
 
   loadMore: async () => {
-    if (!get().hasMore || get().loading) return;
+    const s0 = get();
+    if (!s0.hasMore || s0.loading || s0.loadingMore || s0.refreshing) return;
     if (!isDesktopLoggedIn()) return;
-    set({ loading: true });
+    // 同一代次内继续分页；hydrate/refresh/reset 会递增 requestSeq 使本请求过期。
+    const seq = s0.requestSeq;
+    const offset = s0.nextOffset;
+    set({ loadingMore: true, loadMoreError: null });
     try {
-      const offset = get().tracks.length;
       const page = await invoke<CloudPage>("cloud_list", { limit: 30, offset });
+      if (get().requestSeq !== seq) return;
       set((s) => {
+        if (s.requestSeq !== seq) return s;
         const seen = new Set(s.tracks.map((t) => t.song_id));
         const merged = [...s.tracks, ...page.tracks.filter((t) => !seen.has(t.song_id))];
+        const got = page.tracks.length;
+        const newNext = (page.offset ?? offset) + got;
         return {
           tracks: merged,
           count: page.count,
           usedBytes: page.used_bytes,
           totalBytes: page.total_bytes,
-          hasMore: page.has_more,
-          loading: false,
+          hasMore: page.has_more && got > 0 && newNext > offset,
+          nextOffset: newNext,
+          loadingMore: false,
+          loadMoreError: null,
         };
       });
     } catch (err) {
-      set({ loading: false, error: errorText(err, "加载更多云盘曲目失败") });
+      if (get().requestSeq !== seq) return;
+      // 失败保留 tracks / hasMore / nextOffset，允许原地重试。
+      set({
+        loadingMore: false,
+        loadMoreError: `加载更多云盘曲目失败：${errorText(err, "网络或服务异常")}`,
+      });
     }
   },
 
@@ -260,10 +404,11 @@ export const useCloudStore = create<CloudState>((set, get) => ({
         const paths = await invoke<string[]>("cloud_pick_audio_files");
         if (!Array.isArray(paths) || paths.length === 0) return;
         const uploads = await invoke<CloudUploadTask[]>("cloud_upload_enqueue", { paths });
-        set({ uploads, error: null });
+        set({ uploads, error: null, uploadError: null });
         syncTauriTimer(uploads);
       } catch (err) {
-        set({ error: errorText(err, "加入云盘上传队列失败") });
+        const message = errorText(err, "加入云盘上传队列失败");
+        set({ error: message, uploadError: message });
       }
       return;
     }
@@ -292,10 +437,11 @@ export const useCloudStore = create<CloudState>((set, get) => ({
     if (isTauri()) {
       try {
         const uploads = await invoke<CloudUploadTask[]>("cloud_upload_cancel", { taskId });
-        set({ uploads, error: null });
+        set({ uploads, error: null, uploadError: null });
         syncTauriTimer(uploads);
       } catch (err) {
-        set({ error: errorText(err, "取消上传失败") });
+        const message = errorText(err, "取消上传失败");
+        set({ error: message, uploadError: message });
       }
       return;
     }
@@ -315,10 +461,11 @@ export const useCloudStore = create<CloudState>((set, get) => ({
     if (isTauri()) {
       try {
         const uploads = await invoke<CloudUploadTask[]>("cloud_upload_retry", { taskId });
-        set({ uploads, error: null });
+        set({ uploads, error: null, uploadError: null });
         syncTauriTimer(uploads);
       } catch (err) {
-        set({ error: errorText(err, "重试上传失败") });
+        const message = errorText(err, "重试上传失败");
+        set({ error: message, uploadError: message });
       }
       return;
     }
@@ -356,16 +503,22 @@ export const useCloudStore = create<CloudState>((set, get) => ({
           track: null,
         };
       }
+      const seq = get().requestSeq;
       try {
         const result = await invoke<CloudMatchResult>("cloud_match", {
           cloudSongId: songId,
           targetSongId,
         });
-        if (result.matched) {
+        // 账号已切换 / 已重置 / 新一代列表请求已开始：不写旧列表，但仍如实返回结果。
+        if (result.matched && get().requestSeq === seq) {
           set((s) => ({
             tracks: s.tracks.map((t) => (t.song_id === songId ? applyCloudMatch(t, result) : t)),
             error: null,
           }));
+          if (!result.track) {
+            // 详情补全失败不代表绑定失败：用列表刷新取回服务端权威状态。
+            void get().refresh();
+          }
         }
         return result;
       } catch (err) {
@@ -409,11 +562,14 @@ export const useCloudStore = create<CloudState>((set, get) => ({
         if (ok) {
           set((s) => {
             const removed = s.tracks.find((t) => t.song_id === songId);
+            if (!removed) return { error: null };
             const tracks = s.tracks.filter((t) => t.song_id !== songId);
             return {
               tracks,
               count: Math.max(0, s.count - 1),
-              usedBytes: Math.max(0, s.usedBytes - (removed?.file_size ?? 0)),
+              usedBytes: Math.max(0, s.usedBytes - removed.file_size),
+              // 服务端列表整体前移一位，游标同步回退以免后续 loadMore 跳过一项。
+              nextOffset: Math.max(0, s.nextOffset - 1),
               error: null,
             };
           });
@@ -432,6 +588,7 @@ export const useCloudStore = create<CloudState>((set, get) => ({
         tracks,
         count: tracks.length,
         usedBytes: demoCloudUsedBytes(tracks),
+        nextOffset: Math.max(0, s.nextOffset - 1),
         error: null,
       };
     });
@@ -476,15 +633,23 @@ export const useCloudStore = create<CloudState>((set, get) => ({
     stopDemoTimer();
     stopTauriTimer();
     demoSampleSeq = 0;
+    const seq = nextRequestSeq();
     set({
+      requestSeq: seq,
       tracks: [],
       count: 0,
       usedBytes: 0,
       totalBytes: 0,
       hasMore: false,
+      loading: false,
+      loadingMore: false,
+      refreshing: false,
       hydrated: false,
       error: null,
       uploads: [],
+      uploadError: null,
+      loadMoreError: null,
+      nextOffset: 0,
     });
   },
 }));

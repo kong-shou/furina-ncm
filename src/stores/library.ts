@@ -68,7 +68,8 @@ interface LibraryState {
   hydrate: () => Promise<void>;
   loadDaily: (force?: boolean) => Promise<void>;
   dislikeDaily: (trackId: number) => Promise<void>;
-  loadPlaylist: (id: number) => Promise<void>;
+  loadPlaylist: (id: number, force?: boolean) => Promise<void>;
+  refreshPlaylist: (id?: number) => Promise<void>;
   toggleLike: (trackId: number) => Promise<void>;
   loadLyricFor: (track: Track) => Promise<void>;
   applyLyricUpdate: (trackId: number, data: LyricData) => void;
@@ -85,6 +86,22 @@ function withLikes(tracks: Track[], liked: Set<number>): Track[] {
 
 function initialLiked(): Set<number> {
   return new Set(DEMO_TRACKS.filter((t) => t.liked).map((t) => t.id));
+}
+
+type PlaylistDetailPayload = PlaylistDetail & { from_cache?: boolean };
+
+function restoreTrackIndex<T extends { id: number }>(
+  list: T[],
+  trackId: number,
+  previousIndex: number
+): T[] {
+  if (previousIndex < 0) return list;
+  const current = list.findIndex((t) => t.id === trackId);
+  if (current < 0 || current === previousIndex) return list;
+  const next = list.slice();
+  const [item] = next.splice(current, 1);
+  if (item) next.splice(Math.min(previousIndex, next.length), 0, item);
+  return next;
 }
 
 const DESKTOP = isTauri();
@@ -163,6 +180,70 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
     });
     // Player mirrors (current track + queues) derive their hearts from likedIds.
     usePlayerStore.getState().setLikedIds(get().likedIds);
+  };
+
+  const applyPlaylistDetail = (detail: PlaylistDetailPayload, requestId: number) => {
+    if (requestId !== playlistRequestId) return;
+    const liked = get().likedIds;
+    let tracks = withLikes(detail.tracks, liked);
+    const isLikedPl = isLikedPlaylist(detail.playlist, get().playlists);
+    // `from_cache === false` marks an authoritative cloud snapshot. Legacy
+    // payloads without the flag keep the old merge behavior so an in-flight
+    // stale detail cannot drop a just-confirmed local heart.
+    const authoritative = detail.from_cache === false;
+    let reconciledLikedIds: Set<number> | null = null;
+    let syncPlayerLikes = false;
+    set((s) => {
+      let nextLikedIds = s.likedIds;
+      if (isLikedPl && authoritative) {
+        syncPlayerLikes = true;
+        // The liked playlist is the authoritative membership list: its full
+        // 1005+ trackIds also repair a lagging/truncated likelist snapshot.
+        if (tracks.some((t) => !nextLikedIds.has(t.id))) {
+          nextLikedIds = new Set(nextLikedIds);
+          for (const t of tracks) nextLikedIds.add(t.id);
+          reconciledLikedIds = nextLikedIds;
+        }
+        tracks = tracks.map((t) => ({ ...t, liked: true }));
+      }
+      const knownLiked = s.likedTracks.filter((t) => nextLikedIds.has(t.id));
+      const detailIds = new Set(tracks.map((t) => t.id));
+      // A cached "liked" playlist detail may lag behind a just-confirmed like.
+      // Only the cached placeholder merges still-liked local tracks missing
+      // from the detail; an authoritative cloud snapshot must win completely.
+      const extras =
+        isLikedPl && !authoritative
+          ? knownLiked
+              .filter((t) => !detailIds.has(t.id))
+              .map((t) => ({ ...t, liked: true }))
+          : [];
+      const playlistTracks = isLikedPl ? [...extras, ...tracks] : tracks;
+      const likedTracks = isLikedPl
+        ? [
+            ...extras,
+            ...tracks
+              .filter((t) => nextLikedIds.has(t.id))
+              .map((t) => ({ ...t, liked: true })),
+          ]
+        : knownLiked;
+      const incoming = detail.playlist;
+      const playlist =
+        isLikedPl && !authoritative
+          ? { ...incoming, track_count: Math.max(incoming.track_count, nextLikedIds.size) }
+          : incoming;
+      return {
+        ...(nextLikedIds !== s.likedIds ? { likedIds: nextLikedIds } : {}),
+        playlistTracks,
+        likedTracks,
+        playlists: s.playlists.some((p) => p.id === playlist.id)
+          ? s.playlists.map((p) => (p.id === playlist.id ? playlist : p))
+          : [...s.playlists, playlist],
+        error: null,
+      };
+    });
+    if (syncPlayerLikes || reconciledLikedIds) {
+      usePlayerStore.getState().setLikedIds(get().likedIds);
+    }
   };
 
   const loadRemoteLibrary = async () => {
@@ -378,7 +459,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
       removeLocal();
     },
 
-    loadPlaylist: async (id) => {
+    loadPlaylist: async (id, force = false) => {
       const requestId = (playlistRequestId += 1);
       set({ activePlaylistId: id });
       if (!isTauri() && get().demoMode) {
@@ -386,51 +467,33 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
         return;
       }
       try {
-        const detail = await invoke<PlaylistDetail>("library_playlist_detail", {
+        if (!force) {
+          // Instant placeholder from the local SQLite snapshot.
+          const cached = await invoke<PlaylistDetailPayload>("library_playlist_detail", {
+            id,
+            force: false,
+          });
+          if (requestId !== playlistRequestId) return;
+          applyPlaylistDetail(cached, requestId);
+          // Cache is only a placeholder: whenever it was actually served from
+          // SQLite, immediately revalidate against the cloud in the background
+          // of this same load (latest response still guarded by requestId).
+          if (cached.from_cache !== true || get().authStatus !== "logged_in") return;
+        }
+        const fresh = await invoke<PlaylistDetailPayload>("library_playlist_detail", {
           id,
-          force: false,
+          force: true,
         });
         if (requestId !== playlistRequestId) return;
-        const liked = get().likedIds;
-        const tracks = withLikes(detail.tracks, liked);
-        const isLikedPl = isLikedPlaylist(detail.playlist, get().playlists);
-        set((s) => {
-          const knownLiked = s.likedTracks.filter((t) => s.likedIds.has(t.id));
-          // A cached "liked" playlist detail may lag behind a just-confirmed like.
-          // Merge still-liked local tracks missing from the detail instead of
-          // letting the stale response drop them from the UI.
-          const detailIds = new Set(tracks.map((t) => t.id));
-          const extras = isLikedPl
-            ? knownLiked
-                .filter((t) => !detailIds.has(t.id))
-                .map((t) => ({ ...t, liked: true }))
-            : [];
-          const playlistTracks = isLikedPl ? [...extras, ...tracks] : tracks;
-          const likedTracks = isLikedPl
-            ? [
-                ...extras,
-                ...tracks
-                  .filter((t) => s.likedIds.has(t.id))
-                  .map((t) => ({ ...t, liked: true })),
-              ]
-            : knownLiked;
-          const incoming = detail.playlist;
-          const playlist = isLikedPl
-            ? { ...incoming, track_count: Math.max(incoming.track_count, s.likedIds.size) }
-            : incoming;
-          return {
-            playlistTracks,
-            likedTracks,
-            playlists: s.playlists.some((p) => p.id === playlist.id)
-              ? s.playlists.map((p) => (p.id === playlist.id ? playlist : p))
-              : [...s.playlists, playlist],
-            error: null,
-          };
-        });
+        applyPlaylistDetail(fresh, requestId);
       } catch (err) {
         if (requestId !== playlistRequestId) return;
         set({ error: safeUnrefError(err) });
       }
+    },
+
+    refreshPlaylist: async (id) => {
+      await get().loadPlaylist(id ?? get().activePlaylistId, true);
     },
 
     toggleLike: async (trackId) => {
@@ -443,6 +506,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
       // likedIds is the single source of truth: a stale copy in a list or in the
       // player queue can never flip the direction of the request.
       const liked = !s.likedIds.has(trackId);
+      const previousLikedIndex = s.likedTracks.findIndex((t) => t.id === trackId);
+      const previousPlaylistIndex = s.playlistTracks.findIndex((t) => t.id === trackId);
       applyLikeLocal(trackId, liked);
       const seq = likeSeqByTrack.get(trackId);
       if (liked) {
@@ -459,7 +524,13 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
         } catch (err) {
           if (likeSeqByTrack.get(trackId) !== seq) return;
           applyLikeLocal(trackId, !liked);
-          set({ error: safeUnrefError(err) });
+          // Restore the exact previous position of this track in both lists
+          // (rollback must also undo the "prepend newest heart" ordering).
+          set((st) => ({
+            likedTracks: restoreTrackIndex(st.likedTracks, trackId, previousLikedIndex),
+            playlistTracks: restoreTrackIndex(st.playlistTracks, trackId, previousPlaylistIndex),
+            error: safeUnrefError(err),
+          }));
         }
       }
     },

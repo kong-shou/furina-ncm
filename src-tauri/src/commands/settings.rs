@@ -155,8 +155,22 @@ pub(crate) fn apply_effects(
         let callback: Arc<dyn Fn(HotkeyAction) + Send + Sync> = Arc::new(move |action| match action {
             HotkeyAction::TogglePlay => {
                 if let Some(engine) = app_cb.try_state::<Arc<PlayerEngine>>() {
-                    let snap = engine.toggle_play();
-                    crate::commands::player::emit_player_state(&app_cb, &snap);
+                    if let Some(state) = app_cb.try_state::<AppState>() {
+                        let snap = engine.toggle_play();
+                        if snap.playing {
+                            crate::commands::player::ensure_playback_started(
+                                &app_cb, &state, &engine,
+                            );
+                        } else {
+                            state.cancel_pending_resolve();
+                        }
+                        let snap = engine.snapshot();
+                        crate::commands::player::emit_player_state(&app_cb, &snap);
+                        crate::commands::player::save_player_memory(&app_cb, &engine);
+                    } else {
+                        let snap = engine.toggle_play();
+                        crate::commands::player::emit_player_state(&app_cb, &snap);
+                    }
                 }
             }
             HotkeyAction::Prev | HotkeyAction::Next => {

@@ -2,6 +2,7 @@
 //! and never forwarded to the frontend.
 
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct UserProfile {
@@ -10,6 +11,9 @@ pub struct UserProfile {
     pub avatar_url: String,
     pub vip_type: i32,
     pub signature: String,
+    /// 黑胶/SVIP 等级（来自 `vipRights.redVipLevel` / `redVipLevel`，0 表示未知）。
+    #[serde(default)]
+    pub red_vip_level: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -41,6 +45,12 @@ pub struct Track {
     pub duration_ms: u64,
     #[serde(default)]
     pub quality_label: String,
+    /// 当前账号在该曲目上真实可播放的音质档位（降序，由曲目自身音质元数据 × privilege × 会员分级计算）。
+    #[serde(default)]
+    pub playable_qualities: Vec<String>,
+    /// 当前账号在该曲目上真实可播放的最高档位（`playable_qualities` 的首项；未知时为 `None`）。
+    #[serde(default)]
+    pub max_playable_quality: Option<String>,
     #[serde(default)]
     pub liked: bool,
     #[serde(default)]
@@ -59,12 +69,21 @@ pub struct Playlist {
     /// NetEase playlist `specialType` (`5` = "我喜欢的音乐").
     #[serde(default)]
     pub special_type: i32,
+    /// NetEase playlist `updateTime` (Unix epoch milliseconds, 0 when unknown).
+    /// Used together with the ordered track id list to decide whether the
+    /// local cache still matches the cloud playlist.
+    #[serde(default)]
+    pub update_time: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PlaylistDetail {
     pub playlist: Playlist,
     pub tracks: Vec<Track>,
+    /// `true` when this detail was served from the local SQLite snapshot.
+    /// The frontend uses this as the signal to revalidate in the background.
+    #[serde(default)]
+    pub from_cache: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -125,6 +144,9 @@ pub struct TrackUrl {
     pub size: u64,
     pub md5: String,
     pub fallback_from: Option<String>,
+    /// 实际返回的编码类型（`type` / `encodeType`，如 `flac` / `mp3`）。
+    #[serde(default)]
+    pub encode_type: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -149,6 +171,8 @@ pub struct ResolvedStream {
     pub url: String,
     pub level: String,
     pub br: u32,
+    #[serde(default)]
+    pub encode_type: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -375,7 +399,7 @@ impl Default for AppSettings {
             motion: "ripple".to_string(),
             freeze_on_blur: true,
             sidebar_modules: default_sidebar_modules(),
-            quality: "hires".to_string(),
+            quality: "jymaster".to_string(),
             audio_exclusive: false,
             audio_device: crate::audio::devices::AUTO_AUDIO_DEVICE.to_string(),
             eq: crate::audio::eq::EqConfig::default(),
@@ -451,7 +475,7 @@ impl AppSettings {
             self.motion = "ripple".to_string();
         }
         if !QUALITY_LEVELS.contains(&self.quality.as_str()) {
-            self.quality = "hires".to_string();
+            self.quality = "jymaster".to_string();
         }
         let known = default_sidebar_modules();
         let mut seen = Vec::new();
@@ -549,6 +573,154 @@ pub fn normalize_hex_accent(input: &str) -> Option<String> {
 
 /// Quality levels in descending order (VIP privilege ladder).
 pub const QUALITY_LEVELS: &[&str] = &["jymaster", "hires", "lossless", "exhigh", "standard"];
+
+/// 把网易云返回的各种音质写法（英文档位、简写、中文标签）规范化为内部档位。
+/// 未知写法返回 `None`（调用方必须保守处理，不能猜高档）。
+pub fn canonical_quality_level(raw: &str) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    match lower.as_str() {
+        "jymaster" | "sky" | "jyeffect" | "超清母带" => Some("jymaster"),
+        "hires" | "hi-res" | "hi_res" | "hr" | "高解析" => Some("hires"),
+        "lossless" | "sq" | "flac" | "无损" | "无损 flac" | "无损flac" => Some("lossless"),
+        "exhigh" | "h" | "higher" | "极高" => Some("exhigh"),
+        "standard" | "m" | "l" | "128k" | "128" | "标准" => Some("standard"),
+        _ => None,
+    }
+}
+
+/// 档位在 `QUALITY_LEVELS` 中的位次（越小音质越高）。未知档位按最低档处理。
+pub fn quality_rank(level: &str) -> usize {
+    QUALITY_LEVELS
+        .iter()
+        .position(|l| *l == level)
+        .unwrap_or(QUALITY_LEVELS.len() - 1)
+}
+
+/// 码率兜底阈值（单位 bps）。注意 1_999_000 属于 hires，而不是超清母带。
+pub fn quality_from_bitrate(bitrate: u64) -> &'static str {
+    if bitrate >= 4_000_000 {
+        "jymaster"
+    } else if bitrate >= 1_500_000 {
+        "hires"
+    } else if bitrate >= 900_000 {
+        "lossless"
+    } else if bitrate >= 300_000 {
+        "exhigh"
+    } else {
+        "standard"
+    }
+}
+
+/// 账号会员等级（仅由 profile 的 `vipType` / `redVipLevel` 推导）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MembershipTier {
+    Free,
+    Vip,
+    Svip,
+}
+
+impl MembershipTier {
+    /// `vip_type <= 0` → Free；否则 `red_vip_level >= 1` → Svip；否则 Vip。
+    pub fn from_vip(vip_type: i32, red_vip_level: i32) -> Self {
+        if vip_type <= 0 {
+            MembershipTier::Free
+        } else if red_vip_level >= 1 {
+            MembershipTier::Svip
+        } else {
+            MembershipTier::Vip
+        }
+    }
+
+    /// 该会员等级理论上能请求的最高档位（还要再和曲目自身的 privilege 取较低者）。
+    pub fn cap_level(self) -> &'static str {
+        match self {
+            MembershipTier::Free => "exhigh",
+            MembershipTier::Vip => "hires",
+            MembershipTier::Svip => "jymaster",
+        }
+    }
+
+    fn code(self) -> u8 {
+        match self {
+            MembershipTier::Free => 0,
+            MembershipTier::Vip => 1,
+            MembershipTier::Svip => 2,
+        }
+    }
+
+    fn from_code(code: u8) -> Self {
+        match code {
+            2 => MembershipTier::Svip,
+            1 => MembershipTier::Vip,
+            _ => MembershipTier::Free,
+        }
+    }
+}
+
+/// 当前进程内最近一次 `set_profile` 所确定的账号会员等级（默认 Free）。
+static ACCOUNT_TIER: AtomicU8 = AtomicU8::new(0);
+
+/// 由登录态 profile 更新全局账号会员等级（`ApiClient::set_profile` 调用）。
+pub fn set_account_membership(vip_type: i32, red_vip_level: i32) {
+    ACCOUNT_TIER.store(
+        MembershipTier::from_vip(vip_type, red_vip_level).code(),
+        Ordering::Relaxed,
+    );
+}
+
+/// 读取当前全局账号会员等级。
+pub fn account_membership() -> MembershipTier {
+    MembershipTier::from_code(ACCOUNT_TIER.load(Ordering::Relaxed))
+}
+
+/// 曲目当前账号真实可播的最高档位（`playable_qualities` 严格降序的首项）。
+pub fn highest_playable_level(track: &Track) -> Option<&str> {
+    track
+        .playable_qualities
+        .iter()
+        .filter_map(|q| canonical_quality_level(q))
+        .min_by_key(|q| quality_rank(q))
+        .or_else(|| {
+            track
+                .max_playable_quality
+                .as_deref()
+                .and_then(canonical_quality_level)
+        })
+}
+
+/// 纯函数：给定全局偏好 `preferred` 和曲目实际可播档位，返回本次应该请求的档位。
+/// 规则：在曲目中选「质量不高于 preferred」的最高档；若 `playable_qualities` 为空
+/// （老数据/未知）则直接回落到 `canonical(preferred)`；绝不修改任何全局偏好。
+pub fn resolve_request_level(preferred: &str, track: &Track) -> String {
+    let pref = canonical_quality_level(preferred).unwrap_or("standard");
+    let pref_rank = quality_rank(pref);
+    let mut best: Option<&'static str> = None;
+    for raw in &track.playable_qualities {
+        let Some(level) = canonical_quality_level(raw) else {
+            continue;
+        };
+        let r = quality_rank(level);
+        // 只接受质量不高于偏好的档位（位次 >= 偏好位次），在其中选位次最小（最高）的。
+        if r >= pref_rank && best.map_or(true, |b| r < quality_rank(b)) {
+            best = Some(level);
+        }
+    }
+    match best {
+        Some(level) => level.to_string(),
+        None => {
+            if track.playable_qualities.is_empty() {
+                pref.to_string()
+            } else {
+                // 曲目可播列表里没有不高于偏好的已知档位（异常数据）：保守给最低档。
+                "standard".to_string()
+            }
+        }
+    }
+}
 
 pub fn quality_label(level: &str) -> &'static str {
     match level {
@@ -648,6 +820,71 @@ pub struct CloudUploadTask {
     pub song_id: u64,
     pub error: Option<String>,
     pub updated_at: u64,
+}
+
+// ---------------------------------------------------------------------------
+// Read-only comments (song / playlist / album)
+// ---------------------------------------------------------------------------
+// JSON contract for the TS frontend uses camelCase field names; enums use
+// snake_case string values ("song" / "playlist" / "album", "recommend" / ...).
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum CommentResourceKind {
+    Song,
+    Playlist,
+    Album,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum CommentSort {
+    Recommend,
+    Hot,
+    Latest,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CommentUser {
+    pub user_id: u64,
+    pub nickname: String,
+    pub avatar_url: String,
+    pub vip_type: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CommentBeReplied {
+    pub comment_id: u64,
+    pub user_id: u64,
+    pub nickname: String,
+    pub content: String,
+    pub deleted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CommentItem {
+    pub comment_id: u64,
+    pub content: String,
+    pub time: i64,
+    pub time_str: String,
+    pub liked_count: u32,
+    pub liked: bool,
+    pub reply_count: u32,
+    pub ip_location: String,
+    pub user: CommentUser,
+    pub be_replied: Vec<CommentBeReplied>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CommentPage {
+    pub total_count: u64,
+    pub has_more: bool,
+    pub cursor: Option<String>,
+    pub comments: Vec<CommentItem>,
 }
 
 #[cfg(test)]

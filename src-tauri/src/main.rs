@@ -26,6 +26,7 @@ use commands::cloud::{
     cloud_delete, cloud_list, cloud_match, cloud_pick_audio_files, cloud_upload_cancel,
     cloud_upload_enqueue, cloud_upload_list, cloud_upload_retry,
 };
+use commands::comment::{comment_floor, comment_list};
 use commands::discover::{
     artist_albums, artist_detail, artist_songs, artist_sublist, artist_top_songs, daily_dislike,
     get_album_detail, intelligence_list, search_cloud, search_hot, search_suggest, toggle_follow,
@@ -130,7 +131,9 @@ impl EngineEvents for CoreEvents {
     fn on_preload(&self, next: &Track, quality: &str) {
         let app = self.app.clone();
         let id = next.id;
-        let quality = quality.to_string();
+        // Per-track target: ask only for a tier this track/account can really play,
+        // without touching the global preferred quality.
+        let request_level = api::music::resolve_request_level(quality, next);
         tauri::async_runtime::spawn(async move {
             let Some(state) = app.try_state::<AppState>() else {
                 return;
@@ -142,11 +145,12 @@ impl EngineEvents for CoreEvents {
                     url: path,
                     level: "local".to_string(),
                     br: 0,
+                    encode_type: None,
                 });
                 return;
             }
             let api = state.api.clone();
-            match api::music::song_url_v1(&api, id, &quality).await {
+            match api::music::song_url_v1(&api, id, &request_level).await {
                 Ok(track_url) => {
                     if let Some(url) = track_url.url {
                         state.store_preload(ResolvedStream {
@@ -154,6 +158,7 @@ impl EngineEvents for CoreEvents {
                             url,
                             level: track_url.level,
                             br: track_url.br,
+                            encode_type: track_url.encode_type,
                         });
                     }
                 }
@@ -232,31 +237,25 @@ fn handle_smtc_button(app: &AppHandle, button: SmtcButton) {
     };
     match button {
         SmtcButton::Play => {
-            if !engine.snapshot().playing {
+            if !engine.is_playing() {
                 let snap = engine.toggle_play();
                 if snap.playing {
-                    if let (Some(state), Some(track)) =
-                        (app.try_state::<AppState>(), snap.current_track.as_ref())
-                    {
-                        if !state.is_consumed(track.id) || !engine.has_active_media() {
-                            state.clear_consumed();
-                            crate::commands::player::consume_play_source_at(
-                                app,
-                                &state,
-                                &engine,
-                                track.id,
-                                snap.position_ms,
-                            );
-                        }
+                    if let Some(state) = app.try_state::<AppState>() {
+                        crate::commands::player::ensure_playback_started(app, &state, &engine);
                     }
                 }
+                let snap = engine.snapshot();
                 crate::commands::player::emit_player_state(app, &snap);
                 crate::commands::player::save_player_memory(app, &engine);
             }
         }
         SmtcButton::Pause | SmtcButton::Stop => {
-            if engine.snapshot().playing {
-                let snap = engine.toggle_play();
+            if engine.is_playing() {
+                engine.toggle_play();
+                if let Some(state) = app.try_state::<AppState>() {
+                    state.cancel_pending_resolve();
+                }
+                let snap = engine.snapshot();
                 crate::commands::player::emit_player_state(app, &snap);
                 crate::commands::player::save_player_memory(app, &engine);
             }
@@ -264,25 +263,20 @@ fn handle_smtc_button(app: &AppHandle, button: SmtcButton) {
         SmtcButton::Toggle => {
             let snap = engine.toggle_play();
             if snap.playing {
-                if let (Some(state), Some(track)) =
-                    (app.try_state::<AppState>(), snap.current_track.as_ref())
-                {
-                    if !state.is_consumed(track.id) || !engine.has_active_media() {
-                        state.clear_consumed();
-                        crate::commands::player::consume_play_source_at(
-                            app,
-                            &state,
-                            &engine,
-                            track.id,
-                            snap.position_ms,
-                        );
-                    }
+                if let Some(state) = app.try_state::<AppState>() {
+                    crate::commands::player::ensure_playback_started(app, &state, &engine);
                 }
+            } else if let Some(state) = app.try_state::<AppState>() {
+                state.cancel_pending_resolve();
             }
+            let snap = engine.snapshot();
             crate::commands::player::emit_player_state(app, &snap);
             crate::commands::player::save_player_memory(app, &engine);
         }
         SmtcButton::Seek(pos_ms) => {
+            if let Some(state) = app.try_state::<AppState>() {
+                state.cancel_pending_resolve();
+            }
             let snap = engine.seek(pos_ms);
             crate::commands::player::emit_player_state(app, &snap);
             crate::commands::player::save_player_memory(app, &engine);
@@ -437,8 +431,14 @@ fn main() {
                     let mut last_track_id: Option<u64> =
                         monitor_engine.current_track().map(|t| t.id);
                     let mut last_playing = false;
+                    let mut last_loading = false;
                     let mut last_err: Option<String> = None;
                     let mut last_dur: u64 = 0;
+                    let mut last_stream_level: Option<String> = None;
+                    let mut last_stream_br: u32 = 0;
+                    let mut last_stream_encode_type: Option<String> = None;
+                    let mut last_stream_sample_rate: Option<u32> = None;
+                    let mut last_stream_codec: Option<String> = None;
                     let mut last_sleep_key: (bool, bool, bool, Option<u64>) =
                         (false, false, false, None);
                     let mut tick_count: u64 = 0;
@@ -571,15 +571,27 @@ fn main() {
                         // so UI progress & lyrics stay tightly locked to libmpv's real clock.
                         let state_changed = track_changed
                             || snap.playing != last_playing
+                            || snap.loading != last_loading
                             || snap.stream_error != last_err
                             || snap.duration_ms != last_dur
+                            || snap.stream_level != last_stream_level
+                            || snap.stream_br != last_stream_br
+                            || snap.stream_encode_type != last_stream_encode_type
+                            || snap.stream_sample_rate != last_stream_sample_rate
+                            || snap.stream_codec != last_stream_codec
                             || sleep_changed
                             || sleep_paused
                             || (snap.playing && tick_count % 16 == 0);
                         if state_changed {
                             last_playing = snap.playing;
+                            last_loading = snap.loading;
                             last_err = snap.stream_error.clone();
                             last_dur = snap.duration_ms;
+                            last_stream_level = snap.stream_level.clone();
+                            last_stream_br = snap.stream_br;
+                            last_stream_encode_type = snap.stream_encode_type.clone();
+                            last_stream_sample_rate = snap.stream_sample_rate;
+                            last_stream_codec = snap.stream_codec.clone();
                             last_sleep_key = sleep_key;
                             crate::commands::player::emit_player_state(&tick_app, &snap);
                         }
@@ -705,6 +717,8 @@ fn main() {
             cloud_upload_cancel,
             cloud_upload_retry,
             cloud_pick_audio_files,
+            comment_list,
+            comment_floor,
             intelligence_list,
             search_cloud,
             search_suggest,

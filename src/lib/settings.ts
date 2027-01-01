@@ -350,7 +350,7 @@ export function sanitizeSettings(input: Partial<AppSettings>): AppSettings {
   const motion: MotionTier = VALID_MOTIONS.includes(merged.motion) ? merged.motion : "ripple";
   const quality: QualityLevel = QUALITY_CYCLE.includes(merged.quality)
     ? merged.quality
-    : "hires";
+    : "jymaster";
   const replaygain_mode: ReplayGainMode = VALID_REPLAYGAIN.includes(merged.replaygain_mode)
     ? merged.replaygain_mode
     : "no";

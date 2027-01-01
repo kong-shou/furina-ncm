@@ -94,21 +94,13 @@ fn handle_playback_action<R: Runtime>(app: &AppHandle<R>, action: &str) {
         "toggle" => {
             let snap = engine.toggle_play();
             if snap.playing {
-                if let (Some(state), Some(track)) =
-                    (app.try_state::<AppState>(), snap.current_track.as_ref())
-                {
-                    if !state.is_consumed(track.id) || !engine.has_active_media() {
-                        state.clear_consumed();
-                        crate::commands::player::consume_play_source_at(
-                            app,
-                            &state,
-                            &engine,
-                            track.id,
-                            snap.position_ms,
-                        );
-                    }
+                if let Some(state) = app.try_state::<AppState>() {
+                    crate::commands::player::ensure_playback_started(app, &state, &engine);
                 }
+            } else if let Some(state) = app.try_state::<AppState>() {
+                state.cancel_pending_resolve();
             }
+            let snap = engine.snapshot();
             eprintln!("[tray] toggle_play -> playing={}", snap.playing);
             crate::commands::player::emit_player_state(app, &snap);
             crate::commands::player::save_player_memory(app, &engine);

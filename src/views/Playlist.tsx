@@ -3,6 +3,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { AlbumLink } from "../components/AlbumLink";
 import { ArtistLinks } from "../components/ArtistLinks";
 import { FurinaEmptyState } from "../components/FurinaEmptyState";
+import { InlineCollapse } from "../components/InlineCollapse";
 import { PlayingBars } from "../components/PlayingBars";
 import { useAnimatedPresence } from "../hooks/useAnimatedPresence";
 import { useSlidingIndicator } from "../hooks/useSlidingIndicator";
@@ -99,6 +100,8 @@ export function Playlist({ mode }: PlaylistProps) {
   const [batchMode, setBatchMode] = useState(false);
   const [checkedIds, setCheckedIds] = useState<Set<number>>(() => new Set());
   const [downloadFeedback, setDownloadFeedback] = useState<string | null>(null);
+  const lastFeedbackRef = useRef<string | null>(null);
+  if (downloadFeedback) lastFeedbackRef.current = downloadFeedback;
   const [backupOpen, setBackupOpen] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -776,7 +779,7 @@ export function Playlist({ mode }: PlaylistProps) {
         ) : null}
       </div>
 
-      {batchMode ? (
+      <InlineCollapse open={batchMode}>
         <div className={styles.batchBar} role="region" aria-label="批量下载工具栏">
           <label className={styles.checkAllLabel}>
             <input
@@ -818,11 +821,11 @@ export function Playlist({ mode }: PlaylistProps) {
             </button>
           </div>
         </div>
-      ) : null}
+      </InlineCollapse>
 
-      {downloadFeedback ? (
+      <InlineCollapse open={Boolean(downloadFeedback)}>
         <div className={styles.downloadToast} role="status">
-          <span>{downloadFeedback}</span>
+          <span>{downloadFeedback ?? lastFeedbackRef.current}</span>
           <button
             type="button"
             className={styles.toastLink}
@@ -831,7 +834,7 @@ export function Playlist({ mode }: PlaylistProps) {
             去下载管理 →
           </button>
         </div>
-      ) : null}
+      </InlineCollapse>
 
       <div className={styles.listHead} data-batch={batchMode ? "true" : "false"}>
         <span>{batchMode ? "选" : "#"}</span>
@@ -1062,6 +1065,7 @@ export function Playlist({ mode }: PlaylistProps) {
             playlistName={mode === "liked" ? "我喜欢的音乐" : activePlaylist?.name ?? "收藏歌单"}
             tracks={tracks}
             presenceState={backupPresence.state}
+            onTransitionEnd={backupPresence.onExitTransitionEnd}
             onClose={() => setBackupOpen(false)}
             onNotice={(msg) => showDownloadNotice(msg)}
           />

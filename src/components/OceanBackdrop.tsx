@@ -112,7 +112,8 @@ export function OceanBackdrop() {
 
   const runThemeTransition = useCallback(
     (target: WaterTheme) => {
-      const current = useUiStore.getState().theme;
+      const ui = useUiStore.getState();
+      const current = ui.theme;
       if (pendingTargetRef.current === target) return;
       clearTransition();
       if (target === current) return;
@@ -120,13 +121,17 @@ export function OceanBackdrop() {
       const overlay = overlayRef.current;
       const wave = waveRef.current;
       const bubbleLayer = bubbleLayerRef.current;
-      const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const reducedMotion =
+        ui.motion === "calm" ||
+        Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
 
       if (!overlay || !wave || !bubbleLayer || reducedMotion) {
-        useUiStore.getState().setTheme(target);
+        ui.setTheme(target);
         return;
       }
 
+      const durationMs = ui.motion === "vivid" ? 650 : TRANSITION_MS;
+      const swapAtMs = ui.motion === "vivid" ? 255 : SWAP_AT_MS;
       pendingTargetRef.current = target;
       const isDive = target === "deep";
       overlay.dataset.dir = isDive ? "dive" : "surface";
@@ -146,24 +151,29 @@ export function OceanBackdrop() {
         }
       }
 
-      const fromTop = isDive ? "88%" : "-12%";
-      const toTop = isDive ? "-14%" : "86%";
+      // Pure GPU compositor translation (replaces layout-triggering `top` animation)
+      const fromTransform = isDive
+        ? "translate3d(0, 88vh, 0) translateY(-50%) rotate(-3.5deg)"
+        : "translate3d(0, -12vh, 0) translateY(-50%) rotate(-3.5deg)";
+      const toTransform = isDive
+        ? "translate3d(0, -14vh, 0) translateY(-50%) rotate(-3.5deg)"
+        : "translate3d(0, 86vh, 0) translateY(-50%) rotate(-3.5deg)";
       animRef.current = wave.animate(
         [
-          { top: fromTop, opacity: 0.94 },
-          { top: toTop, opacity: 0.25 },
+          { transform: fromTransform, opacity: 0.94 },
+          { transform: toTransform, opacity: 0.25 },
         ],
-        { duration: TRANSITION_MS, easing: "cubic-bezier(0.22, 1, 0.36, 1)", fill: "forwards" }
+        { duration: durationMs, easing: "cubic-bezier(0.22, 1, 0.36, 1)", fill: "forwards" }
       );
 
       timersRef.current.push(
         window.setTimeout(() => {
           useUiStore.getState().setTheme(target);
           pendingTargetRef.current = null;
-        }, SWAP_AT_MS),
+        }, swapAtMs),
         window.setTimeout(() => {
           clearTransition();
-        }, TRANSITION_MS + 20)
+        }, durationMs + 20)
       );
     },
     [clearTransition]

@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState, type ChangeEvent } from "react";
+import { InlineCollapse } from "./InlineCollapse";
 import {
   EQ_BUILT_IN_PRESETS,
   activeEqBandCount,
@@ -39,6 +40,10 @@ export function EqEditor({
   onImportApoText,
 }: EqEditorProps) {
   const [pasteOpen, setPasteOpen] = useState(false);
+  const lastImportMsgRef = useRef<string | null>(null);
+  if (importMessage) lastImportMsgRef.current = importMessage;
+  const lastImportErrRef = useRef<string | null>(null);
+  if (importError) lastImportErrRef.current = importError;
   const [pasteName, setPasteName] = useState("");
   const [pasteRaw, setPasteRaw] = useState("");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -294,7 +299,7 @@ export function EqEditor({
         </div>
       </div>
 
-      {pasteOpen ? (
+      <InlineCollapse open={pasteOpen}>
         <div className={styles.pastePanel}>
           <input
             type="text"
@@ -327,18 +332,18 @@ export function EqEditor({
             </button>
           </div>
         </div>
-      ) : null}
+      </InlineCollapse>
 
-      {importMessage ? (
+      <InlineCollapse open={Boolean(importMessage)}>
         <div className={styles.noticeOk} role="status">
-          {importMessage}
+          {importMessage ?? lastImportMsgRef.current}
         </div>
-      ) : null}
-      {importError ? (
+      </InlineCollapse>
+      <InlineCollapse open={Boolean(importError)}>
         <div className={styles.noticeErr} role="alert">
-          {importError}
+          {importError ?? lastImportErrRef.current}
         </div>
-      ) : null}
+      </InlineCollapse>
 
       {/* 频段精细调节网格（兼容 10 段标准与 AutoEQ N 段补偿） */}
       <div className={styles.bandsGrid}>

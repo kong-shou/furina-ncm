@@ -92,6 +92,11 @@ describe("cloud store · 演示模式交互", () => {
     expect(updated.matched_song_id).toBe(1);
     expect(updated.cover_url).toBe(ok.track!.cover_url);
     expect(updated.title).toBe(ok.track!.title);
+    // 文件原始音质标签保留，官方曲库标签单独保存。
+    expect(target.quality_label).toBe("极高");
+    expect(updated.quality_label).toBe(target.quality_label);
+    expect(updated.catalog_quality_label).toBe(ok.track!.quality_label);
+    expect(updated.catalog_quality_label).toBe("Hi-Res");
   });
 
   it("deleteCloudTrack removes the track and releases its capacity", async () => {
@@ -122,10 +127,18 @@ describe("cloud store · 演示模式交互", () => {
 
   it("resetDemo clears the hydrated state so the next hydrate reseeds", async () => {
     await useCloudStore.getState().hydrate();
+    const seqBefore = useCloudStore.getState().requestSeq;
     useCloudStore.getState().resetDemo();
-    expect(useCloudStore.getState().hydrated).toBe(false);
-    expect(useCloudStore.getState().tracks).toHaveLength(0);
-    expect(useCloudStore.getState().uploads).toHaveLength(0);
+    const reset = useCloudStore.getState();
+    expect(reset.hydrated).toBe(false);
+    expect(reset.tracks).toHaveLength(0);
+    expect(reset.uploads).toHaveLength(0);
+    expect(reset.requestSeq).toBeGreaterThan(seqBefore);
+    expect(reset.loadingMore).toBe(false);
+    expect(reset.refreshing).toBe(false);
+    expect(reset.nextOffset).toBe(0);
+    expect(reset.uploadError).toBeNull();
+    expect(reset.loadMoreError).toBeNull();
     await useCloudStore.getState().hydrate();
     expect(useCloudStore.getState().tracks).toHaveLength(DEMO_CLOUD_TRACKS.length);
   });

@@ -85,6 +85,45 @@ describe("cloud match · 曲库匹配（纯函数）", () => {
     expect(merged.simple_song_id).toBe(1);
     expect(merged.title).toBe(res.track!.title);
     expect(merged.cover_url).toBe(res.track!.cover_url);
+    // 云盘文件原始音质标签保留；官方曲库标签单独存放。
+    expect(track.quality_label).toBe("极高");
+    expect(res.track!.quality_label).toBe("Hi-Res");
+    expect(merged.quality_label).toBe("极高");
+    expect(merged.catalog_quality_label).toBe("Hi-Res");
+    expect(merged.quality_label).not.toBe(merged.catalog_quality_label);
+  });
+
+  it("keeps the file quality label when the official catalog label differs", () => {
+    const track = DEMO_CLOUD_TRACKS.find((t) => t.matched_song_id === 0)!;
+    const official = { ...demoCloudMatch(track, 1).track!, quality_label: "超清母带" };
+    const merged = applyCloudMatch(track, {
+      cloud_song_id: track.song_id,
+      matched_song_id: official.id,
+      matched: true,
+      message: "ok",
+      track: official,
+    });
+    expect(merged.quality_label).toBe(track.quality_label);
+    expect(merged.catalog_quality_label).toBe("超清母带");
+  });
+
+  it("binds ids even when matched=true but the official detail track is null", () => {
+    const track = DEMO_CLOUD_TRACKS.find((t) => t.matched_song_id === 0)!;
+    const result = {
+      cloud_song_id: track.song_id,
+      matched_song_id: 4321,
+      matched: true,
+      message: "已绑定，但详情暂不可用",
+      track: null,
+    };
+    const bound = applyCloudMatch(track, result);
+    expect(bound).not.toBe(track);
+    expect(bound.matched_song_id).toBe(4321);
+    expect(bound.simple_song_id).toBe(4321);
+    expect(bound.quality_label).toBe(track.quality_label);
+    expect(bound.catalog_quality_label).toBe(track.catalog_quality_label);
+    expect(bound.title).toBe(track.title);
+    expect(bound.song_id).toBe(track.song_id);
   });
 
   it("filters candidates by id, title, artist and album", () => {

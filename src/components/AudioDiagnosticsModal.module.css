@@ -6,7 +6,7 @@
   align-items: center;
   justify-content: center;
   padding: 20px;
-  background: rgba(8, 16, 30, 0.56);
+  background: var(--bg-scrim, rgba(8, 16, 30, 0.56));
   opacity: 1;
   transition: opacity var(--dur-ui) var(--ease-water-flow);
 }
@@ -19,7 +19,7 @@
 .overlay[data-state="closing"] {
   opacity: 0;
   pointer-events: none;
-  transition: opacity var(--dur-exit) var(--ease-water-exit);
+  transition: opacity var(--dur-exit-modal, var(--dur-exit)) var(--ease-water-exit);
 }
 
 .dialog {
@@ -71,8 +71,8 @@
     scale(var(--motion-pop-scale, 0.965));
   pointer-events: none;
   transition:
-    opacity var(--dur-exit) var(--ease-water-exit),
-    transform var(--dur-exit) var(--ease-water-exit);
+    opacity var(--dur-exit-modal, var(--dur-exit)) var(--ease-water-exit),
+    transform var(--dur-exit-modal, var(--dur-exit)) var(--ease-water-exit);
 }
 
 :global(:root[data-theme="deep"]) .dialog {

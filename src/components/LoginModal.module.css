@@ -5,7 +5,7 @@
   display: grid;
   place-items: center;
   padding: 24px;
-  background: rgba(4, 12, 24, 0.56);
+  background: var(--bg-scrim, rgba(4, 12, 24, 0.56));
   opacity: 1;
   transition: opacity var(--dur-ui) var(--ease-water-flow);
 }
@@ -18,22 +18,34 @@
 .overlay[data-state="closing"] {
   opacity: 0;
   pointer-events: none;
-  transition: opacity var(--dur-exit) var(--ease-water-exit);
+  transition: opacity var(--dur-exit-modal, var(--dur-exit)) var(--ease-water-exit);
 }
 
 .panel {
+  position: relative;
   width: 384px;
   max-width: 100%;
   padding: 19px 22px 15px;
   border-radius: 18px;
-  border: 1px solid var(--gold-border);
+  border: none;
   background: var(--bg-modal);
   box-shadow: 0 24px 64px rgba(2, 10, 24, 0.46);
+  overflow: hidden;
   opacity: 1;
   transform: translate3d(0, 0, 0) scale(1);
   transition:
     opacity var(--dur-modal) var(--ease-water-flow),
     transform var(--dur-modal) var(--ease-water-flow);
+}
+
+.panel::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1px solid var(--gold-border);
+  pointer-events: none;
+  z-index: 5;
 }
 
 .panel[data-state="entering"] {
@@ -48,8 +60,8 @@
     scale(var(--motion-pop-scale, 0.965));
   pointer-events: none;
   transition:
-    opacity var(--dur-exit) var(--ease-water-exit),
-    transform var(--dur-exit) var(--ease-water-exit);
+    opacity var(--dur-exit-modal, var(--dur-exit)) var(--ease-water-exit),
+    transform var(--dur-exit-modal, var(--dur-exit)) var(--ease-water-exit);
 }
 
 .head {

@@ -1,7 +1,7 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
-import { createPortal } from "react-dom";
+import type { RefObject, TransitionEventHandler } from "react";
 import type { AudioDeviceInfo, AudioSignalPath, SignalTone } from "../lib/models";
-import type { PresenceState } from "../hooks/useAnimatedPresence";
+import { useLazyEntrance, type PresenceState } from "../hooks/useAnimatedPresence";
+import { AnchoredPopoverPortal } from "./AnchoredPopoverPortal";
 import styles from "./SignalPathPopover.module.css";
 
 interface SignalPathPopoverProps {
@@ -12,6 +12,7 @@ interface SignalPathPopoverProps {
   devicesLoading: boolean;
   fallbackNotice: string | null;
   presenceState?: PresenceState;
+  onTransitionEnd?: TransitionEventHandler<HTMLDivElement>;
   anchorRef?: RefObject<HTMLElement | null>;
   popoverRef?: RefObject<HTMLDivElement | null>;
   onSelectDevice: (deviceId: string) => void;
@@ -21,8 +22,6 @@ interface SignalPathPopoverProps {
 }
 
 const POPOVER_WIDTH = 342;
-const VIEWPORT_MARGIN = 12;
-const ANCHOR_GAP = 10;
 
 function StageIcon({ stage }: { stage: string }) {
   switch (stage) {
@@ -90,6 +89,7 @@ export function SignalPathPopover({
   devicesLoading,
   fallbackNotice,
   presenceState = "open",
+  onTransitionEnd,
   anchorRef,
   popoverRef,
   onSelectDevice,
@@ -97,51 +97,7 @@ export function SignalPathPopover({
   onOpenAudioSettings,
   onOpenDiagnostics,
 }: SignalPathPopoverProps) {
-  const internalRef = useRef<HTMLDivElement | null>(null);
-  const [coords, setCoords] = useState<{ right: number; bottom: number } | null>(null);
-
-  useLayoutEffect(() => {
-    const anchor = anchorRef?.current;
-    if (!anchor || typeof window === "undefined") return;
-
-    const updatePosition = () => {
-      const rect = anchor.getBoundingClientRect();
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
-      const popW = internalRef.current?.offsetWidth || POPOVER_WIDTH;
-      const rawRight = vw - rect.right;
-      const maxRight = Math.max(VIEWPORT_MARGIN, vw - popW - VIEWPORT_MARGIN);
-      const right = Math.min(Math.max(rawRight, VIEWPORT_MARGIN), maxRight);
-      const bottom = Math.max(VIEWPORT_MARGIN, vh - rect.top + ANCHOR_GAP);
-      setCoords((prev) =>
-        prev && Math.abs(prev.right - right) < 0.5 && Math.abs(prev.bottom - bottom) < 0.5
-          ? prev
-          : { right, bottom }
-      );
-    };
-
-    updatePosition();
-    window.addEventListener("resize", updatePosition);
-    window.addEventListener("scroll", updatePosition, true);
-    const ro =
-      typeof ResizeObserver !== "undefined" ? new ResizeObserver(updatePosition) : null;
-    ro?.observe(anchor);
-    if (internalRef.current) ro?.observe(internalRef.current);
-
-    return () => {
-      window.removeEventListener("resize", updatePosition);
-      window.removeEventListener("scroll", updatePosition, true);
-      ro?.disconnect();
-    };
-  }, [anchorRef]);
-
-  const setMergedRef = (el: HTMLDivElement | null) => {
-    internalRef.current = el;
-    if (popoverRef) {
-      (popoverRef as { current: HTMLDivElement | null }).current = el;
-    }
-  };
-
+  const effectiveState = useLazyEntrance(presenceState);
   const headTone = toneAttr(path.overall_tone, path.is_idle);
   const effectiveAdvice = path.advice ?? fallbackNotice;
   const showSettingsShortcut =
@@ -150,19 +106,19 @@ export function SignalPathPopover({
     ? activeDeviceId
     : "auto";
 
-  const positionStyle: CSSProperties | undefined = coords
-    ? { right: `${coords.right}px`, bottom: `${coords.bottom}px` }
-    : undefined;
-
-  const content = (
-    <div
-      ref={setMergedRef}
+  return (
+    <AnchoredPopoverPortal
+      anchorRef={anchorRef}
+      popoverRef={popoverRef}
+      fallbackWidth={POPOVER_WIDTH}
+      placement="top"
+      align="right"
       className={styles.popover}
-      style={positionStyle}
+      presenceState={effectiveState}
+      dataTone={headTone}
       role="dialog"
-      aria-label="音频信号链路"
-      data-tone={headTone}
-      data-state={presenceState}
+      ariaLabel="音频信号链路"
+      onTransitionEnd={onTransitionEnd}
     >
       <div className={styles.head}>
         <div className={styles.headLeft}>
@@ -261,9 +217,6 @@ export function SignalPathPopover({
           无声排查 / 诊断
         </button>
       </div>
-    </div>
+    </AnchoredPopoverPortal>
   );
-
-  if (typeof document === "undefined") return content;
-  return createPortal(content, document.body);
 }

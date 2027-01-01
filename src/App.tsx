@@ -9,6 +9,7 @@ import {
   type MouseEvent,
 } from "react";
 import { AnchoredPopoverPortal } from "./components/AnchoredPopoverPortal";
+import { CommentsDrawer } from "./components/CommentsDrawer";
 import { OceanBackdrop } from "./components/OceanBackdrop";
 import { ArkheCurtain } from "./components/ArkheCurtain";
 import { FurinaChibiDock } from "./components/FurinaChibiDock";
@@ -43,6 +44,7 @@ import { useSettingsStore } from "./stores/settings";
 import { useFollowStore } from "./stores/follow";
 import { useDownloadsStore } from "./stores/downloads";
 import { useCloudStore } from "./stores/cloud";
+import { useCommentsStore } from "./stores/comments";
 import { useHistoryStore } from "./stores/history";
 import type { MotionTier, WaterTheme, WeatherKind } from "./engine/OceanEngine";
 import styles from "./App.module.css";
@@ -275,7 +277,6 @@ export function App() {
   const atmosRef = useRef<HTMLDivElement | null>(null);
   const atmosPopoverRef = useRef<HTMLDivElement | null>(null);
   const navListRef = useRef<HTMLElement | null>(null);
-  const themeCapsuleRef = useRef<HTMLDivElement | null>(null);
   const dragResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const atmosPresence = useAnimatedPresence(atmosOpen, {
@@ -399,6 +400,7 @@ export function App() {
         lib.loginOpen ||
         atmosOpen ||
         ui.playerBarOverlayOpen ||
+        useCommentsStore.getState().drawerOpen ||
         Boolean(document.querySelector("[aria-modal='true']"));
       const action = resolveEscapeAction({
         defaultPrevented: event.defaultPrevented,
@@ -475,10 +477,12 @@ export function App() {
       void useFollowStore.getState().hydrate();
       void useDownloadsStore.getState().hydrate();
       useCloudStore.getState().resetDemo();
+      useCommentsStore.getState().reset();
       useHistoryStore.getState().resetAccountData();
     } else if (authStatus === "logged_out" && prev === "logged_in") {
       useFollowStore.getState().reset();
       useCloudStore.getState().resetDemo();
+      useCommentsStore.getState().reset();
       useHistoryStore.getState().resetAccountData();
     }
   }, [authStatus]);
@@ -578,11 +582,6 @@ export function App() {
     orientation: "vertical",
     inset: 7,
     deps: [visibleNavItems.length, visualStyle, sidebarModules.join(",")],
-  });
-
-  const themeIndicator = useSlidingIndicator(themeCapsuleRef, theme, {
-    orientation: "horizontal",
-    deps: [visualStyle],
   });
 
   const handleThemeChange = (next: WaterTheme) => {
@@ -730,67 +729,6 @@ export function App() {
           </nav>
 
           {isFlat ? <FurinaChibiDock /> : null}
-
-          <div className={styles.sidebarFooter}>
-            <div
-              ref={themeCapsuleRef}
-              className={styles.themeCapsule}
-              role="group"
-              aria-label={
-                isFlat
-                  ? "扁平二次元主题（白昼剧场 / 星夜独舞）"
-                  : "水深主题（潜水 / 上浮 620ms 水线过渡）"
-              }
-            >
-              <span
-                className={styles.themeIndicator}
-                data-sliding-indicator="true"
-                data-ready={themeIndicator.ready ? "true" : "false"}
-                style={themeIndicator.style}
-                aria-hidden="true"
-              />
-              <button
-                type="button"
-                className={styles.themeBtn}
-                data-indicator-key="shallows"
-                data-active={theme === "shallows" ? "true" : "false"}
-                aria-pressed={theme === "shallows"}
-                onClick={() => handleThemeChange("shallows")}
-              >
-                {isFlat ? (
-                  <>
-                    <span aria-hidden="true">✦</span>
-                    <span>白昼剧场</span>
-                  </>
-                ) : (
-                  <>
-                    <MiniDroplet filled={theme === "shallows"} />
-                    <span>浅澜</span>
-                  </>
-                )}
-              </button>
-              <button
-                type="button"
-                className={styles.themeBtn}
-                data-indicator-key="deep"
-                data-active={theme === "deep" ? "true" : "false"}
-                aria-pressed={theme === "deep"}
-                onClick={() => handleThemeChange("deep")}
-              >
-                {isFlat ? (
-                  <>
-                    <span aria-hidden="true">☾</span>
-                    <span>星夜独舞</span>
-                  </>
-                ) : (
-                  <>
-                    <MiniDroplet filled={theme === "deep"} />
-                    <span>深海</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
         </aside>
 
         <header
@@ -877,20 +815,45 @@ export function App() {
           <div className={styles.topRight}>
             {!isFlat && showPerfOverlay ? <StatsChip /> : null}
 
-            {isFlat ? (
-              <button
-                type="button"
-                className={styles.arkheChip}
-                title="点击切换白昼剧场 / 星夜独舞"
-                aria-label="切换白昼剧场或星夜独舞"
-                onClick={() => handleThemeChange(theme === "shallows" ? "deep" : "shallows")}
-              >
-                <span className={styles.arkheGlyph} aria-hidden="true">
-                  {theme === "deep" ? "☾" : "✦"}
-                </span>
-                <span>{theme === "deep" ? "星夜独舞" : "白昼剧场"}</span>
-              </button>
-            ) : null}
+            <button
+              type="button"
+              className={styles.arkheChip}
+              data-style={visualStyle}
+              data-theme={theme}
+              aria-pressed={theme === "deep"}
+              title={
+                isFlat
+                  ? theme === "deep"
+                    ? "当前：星夜独舞 · 点击切换白昼剧场"
+                    : "当前：白昼剧场 · 点击切换星夜独舞"
+                  : theme === "deep"
+                    ? "当前：深海 · 点击上浮至浅澜"
+                    : "当前：浅澜 · 点击潜入深海"
+              }
+              aria-label={
+                isFlat
+                  ? `切换白昼剧场或星夜独舞（当前：${theme === "deep" ? "星夜独舞" : "白昼剧场"}）`
+                  : `切换浅澜或深海（当前：${theme === "deep" ? "深海" : "浅澜"}）`
+              }
+              onClick={() => handleThemeChange(theme === "shallows" ? "deep" : "shallows")}
+            >
+              <span className={styles.arkheGlyph} aria-hidden="true">
+                {isFlat ? (
+                  theme === "deep" ? "☾" : "✦"
+                ) : (
+                  <MiniDroplet filled={theme === "deep"} />
+                )}
+              </span>
+              <span>
+                {isFlat
+                  ? theme === "deep"
+                    ? "星夜独舞"
+                    : "白昼剧场"
+                  : theme === "deep"
+                    ? "深海"
+                    : "浅澜"}
+              </span>
+            </button>
 
             <button
               type="button"
@@ -935,6 +898,7 @@ export function App() {
                   presenceState={atmosPresence.state}
                   role="region"
                   ariaLabel="氛围快捷调节"
+                  onTransitionEnd={atmosPresence.onExitTransitionEnd}
                 >
                   <div className={styles.atmosTitle}>{isFlat ? "主题风格与动效" : "水光氛围"}</div>
                   <div className={styles.atmosGroup}>
@@ -1098,9 +1062,14 @@ export function App() {
 
       {loginPresence.mounted ? (
         <Suspense fallback={null}>
-          <LoginModal presenceState={loginPresence.state} />
+          <LoginModal
+            presenceState={loginPresence.state}
+            onTransitionEnd={loginPresence.onExitTransitionEnd}
+          />
         </Suspense>
       ) : null}
+
+      <CommentsDrawer />
     </>
   );
 }

@@ -36,6 +36,7 @@ import {
   SLEEP_TIMER_MIN_MINUTES,
   SLEEP_TIMER_PRESETS,
 } from "../lib/sleepTimer";
+import { useCommentsStore } from "../stores/comments";
 import { useLibraryStore } from "../stores/library";
 import { PLAY_MODE_LABEL, usePlayerStore } from "../stores/player";
 import { useSettingsStore } from "../stores/settings";
@@ -78,6 +79,89 @@ const QUALITY_SPECS: Record<
 };
 
 const QUALITY_ORDER: QualityLevel[] = ["jymaster", "hires", "lossless", "exhigh", "standard"];
+
+function isQualityLevel(level: string | null | undefined): level is QualityLevel {
+  return Boolean(level && QUALITY_ORDER.includes(level as QualityLevel));
+}
+
+function formatStreamSpecLine(
+  level: QualityLevel | "local" | null,
+  br: number,
+  sampleRate: number | null,
+  encodeType: string | null
+): string {
+  const enc = encodeType ? encodeType.trim().toUpperCase() : "";
+  const sr =
+    sampleRate && Number.isFinite(sampleRate) && sampleRate > 0
+      ? `${(sampleRate / 1000).toFixed(sampleRate % 1000 === 0 ? 0 : 1)}kHz`
+      : "";
+  const kbps = br > 0 ? `${Math.round(br / 1000)}kbps` : "";
+  if (enc && sr) return `${enc} ${sr}`;
+  if (sr && kbps) return `${sr} · ${kbps}`;
+  if (sr) return sr;
+  if (enc && kbps) return `${enc} ${kbps}`;
+  if (kbps) return kbps;
+  if (enc) return enc;
+  if (level === "local") return "本地文件";
+  return level ? QUALITY_SPECS[level].spec : "";
+}
+
+function formatStreamFullDetail(
+  br: number,
+  sampleRate: number | null,
+  encodeType: string | null
+): string {
+  const parts: string[] = [];
+  if (encodeType && encodeType.trim()) parts.push(encodeType.trim().toUpperCase());
+  if (sampleRate && Number.isFinite(sampleRate) && sampleRate > 0) {
+    parts.push(`${(sampleRate / 1000).toFixed(sampleRate % 1000 === 0 ? 0 : 1)}kHz`);
+  }
+  if (br > 0) parts.push(`${Math.round(br / 1000)}kbps`);
+  return parts.join(" · ");
+}
+
+function resolveEffectiveTrackLevel(
+  preferred: QualityLevel,
+  playable: readonly QualityLevel[]
+): QualityLevel {
+  if (playable.length === 0) return preferred;
+  const prefIdx = QUALITY_ORDER.indexOf(preferred);
+  // Pick highest playable level with quality <= preferred
+  for (const level of playable) {
+    if (QUALITY_ORDER.indexOf(level) >= prefIdx) {
+      return level;
+    }
+  }
+  return playable[playable.length - 1] ?? preferred;
+}
+
+function IconLoading() {
+  return (
+    <svg
+      className={styles.loadingSpinner}
+      viewBox="0 0 24 24"
+      width="17"
+      height="17"
+      fill="none"
+      aria-hidden="true"
+    >
+      <circle
+        cx="12"
+        cy="12"
+        r="8.2"
+        stroke="currentColor"
+        strokeWidth="2.1"
+        opacity="0.26"
+      />
+      <path
+        d="M12 3.8a8.2 8.2 0 0 1 8.2 8.2"
+        stroke="currentColor"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
 
 function IconPrev() {
   return (
@@ -188,6 +272,25 @@ function IconSleepTimer() {
   );
 }
 
+function IconComment() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="15"
+      height="15"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M5 6.5A2.5 2.5 0 0 1 7.5 4h9A2.5 2.5 0 0 1 19 6.5v7A2.5 2.5 0 0 1 16.5 16H11l-4 3.5V16H7.5A2.5 2.5 0 0 1 5 13.5v-7Z" />
+      <path d="M9 8.8h6M9 12h4" />
+    </svg>
+  );
+}
+
 function IconVolume({ level }: { level: number }) {
   return (
     <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
@@ -231,6 +334,7 @@ function IconVolume({ level }: { level: number }) {
  */
 export function PlayerBar() {
   const playing = usePlayerStore((s) => s.playing);
+  const loading = usePlayerStore((s) => s.loading);
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const queue = usePlayerStore((s) => s.queue);
   const queueKind = usePlayerStore((s) => s.queueKind);
@@ -239,6 +343,9 @@ export function PlayerBar() {
   const audioEngine = usePlayerStore((s) => s.audioEngine);
   const streamError = usePlayerStore((s) => s.streamError);
   const streamLevel = usePlayerStore((s) => s.streamLevel);
+  const streamBr = usePlayerStore((s) => s.streamBr);
+  const streamEncodeType = usePlayerStore((s) => s.streamEncodeType);
+  const streamSampleRate = usePlayerStore((s) => s.streamSampleRate);
   const volume = usePlayerStore((s) => s.volume);
   const playbackRate = usePlayerStore((s) => s.playbackRate);
   const mode = usePlayerStore((s) => s.mode);
@@ -331,9 +438,13 @@ export function PlayerBar() {
   const [heartNotice, setHeartNotice] = useState<string | null>(null);
   const heartNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const commentsOpen = useCommentsStore((s) => s.drawerOpen);
+  const commentsResourceKind = useCommentsStore((s) => s.resourceKind);
+  const commentsResourceId = useCommentsStore((s) => s.resourceId);
+
   const anyPopoverOpen =
     queueOpen || qualityOpen || speedOpen || sleepOpen || signalOpen || volumeOpen;
-  const anyOverlayOpen = anyPopoverOpen || diagOpen;
+  const anyOverlayOpen = anyPopoverOpen || diagOpen || commentsOpen;
   const volumePresence = useAnimatedPresence(volumeOpen, {
     exitMs: MOTION_DURATIONS.popoverExitMs,
     instantExit: anyPopoverOpen && !volumeOpen,
@@ -377,7 +488,9 @@ export function PlayerBar() {
   const volumeHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const queueAnchorRef = useRef<HTMLDivElement | null>(null);
   const queuePopoverRef = useRef<HTMLDivElement | null>(null);
+  const queueListRef = useRef<HTMLDivElement | null>(null);
   const queueActiveRowRef = useRef<HTMLButtonElement | null>(null);
+  const queueLastCenteredKeyRef = useRef<string | null>(null);
   const qualityAnchorRef = useRef<HTMLDivElement | null>(null);
   const qualityPopoverRef = useRef<HTMLDivElement | null>(null);
   const speedAnchorRef = useRef<HTMLDivElement | null>(null);
@@ -824,13 +937,60 @@ export function PlayerBar() {
     };
   }, [queueOpen, qualityOpen, speedOpen, sleepOpen, signalOpen, volumeOpen, closeVolumePopover]);
 
-  useEffect(() => {
-    if (!queueOpen) return;
-    const raf = requestAnimationFrame(() => {
-      queueActiveRowRef.current?.scrollIntoView({ block: "center", behavior: "instant" });
+  const activeQueueIndex = queue.findIndex((t) => t.id === trackId);
+
+  const centerQueueActiveRow = useCallback((behavior: ScrollBehavior = "auto") => {
+    const list = queueListRef.current;
+    const row = queueActiveRowRef.current;
+    if (!row) return;
+    if (list && list.clientHeight > 0) {
+      const maxScroll = Math.max(0, list.scrollHeight - list.clientHeight);
+      const targetTop = Math.min(
+        maxScroll,
+        Math.max(0, row.offsetTop - (list.clientHeight - row.offsetHeight) / 2)
+      );
+      if (typeof list.scrollTo === "function") {
+        list.scrollTo({ top: targetTop, behavior });
+      } else {
+        list.scrollTop = targetTop;
+      }
+      return;
+    }
+    row.scrollIntoView({ block: "center", behavior });
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!queueOpen || !queuePresence.mounted) {
+      if (!queueOpen) {
+        queueLastCenteredKeyRef.current = null;
+      }
+      return;
+    }
+    if (activeQueueIndex < 0) return;
+
+    const targetKey = `${trackId}:${mode}:${activeQueueIndex}:${queue.length}`;
+    const isInitialForOpen = queueLastCenteredKeyRef.current === null;
+    if (queueLastCenteredKeyRef.current === targetKey) return;
+    queueLastCenteredKeyRef.current = targetKey;
+
+    const behavior: ScrollBehavior =
+      isInitialForOpen || isSpatialMotionDisabled() ? "auto" : "smooth";
+
+    centerQueueActiveRow(behavior);
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      centerQueueActiveRow(behavior);
+      if (isInitialForOpen) {
+        raf2 = requestAnimationFrame(() => {
+          centerQueueActiveRow("auto");
+        });
+      }
     });
-    return () => cancelAnimationFrame(raf);
-  }, [queueOpen, trackId, mode]);
+    return () => {
+      cancelAnimationFrame(raf1);
+      if (raf2) cancelAnimationFrame(raf2);
+    };
+  }, [queueOpen, queuePresence.mounted, trackId, mode, activeQueueIndex, queue.length, centerQueueActiveRow]);
 
   const applyProgressPaint = useCallback((pos: number, durMs: number, force = false) => {
     const clampedPos = durMs > 0 ? Math.min(durMs, Math.max(0, pos)) : Math.max(0, pos);
@@ -902,6 +1062,7 @@ export function PlayerBar() {
       const pos = interpolatePositionMs(
         {
           playing: s.playing,
+          loading: s.loading,
           positionMs: s.positionMs,
           hostTimestampMs: s.hostTimestampMs,
           durationMs: s.durationMs,
@@ -910,7 +1071,7 @@ export function PlayerBar() {
         Date.now()
       );
       applyProgressPaint(pos, s.durationMs, force);
-      return s.playing && !document.hidden;
+      return s.playing && !s.loading && !document.hidden;
     };
 
     // Progress track moves < 0.3px/frame; 20fps on consolidated rAF stays crisp while minimizing CPU.
@@ -918,7 +1079,8 @@ export function PlayerBar() {
     const rafTask = registerRafTask(() => paint(), { maxFps: 20 });
     paintFromStoreRef.current = paint;
     wakeProgressRef.current = () => {
-      if (usePlayerStore.getState().playing && !document.hidden && dragPosMsRef.current === null) {
+      const s = usePlayerStore.getState();
+      if (s.playing && !s.loading && !document.hidden && dragPosMsRef.current === null) {
         rafTask.wake();
       }
     };
@@ -937,13 +1099,14 @@ export function PlayerBar() {
     lastRatioStrRef.current = "";
     lastKnobStrRef.current = "";
     paint(true);
-    if (playing && !document.hidden && dragPosMsRef.current === null) {
+    if (playing && !loading && !document.hidden && dragPosMsRef.current === null) {
       rafTask.wake();
     }
 
     const unsubProgress = usePlayerStore.subscribe((state, prev) => {
       if (
         state.playing !== prev.playing ||
+        state.loading !== prev.loading ||
         state.positionMs !== prev.positionMs ||
         state.hostTimestampMs !== prev.hostTimestampMs ||
         state.durationMs !== prev.durationMs ||
@@ -951,7 +1114,7 @@ export function PlayerBar() {
       ) {
         if (dragPosMsRef.current !== null) return;
         paint();
-        if (state.playing && !document.hidden) {
+        if (state.playing && !state.loading && !document.hidden) {
           rafTask.wake();
         }
       }
@@ -960,7 +1123,8 @@ export function PlayerBar() {
     const onVisibility = () => {
       if (!document.hidden && dragPosMsRef.current === null) {
         paint();
-        if (usePlayerStore.getState().playing) rafTask.wake();
+        const s = usePlayerStore.getState();
+        if (s.playing && !s.loading) rafTask.wake();
       }
     };
     document.addEventListener("visibilitychange", onVisibility);
@@ -972,7 +1136,7 @@ export function PlayerBar() {
       paintFromStoreRef.current = null;
       wakeProgressRef.current = null;
     };
-  }, [playing, trackId, durationMs, playbackRate, isFlat, applyProgressPaint]);
+  }, [playing, loading, trackId, durationMs, playbackRate, isFlat, applyProgressPaint]);
 
   useEffect(() => {
     if (volume > 0.02) earlierVolumeRef.current = volume;
@@ -1211,21 +1375,112 @@ export function PlayerBar() {
     });
   };
 
-  const qualityLabel = QUALITY_LABEL[quality];
-  const qualitySpec = QUALITY_SPECS[quality];
-  const goldQuality = isLosslessGrade(qualityLabel);
+  const hasTrack = currentTrack.id > 0;
   const engineLabel = mpvLoaded
     ? "libmpv WASAPI"
     : audioEngine === "webaudio"
       ? "WebAudio 兜底"
       : "预览引擎";
-  const hasTrack = currentTrack.id > 0;
-  const actualStreamBadge =
-    streamLevel === "local"
+
+  // Per-track real playable quality list (strictly hides unavailable/unentitled tiers when provided)
+  const rawPlayableQualities = currentTrack.playable_qualities;
+  const hasExplicitPlayable =
+    hasTrack && Array.isArray(rawPlayableQualities) && rawPlayableQualities.length > 0;
+  const playableLevels: QualityLevel[] = (() => {
+    if (!hasExplicitPlayable || !rawPlayableQualities) return QUALITY_ORDER;
+    const seen = new Set<QualityLevel>();
+    const list: QualityLevel[] = [];
+    for (const q of rawPlayableQualities) {
+      if (isQualityLevel(q) && !seen.has(q)) {
+        seen.add(q);
+        list.push(q);
+      }
+    }
+    list.sort((a, b) => QUALITY_ORDER.indexOf(a) - QUALITY_ORDER.indexOf(b));
+    return list.length > 0 ? list : QUALITY_ORDER;
+  })();
+
+  const preferredSpec = QUALITY_SPECS[quality];
+  const effectiveTrackLevel = hasTrack
+    ? resolveEffectiveTrackLevel(quality, playableLevels)
+    : quality;
+  const actualPlayingLevel: QualityLevel | null =
+    !loading && isQualityLevel(streamLevel) ? streamLevel : null;
+  const isLocalStream = !loading && streamLevel === "local";
+  const realStreamDetail = !loading
+    ? formatStreamFullDetail(streamBr, streamSampleRate, streamEncodeType)
+    : "";
+
+  // Real playing badge values (never reuse stale stream quality while loading)
+  const badgeMainText = loading
+    ? "加载中"
+    : isLocalStream
       ? "本地离线"
-      : streamLevel && streamLevel in QUALITY_LABEL
-        ? `当前：${QUALITY_LABEL[streamLevel as QualityLevel]}`
-        : engineLabel;
+      : actualPlayingLevel
+        ? QUALITY_SPECS[actualPlayingLevel].title
+        : hasTrack
+          ? QUALITY_SPECS[effectiveTrackLevel].title
+          : preferredSpec.title;
+
+  const badgeSpecText = loading
+    ? "···"
+    : isLocalStream
+      ? formatStreamSpecLine("local", streamBr, streamSampleRate, streamEncodeType)
+      : actualPlayingLevel
+        ? formatStreamSpecLine(actualPlayingLevel, streamBr, streamSampleRate, streamEncodeType)
+        : hasTrack
+          ? QUALITY_SPECS[effectiveTrackLevel].spec
+          : preferredSpec.spec;
+
+  const miniQualityText = loading
+    ? "加载中"
+    : isLocalStream
+      ? (streamEncodeType ? streamEncodeType.trim().toUpperCase() : "本地")
+      : actualPlayingLevel
+        ? QUALITY_SPECS[actualPlayingLevel].short
+        : hasTrack
+          ? QUALITY_SPECS[effectiveTrackLevel].short
+          : preferredSpec.short;
+
+  const goldQuality = loading
+    ? false
+    : isLocalStream
+      ? Boolean(
+          (streamEncodeType && /flac|alac|wav|ape/i.test(streamEncodeType)) ||
+            isLosslessGrade(currentTrack.quality_label)
+        )
+      : actualPlayingLevel
+        ? isLosslessGrade(QUALITY_LABEL[actualPlayingLevel])
+        : hasTrack
+          ? isLosslessGrade(QUALITY_LABEL[effectiveTrackLevel])
+          : isLosslessGrade(QUALITY_LABEL[quality]);
+
+  const actualStreamBadge = loading
+    ? "正在加载音源…"
+    : isLocalStream
+      ? `播放中：本地离线${realStreamDetail ? ` · ${realStreamDetail}` : ""}`
+      : actualPlayingLevel
+        ? `播放中：${QUALITY_SPECS[actualPlayingLevel].short}${realStreamDetail ? ` · ${realStreamDetail}` : ""}`
+        : hasTrack
+          ? `本曲上限：${QUALITY_SPECS[playableLevels[0] ?? effectiveTrackLevel].short}`
+          : engineLabel;
+
+  const prefFallbackHint =
+    hasExplicitPlayable && !playableLevels.includes(quality)
+      ? `本曲最高 ${QUALITY_SPECS[playableLevels[0]!].title}，已自动回落`
+      : null;
+
+  const qualityBadgeTooltip = loading
+    ? "正在解析并加载音源…"
+    : [
+        actualPlayingLevel
+          ? `正在播放：${QUALITY_SPECS[actualPlayingLevel].title}${realStreamDetail ? ` (${realStreamDetail})` : ""}`
+          : isLocalStream
+            ? `正在播放：本地离线${realStreamDetail ? ` (${realStreamDetail})` : ""}`
+            : `本曲可用档位：${badgeMainText}`,
+        `全局偏好：${preferredSpec.title}`,
+        `引擎：${engineLabel}（点击切换）`,
+      ].join(" · ");
 
   const activeSignalPath =
     signalPath ??
@@ -1385,9 +1640,10 @@ export function PlayerBar() {
             </span>
             <span
               className={styles.miniQuality}
-              data-gold={isLosslessGrade(currentTrack.quality_label) ? "true" : "false"}
+              data-gold={goldQuality ? "true" : "false"}
+              title={qualityBadgeTooltip}
             >
-              {qualitySpec.short}
+              {miniQualityText}
             </span>
           </div>
           <div
@@ -1462,16 +1718,21 @@ export function PlayerBar() {
             type="button"
             className={styles.playBtn}
             data-playing={playing ? "true" : "false"}
-            aria-label={playing ? "暂停" : "播放"}
-            title={playing ? "暂停" : "播放"}
+            data-loading={loading ? "true" : "false"}
+            aria-busy={loading || undefined}
+            aria-label={loading ? "正在加载音源，点击取消" : playing ? "暂停" : "播放"}
+            title={loading ? "正在加载音源（点击取消）" : playing ? "暂停" : "播放"}
             onClick={() => void togglePlay()}
           >
-            {showBarSpectrum ? <BeatRipple /> : null}
-            <span className={styles.playGlyph} data-visible={!playing ? "true" : "false"}>
+            {showBarSpectrum && !loading ? <BeatRipple /> : null}
+            <span className={styles.playGlyph} data-visible={!playing && !loading ? "true" : "false"}>
               <IconPlay />
             </span>
-            <span className={styles.pauseGlyph} data-visible={playing ? "true" : "false"}>
+            <span className={styles.pauseGlyph} data-visible={playing && !loading ? "true" : "false"}>
               <IconPause />
+            </span>
+            <span className={styles.loadingGlyph} data-visible={loading ? "true" : "false"}>
+              <IconLoading />
             </span>
           </button>
 
@@ -1572,7 +1833,13 @@ export function PlayerBar() {
             aria-label={`当前沙龙伙伴：${activeSalon.name}，点击切换`}
             onClick={handleCycleSalon}
           >
-            {activeSalon.badgeLabel}
+            <img
+              key={activeSalon.id}
+              className={styles.salonSwitchIcon}
+              src={activeSalon.asset}
+              alt=""
+              draggable={false}
+            />
           </button>
         ) : null}
 
@@ -1611,6 +1878,7 @@ export function PlayerBar() {
               presenceState={volumePresence.state}
               role="dialog"
               ariaLabel="音量调节"
+              onTransitionEnd={volumePresence.onExitTransitionEnd}
               onPointerEnter={handleVolumeHoverEnter}
               onPointerLeave={handleVolumeHoverLeave}
               onWheel={handleVolumeWheel}
@@ -1701,6 +1969,7 @@ export function PlayerBar() {
               presenceState={sleepPresence.state}
               role="dialog"
               ariaLabel="睡眠定时器"
+              onTransitionEnd={sleepPresence.onExitTransitionEnd}
             >
               <div className={styles.sleepPopHead}>
                 <span className={styles.sleepPopTitle}>睡眠定时器</span>
@@ -1841,6 +2110,7 @@ export function PlayerBar() {
               presenceState={speedPresence.state}
               role="dialog"
               ariaLabel="调整播放倍速"
+              onTransitionEnd={speedPresence.onExitTransitionEnd}
             >
               <div className={styles.speedPopHead}>
                 <span className={styles.speedPopTitle}>播放倍速</span>
@@ -1918,6 +2188,7 @@ export function PlayerBar() {
                   devicesLoading={audioDevicesLoading}
                   fallbackNotice={audioFallbackNotice}
                   presenceState={signalPresence.state}
+                  onTransitionEnd={signalPresence.onExitTransitionEnd}
                   anchorRef={signalAnchorRef}
                   popoverRef={signalPopoverRef}
                   onSelectDevice={(id) => void handleSelectAudioDevice(id)}
@@ -1944,9 +2215,10 @@ export function PlayerBar() {
             type="button"
             className={styles.qualityBadge}
             data-gold={goldQuality ? "true" : "false"}
+            data-loading={loading ? "true" : "false"}
             data-open={qualityOpen ? "true" : "false"}
-            title={`音质档位：${qualityLabel} · 音频引擎：${engineLabel}（点击自选音质）`}
-            aria-label={`音质档位：${qualityLabel}，音频引擎：${engineLabel}，点击打开音质选择`}
+            title={qualityBadgeTooltip}
+            aria-label={qualityBadgeTooltip}
             aria-haspopup="listbox"
             aria-expanded={qualityOpen}
             onClick={() => {
@@ -1958,29 +2230,40 @@ export function PlayerBar() {
               setQualityOpen((v) => !v);
             }}
           >
-            <span className={styles.qualityMain}>{qualitySpec.title}</span>
-            <span className={styles.qualitySpec}>{qualitySpec.spec}</span>
+            <span className={styles.qualityMain}>{badgeMainText}</span>
+            <span className={styles.qualitySpec}>{badgeSpecText}</span>
           </button>
 
           {qualityPresence.mounted ? (
             <AnchoredPopoverPortal
               anchorRef={qualityAnchorRef}
               popoverRef={qualityPopoverRef}
-              fallbackWidth={268}
+              fallbackWidth={286}
               className={styles.qualityPopover}
               presenceState={qualityPresence.state}
               role="listbox"
               ariaLabel="选择播放音质"
+              onTransitionEnd={qualityPresence.onExitTransitionEnd}
             >
               <div className={styles.qualityPopHead}>
                 <span className={styles.qualityPopTitle}>音质选择</span>
                 <span className={styles.qualityPopActual}>{actualStreamBadge}</span>
               </div>
+              <div className={styles.qualityPopSummary}>
+                <span>全局偏好：{preferredSpec.title}</span>
+                {prefFallbackHint ? (
+                  <span className={styles.qualityPopFallback}>{prefFallbackHint}</span>
+                ) : null}
+              </div>
               <div className={styles.qualityOptions}>
-                {QUALITY_ORDER.map((level) => {
+                {playableLevels.map((level) => {
                   const spec = QUALITY_SPECS[level];
-                  const active = level === quality;
+                  const isPreferred = level === quality;
+                  const isActual = actualPlayingLevel === level;
+                  const active = isActual || (actualPlayingLevel === null && level === effectiveTrackLevel);
                   const lossless = isLosslessGrade(QUALITY_LABEL[level]);
+                  const rowSpec =
+                    isActual && realStreamDetail ? realStreamDetail : spec.spec;
                   return (
                     <button
                       key={level}
@@ -1999,8 +2282,18 @@ export function PlayerBar() {
                             className={styles.qualityOptSpec}
                             data-gold={lossless ? "true" : "false"}
                           >
-                            {spec.spec}
+                            {rowSpec}
                           </span>
+                          {isActual ? (
+                            <span className={styles.qualityOptTag} data-kind="actual">
+                              播放中
+                            </span>
+                          ) : null}
+                          {isPreferred ? (
+                            <span className={styles.qualityOptTag} data-kind="pref">
+                              偏好
+                            </span>
+                          ) : null}
                         </span>
                         <span className={styles.qualityOptDesc}>{spec.desc}</span>
                       </span>
@@ -2013,11 +2306,53 @@ export function PlayerBar() {
               </div>
               <div className={styles.qualityPopFoot}>
                 <span>{engineLabel}</span>
-                <span>切换后当前在线曲目将无缝重载</span>
+                <span>
+                  {hasExplicitPlayable ? "仅列出当前曲目可播档位" : "切换后当前在线曲目将无缝重载"}
+                </span>
               </div>
             </AnchoredPopoverPortal>
           ) : null}
         </div>
+
+        <button
+          type="button"
+          className={styles.commentBtn}
+          data-active={
+            commentsOpen && commentsResourceKind === "song" && commentsResourceId === currentTrack.id
+              ? "true"
+              : "false"
+          }
+          disabled={!hasTrack}
+          aria-label="歌曲评论"
+          aria-expanded={commentsOpen}
+          title={hasTrack ? "查看当前歌曲评论（只读）" : "播放歌曲后查看评论"}
+          onClick={() => {
+            if (!hasTrack) return;
+            setQueueOpen(false);
+            setQualityOpen(false);
+            setSignalOpen(false);
+            setSpeedOpen(false);
+            setSleepOpen(false);
+            closeVolumePopover();
+            const cs = useCommentsStore.getState();
+            if (
+              cs.drawerOpen &&
+              cs.resourceKind === "song" &&
+              cs.resourceId === currentTrack.id
+            ) {
+              cs.closeDrawer();
+            } else {
+              cs.openDrawer({
+                resourceKind: "song",
+                resourceId: currentTrack.id,
+                title: currentTrack.title,
+                subtitle: currentTrack.artist,
+              });
+            }
+          }}
+        >
+          <IconComment />
+        </button>
 
         <div className={styles.queueAnchor} ref={queueAnchorRef}>
           <button
@@ -2050,6 +2385,7 @@ export function PlayerBar() {
               presenceState={queuePresence.state}
               role="region"
               ariaLabel="当前播放列表"
+              onTransitionEnd={queuePresence.onExitTransitionEnd}
             >
               <div className={styles.queueHead}>
                 <span className={styles.queueTitle}>
@@ -2069,10 +2405,7 @@ export function PlayerBar() {
                       title="定位到当前播放歌曲"
                       aria-label="定位到当前播放歌曲"
                       onClick={() =>
-                        queueActiveRowRef.current?.scrollIntoView({
-                          block: "center",
-                          behavior: "smooth",
-                        })
+                        centerQueueActiveRow(isSpatialMotionDisabled() ? "auto" : "smooth")
                       }
                     >
                       <IconLocate />
@@ -2089,9 +2422,9 @@ export function PlayerBar() {
                   </span>
                 </div>
               ) : null}
-              <div className={styles.queueList}>
+              <div ref={queueListRef} className={styles.queueList}>
                 {queue.map((t, idx) => {
-                  const active = t.id === currentTrack.id;
+                  const active = idx === activeQueueIndex;
                   return (
                     <button
                       key={`${t.id}-${idx}`}
@@ -2123,6 +2456,7 @@ export function PlayerBar() {
         <AudioDiagnosticsModal
           open={diagOpen}
           presenceState={diagPresence.state}
+          onTransitionEnd={diagPresence.onExitTransitionEnd}
           onClose={() => setDiagOpen(false)}
           onAfterFix={() => {
             void refreshAudioDevices();

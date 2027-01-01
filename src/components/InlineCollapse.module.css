@@ -1,0 +1,56 @@
+.collapse {
+  width: 100%;
+  flex-shrink: 0;
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  transition:
+    grid-template-rows var(--dur-view) var(--ease-water-glide),
+    opacity var(--dur-view) var(--ease-water-glide),
+    transform var(--dur-view) var(--ease-water-glide);
+}
+
+.collapse[data-state="entering"] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transform: translate3d(0, -4px, 0);
+  transition: none;
+}
+
+.collapse[data-state="closing"] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transform: translate3d(0, -3px, 0);
+  pointer-events: none;
+  transition:
+    grid-template-rows var(--dur-exit-pop, 130ms) var(--ease-water-exit),
+    opacity var(--dur-exit-pop, 130ms) var(--ease-water-exit),
+    transform var(--dur-exit-pop, 130ms) var(--ease-water-exit);
+}
+
+:global(:root[data-motion="calm"]) .collapse {
+  transition-duration: 100ms;
+}
+
+:global(:root[data-motion="calm"]) .collapse[data-state="entering"],
+:global(:root[data-motion="calm"]) .collapse[data-state="closing"] {
+  transform: none;
+}
+
+:global(:root[data-motion="calm"]) .collapse[data-state="closing"] {
+  transition-duration: var(--dur-exit-pop, 80ms);
+}
+
+:global(:root[data-motion="vivid"]) .collapse {
+  transition-duration: 220ms;
+}
+
+:global(:root[data-motion="vivid"]) .collapse[data-state="closing"] {
+  transition-duration: 140ms;
+}
+
+.inner {
+  min-height: 0;
+  overflow: hidden;
+}

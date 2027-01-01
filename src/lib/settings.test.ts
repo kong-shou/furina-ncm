@@ -229,7 +229,7 @@ describe("settings · sanitizeSettings", () => {
     expect(clean.weather).toBe("clear");
     expect(clean.motion).toBe("ripple");
     expect(clean.spectrum_mode).toBe("both");
-    expect(clean.quality).toBe("hires");
+    expect(clean.quality).toBe("jymaster");
     expect(clean.sidebar_modules).toEqual(DEFAULT_SETTINGS.sidebar_modules);
   });
 

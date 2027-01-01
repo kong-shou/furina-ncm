@@ -8,10 +8,14 @@ use std::collections::HashSet;
 use serde_json::{json, Value};
 
 use crate::api::client::ApiClient;
+pub use crate::api::models::{
+    account_membership, canonical_quality_level, highest_playable_level, quality_from_bitrate,
+    quality_rank, resolve_request_level, set_account_membership, MembershipTier, QUALITY_LEVELS,
+};
 use crate::api::models::{
-    level_display, AlbumDetail, AlbumPage, AlbumSummary, ArtistDetail, ArtistRef, ArtistSongsPage,
-    ArtistSummary, FollowedUser, PlayHistoryEntry, PlayRecordRankItem, PlayRecordRankPage,
-    Playlist, PlaylistDetail, SearchResult, SuggestItem, Track, TrackUrl, QUALITY_LEVELS,
+    level_display, quality_label, AlbumDetail, AlbumPage, AlbumSummary, ArtistDetail, ArtistRef,
+    ArtistSongsPage, ArtistSummary, FollowedUser, PlayHistoryEntry, PlayRecordRankItem,
+    PlayRecordRankPage, Playlist, PlaylistDetail, SearchResult, SuggestItem, Track, TrackUrl,
 };
 use crate::lyric::parser::{parse_lyric_full, LyricData};
 
@@ -65,26 +69,135 @@ fn pic_url(v: &Value) -> String {
     https_url(candidate)
 }
 
-fn quality_from_privilege(priv_obj: Option<&Value>) -> String {
-    let Some(p) = priv_obj else {
-        return "极高".to_string();
+/// Pick the higher-quality of two optional canonical levels.
+fn higher_level(a: Option<&'static str>, b: Option<&'static str>) -> Option<&'static str> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(if quality_rank(x) <= quality_rank(y) { x } else { y }),
+        (Some(x), None) => Some(x),
+        (None, Some(y)) => Some(y),
+        (None, None) => None,
+    }
+}
+
+/// `h`/`m`/`l`/`sq`/`hr` 这类字段：非零数字、`true`、非空数字字符串或带正 `br` 的对象都算「该档存在」。
+fn privilege_flag_present(v: Option<&Value>) -> bool {
+    match v {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_u64().map(|n| n > 0).unwrap_or_else(|| n.as_f64().map(|f| f > 0.0).unwrap_or(false)),
+        Some(Value::String(s)) => s.trim().parse::<u64>().map(|n| n > 0).unwrap_or(false),
+        Some(Value::Object(o)) => o.get("br").map(as_u64).unwrap_or(0) > 0,
+        _ => false,
+    }
+}
+
+fn level_from_name_field(p: &Value, key: &str) -> Option<&'static str> {
+    p.get(key)
+        .and_then(|v| v.as_str())
+        .and_then(canonical_quality_level)
+}
+
+fn level_from_br_field(p: &Value, key: &str) -> Option<&'static str> {
+    let br = p.get(key).map(as_u64).unwrap_or(0);
+    (br > 0).then(|| quality_from_bitrate(br))
+}
+
+/// Privilege summary needed to compute honest per-track playable qualities.
+struct PrivilegeInfo {
+    /// Highest quality the track itself has (maxBrLevel / maxbr / flags).
+    track_max: Option<&'static str>,
+    /// Highest quality this account may play according to privilege (playMaxBrLevel / playMaxbr / flags).
+    play_max: Option<&'static str>,
+    /// Current play level for this account (plLevel / pl).
+    pl_level: Option<&'static str>,
+    pl_raw: u64,
+    fee: Option<i64>,
+    st: i64,
+    has_quality_info: bool,
+}
+
+fn parse_privilege(p: &Value) -> PrivilegeInfo {
+    let track_name = level_from_name_field(p, "maxBrLevel");
+    let track_br = level_from_br_field(p, "maxbr");
+    let play_name = level_from_name_field(p, "playMaxBrLevel");
+    let play_br = level_from_br_field(p, "playMaxbr");
+    let pl_raw = p.get("pl").map(as_u64).unwrap_or(0);
+    let pl_name = level_from_name_field(p, "plLevel")
+        .or_else(|| (pl_raw > 0).then(|| quality_from_bitrate(pl_raw)));
+    let dl_br = p.get("dl").map(as_u64).unwrap_or(0);
+    let fl_br = p.get("fl").map(as_u64).unwrap_or(0);
+
+    let mut flags_max: Option<&'static str> = None;
+    let mut has_flag = false;
+    for (key, level) in [
+        ("h", "exhigh"),
+        ("sq", "lossless"),
+        ("hr", "hires"),
+        ("m", "standard"),
+        ("l", "standard"),
+    ] {
+        if privilege_flag_present(p.get(key)) {
+            has_flag = true;
+            flags_max = higher_level(flags_max, Some(level));
+        }
+    }
+
+    // Download bitrates are only used as evidence that the track has at least these tiers;
+    // they never cap playback (dl/fl are usually lower than the playback level).
+    let dl_level = (dl_br > 0).then(|| quality_from_bitrate(dl_br));
+    let fl_level = (fl_br > 0).then(|| quality_from_bitrate(fl_br));
+
+    let track_max = higher_level(higher_level(track_name, track_br), flags_max);
+    let play_max = higher_level(play_name, play_br).or(flags_max);
+    let has_quality_info = track_max.is_some()
+        || play_max.is_some()
+        || pl_name.is_some()
+        || dl_level.is_some()
+        || fl_level.is_some()
+        || has_flag;
+
+    PrivilegeInfo {
+        track_max,
+        play_max,
+        pl_level: pl_name,
+        pl_raw,
+        fee: p.get("fee").map(as_i64),
+        st: p.get("st").map(as_i64).unwrap_or(0),
+        has_quality_info,
+    }
+}
+
+/// Compute the canonical descending list of qualities this account can actually play
+/// for a track. Never advertises a tier that the privilege data does not prove.
+pub fn playable_qualities_for(
+    privilege: Option<&Value>,
+    song_fee: i64,
+    tier: MembershipTier,
+) -> Vec<&'static str> {
+    let Some(p) = privilege else {
+        return vec!["standard"];
     };
-    let max_br = as_u64(p.get("maxbr").unwrap_or(&Value::Null));
-    let pl = as_u64(p.get("pl").unwrap_or(&Value::Null));
-    if pl > 0 && max_br == 0 {
-        return "超清母带".to_string();
+    let info = parse_privilege(p);
+    if !info.has_quality_info {
+        return vec!["standard"];
     }
-    if max_br >= 1_999_000 {
-        "超清母带".to_string()
-    } else if max_br >= 999_000 {
-        "Hi-Res".to_string()
-    } else if max_br >= 500_000 {
-        "无损 FLAC".to_string()
-    } else if max_br >= 320_000 {
-        "极高".to_string()
-    } else {
-        "标准".to_string()
+
+    let fee = info.fee.unwrap_or(song_fee);
+    let free_vip_only = matches!(fee, 1 | 4)
+        && tier == MembershipTier::Free
+        && info.pl_raw == 0
+        && info.play_max.is_none();
+    if info.st < 0 || free_vip_only {
+        // Clearly not playable at high tiers: keep only the conservative list-level floor.
+        return vec!["standard"];
     }
+
+    // cap index = the lowest (largest rank) among track max, privilege playback cap,
+    // current play level and the account tier cap.
+    let mut cap = quality_rank(tier.cap_level());
+    for level in [info.track_max, info.play_max, info.pl_level].into_iter().flatten() {
+        cap = cap.max(quality_rank(level));
+    }
+    QUALITY_LEVELS[cap..].to_vec()
 }
 
 fn legacy_artist_name(song: &Value) -> String {
@@ -146,7 +259,18 @@ fn map_artists(song: &Value) -> Vec<ArtistRef> {
     }
 }
 
+/// Map a raw song using the currently known account membership tier.
 pub fn map_track(song: &Value, privilege: Option<&Value>, liked: bool) -> Track {
+    map_track_with_tier(song, privilege, liked, account_membership())
+}
+
+/// Pure variant of [`map_track`] with an explicit membership tier (testable).
+pub fn map_track_with_tier(
+    song: &Value,
+    privilege: Option<&Value>,
+    liked: bool,
+    tier: MembershipTier,
+) -> Track {
     let artists = map_artists(song);
     let artist_name = if artists.is_empty() {
         legacy_artist_name(song)
@@ -195,7 +319,10 @@ pub fn map_track(song: &Value, privilege: Option<&Value>, liked: bool) -> Track 
         .or_else(|| song.get("duration"))
         .map(as_u64)
         .unwrap_or(0);
-    let fee = song.get("fee").map(as_i64).unwrap_or(0).max(0) as u32;
+    let song_fee_raw = song.get("fee").map(as_i64).unwrap_or(0);
+    let fee = song_fee_raw.max(0) as u32;
+    let playable = playable_qualities_for(privilege, song_fee_raw, tier);
+    let max_playable = playable.first().copied().unwrap_or("standard");
 
     Track {
         id: as_u64(song.get("id").unwrap_or(&Value::Null)),
@@ -207,7 +334,9 @@ pub fn map_track(song: &Value, privilege: Option<&Value>, liked: bool) -> Track 
         album_id,
         cover_url: cover,
         duration_ms,
-        quality_label: quality_from_privilege(privilege),
+        quality_label: quality_label(max_playable).to_string(),
+        playable_qualities: playable.iter().map(|q| q.to_string()).collect(),
+        max_playable_quality: Some(max_playable.to_string()),
         liked,
         fee,
     }
@@ -236,6 +365,7 @@ pub fn map_playlist(p: &Value) -> Playlist {
             .map(as_i64)
             .unwrap_or(0)
             .clamp(i32::MIN as i64, i32::MAX as i64) as i32,
+        update_time: p.get("updateTime").map(as_u64).unwrap_or(0),
     }
 }
 
@@ -248,6 +378,35 @@ fn ensure_ok(resp: &Value, context: &str) -> Result<(), String> {
             "{context} failed: code={code} msg={}",
             resp.get("message").and_then(|v| v.as_str()).unwrap_or("")
         ))
+    }
+}
+
+/// Strict variant of [`ensure_ok`]: a response without an integer `code` is a
+/// failure, never an implicit success. Used by playlist/song detail reads and
+/// (via [`validate_like_response`]) by red-heart writes.
+fn ensure_strict_ok(resp: &Value, context: &str) -> Result<(), String> {
+    match resp.get("code").and_then(|v| v.as_i64()) {
+        Some(200) => Ok(()),
+        Some(code) => Err(format!(
+            "{context} failed: code={code} msg={}",
+            resp.get("message")
+                .or_else(|| resp.get("msg"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+        )),
+        None => Err(format!(
+            "{context} failed: response missing integer code: {}",
+            truncate_json(resp, 160)
+        )),
+    }
+}
+
+fn truncate_json(v: &Value, max: usize) -> String {
+    let s = v.to_string();
+    if s.chars().count() <= max {
+        s
+    } else {
+        format!("{}…", s.chars().take(max).collect::<String>())
     }
 }
 
@@ -272,101 +431,309 @@ pub async fn user_playlists(client: &ApiClient, uid: u64) -> Result<Vec<Playlist
     Ok(list.iter().map(map_playlist).collect())
 }
 
-/// `/song/detail` — large playlists are fetched in sequential batches of 200 ids.
+/// Maximum number of ids sent to one `/v3/song/detail` request. NetEase caps
+/// playlist detail `tracks`, so large playlists must be assembled from the
+/// complete `trackIds` list in bounded batches (500 ids is safely under the
+/// server-side limit and avoids oversized encrypted payloads).
+const SONG_DETAIL_BATCH_SIZE: usize = 500;
+
+fn song_detail_c_param(chunk: &[u64]) -> Result<String, String> {
+    serde_json::to_string(
+        &chunk
+            .iter()
+            .map(|id| json!({"id": id}))
+            .collect::<Vec<_>>(),
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// Parse one `/v3/song/detail` response for `chunk`, returning tracks in the
+/// exact order of `chunk` (the server may return songs in any order). The
+/// `privileges` array is positional with respect to the response `songs`
+/// array, so each privilege is paired before reordering by requested id.
+fn parse_song_detail_batch_with_tier(
+    chunk: &[u64],
+    resp: &Value,
+    tier: MembershipTier,
+) -> Result<Vec<Track>, String> {
+    ensure_strict_ok(resp, "song/detail")?;
+    let songs = resp
+        .get("songs")
+        .and_then(|v| v.as_array())
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let privileges = resp
+        .get("privileges")
+        .and_then(|v| v.as_array())
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    // Prefer pairing by privilege.id when present (robust against the server
+    // returning `songs` and `privileges` in different orders); otherwise fall
+    // back to the documented positional pairing.
+    let mut privilege_by_id: std::collections::HashMap<u64, &Value> =
+        std::collections::HashMap::with_capacity(privileges.len());
+    for p in privileges {
+        if let Some(id) = p.get("id").map(as_u64).filter(|id| *id > 0) {
+            privilege_by_id.insert(id, p);
+        }
+    }
+    let mut by_id: std::collections::HashMap<u64, Track> =
+        std::collections::HashMap::with_capacity(songs.len());
+    for (i, song) in songs.iter().enumerate() {
+        let song_id = as_u64(song.get("id").unwrap_or(&Value::Null));
+        let privilege = privilege_by_id
+            .get(&song_id)
+            .copied()
+            .or_else(|| privileges.get(i));
+        let track = map_track_with_tier(song, privilege, false, tier);
+        if track.id > 0 {
+            by_id.entry(track.id).or_insert(track);
+        }
+    }
+    let mut out = Vec::with_capacity(chunk.len());
+    for id in chunk {
+        match by_id.get(id) {
+            Some(track) => out.push(track.clone()),
+            None => eprintln!("[music] song/detail response omitted track {id}"),
+        }
+    }
+    Ok(out)
+}
+
+fn parse_song_detail_batch(chunk: &[u64], resp: &Value) -> Result<Vec<Track>, String> {
+    parse_song_detail_batch_with_tier(chunk, resp, account_membership())
+}
+
+/// `/song/detail` — large playlists are fetched in sequential batches of at
+/// most 500 ids, each batch reordered to the requested id order.
 pub async fn song_detail(client: &ApiClient, ids: &[u64]) -> Result<Vec<Track>, String> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
     let mut all: Vec<Track> = Vec::with_capacity(ids.len());
-    for chunk in ids.chunks(200) {
-        let c = serde_json::to_string(
-            &chunk
-                .iter()
-                .map(|id| json!({"id": id}))
-                .collect::<Vec<_>>(),
-        )
-        .map_err(|e| e.to_string())?;
+    for chunk in ids.chunks(SONG_DETAIL_BATCH_SIZE) {
+        let c = song_detail_c_param(chunk)?;
         let resp = client
             .post_weapi("/weapi/v3/song/detail", json!({ "c": c }))
             .await?;
-        ensure_ok(&resp, "song/detail")?;
-        let songs = resp
-            .get("songs")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
-        let privileges = resp
-            .get("privileges")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
-        // Preserve requested order.
-        let mut mapped: Vec<Track> = songs
-            .iter()
-            .enumerate()
-            .map(|(i, s)| map_track(s, privileges.get(i), false))
-            .collect();
-        mapped.sort_by_key(|t| chunk.iter().position(|id| *id == t.id).unwrap_or(usize::MAX));
-        all.extend(mapped);
+        all.extend(parse_song_detail_batch(chunk, &resp)?);
     }
     Ok(all)
 }
 
-/// `/playlist/detail` + batched `/song/detail` by `trackIds`.
-pub async fn playlist_detail(client: &ApiClient, id: u64) -> Result<PlaylistDetail, String> {
-    let resp = client
-        .post_weapi(
-            "/weapi/v6/playlist/detail",
-            json!({ "id": id, "n": 100000, "s": 8 }),
-        )
-        .await?;
-    ensure_ok(&resp, "playlist/detail")?;
-    let p = resp
-        .get("playlist")
-        .ok_or_else(|| "playlist/detail response missing playlist".to_string())?;
-    let playlist = map_playlist(p);
-
-    let mut ids: Vec<u64> = p
-        .get("trackIds")
+/// Read the complete, ordered `playlist.trackIds` list from a
+/// `/v6/playlist/detail` payload. `tracks` may be truncated by the server and
+/// is never trusted as the source of truth when `trackIds` is present.
+fn extract_playlist_track_ids(p: &Value) -> Result<Vec<u64>, String> {
+    if let Some(arr) = p.get("trackIds").and_then(|v| v.as_array()) {
+        return Ok(arr
+            .iter()
+            .map(|item| as_u64(item.get("id").unwrap_or(item)))
+            .filter(|id| *id > 0)
+            .collect());
+    }
+    // Compatibility for tiny playlists whose payload has no `trackIds` at all.
+    let fallback: Vec<u64> = p
+        .get("tracks")
         .and_then(|v| v.as_array())
         .map(|arr| {
             arr.iter()
-                .map(|item| as_u64(item.get("id").unwrap_or(item)))
+                .map(|t| as_u64(t.get("id").unwrap_or(&Value::Null)))
                 .filter(|id| *id > 0)
                 .collect()
         })
         .unwrap_or_default();
-    if ids.is_empty() {
-        ids = p
-            .get("tracks")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .map(|t| as_u64(t.get("id").unwrap_or(&Value::Null)))
-                    .filter(|id| *id > 0)
-                    .collect()
-            })
-            .unwrap_or_default();
+    let expected = p.get("trackCount").map(as_u64).unwrap_or(0) as usize;
+    if expected > fallback.len() {
+        return Err(format!(
+            "playlist/detail missing trackIds: trackCount={expected} but only {} tracks were returned",
+            fallback.len()
+        ));
     }
-    let tracks = song_detail(client, &ids).await?;
-    Ok(PlaylistDetail { playlist, tracks })
+    Ok(fallback)
 }
 
-/// `/like` — like / unlike a track.
+/// Core of [`playlist_detail`], generic over the transport so the full
+/// >1000-track batching and ordering behavior can be unit-tested offline.
+async fn playlist_detail_with<F, Fut>(id: u64, mut fetch: F) -> Result<PlaylistDetail, String>
+where
+    F: FnMut(&'static str, Value) -> Fut,
+    Fut: std::future::Future<Output = Result<Value, String>>,
+{
+    let resp = fetch(
+        "/weapi/v6/playlist/detail",
+        json!({ "id": id, "n": 100000, "s": 8 }),
+    )
+    .await?;
+    ensure_strict_ok(&resp, "playlist/detail")?;
+    let p = resp
+        .get("playlist")
+        .ok_or_else(|| "playlist/detail response missing playlist".to_string())?;
+    let mut playlist = map_playlist(p);
+    let ids = extract_playlist_track_ids(p)?;
+    if ids.is_empty() {
+        playlist.track_count = 0;
+        return Ok(PlaylistDetail {
+            playlist,
+            tracks: Vec::new(),
+            from_cache: false,
+        });
+    }
+    let mut tracks: Vec<Track> = Vec::with_capacity(ids.len());
+    for chunk in ids.chunks(SONG_DETAIL_BATCH_SIZE) {
+        let c = song_detail_c_param(chunk)?;
+        let batch = fetch("/weapi/v3/song/detail", json!({ "c": c })).await?;
+        tracks.extend(parse_song_detail_batch(chunk, &batch)?);
+    }
+    // The official count comes from the complete trackIds list, never from a
+    // server-truncated `tracks` array (that is the classic "1000 首" bug).
+    playlist.track_count = ids.len() as u64;
+    Ok(PlaylistDetail {
+        playlist,
+        tracks,
+        from_cache: false,
+    })
+}
+
+/// `/playlist/detail` + batched `/song/detail` by the complete `trackIds`.
+pub async fn playlist_detail(client: &ApiClient, id: u64) -> Result<PlaylistDetail, String> {
+    playlist_detail_with(id, |path, params| async move {
+        client.post_weapi(path, params).await
+    })
+    .await
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LikeFailure {
+    code: Option<i64>,
+    message: String,
+}
+
+impl LikeFailure {
+    fn endpoint_missing(&self) -> bool {
+        matches!(self.code, Some(404))
+    }
+}
+
+impl std::fmt::Display for LikeFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// Parameters for the web client's current red-heart endpoint
+/// (`/weapi/song/like`). NetEase's web bundle sends every field as a string.
+fn like_song_params(track_id: u64, like: bool) -> Value {
+    json!({
+        "trackId": track_id.to_string(),
+        "like": if like { "true" } else { "false" },
+        "time": "3",
+    })
+}
+
+/// Legacy `/weapi/radio/like` parameters, kept only as a fallback when the
+/// current `/weapi/song/like` endpoint itself is missing (HTTP-level 404).
+fn like_radio_params(track_id: u64, like: bool) -> Value {
+    json!({
+        "alg": "itembased",
+        "trackId": track_id,
+        "like": like,
+        "time": 3,
+    })
+}
+
+/// Strictly validate a red-heart write response. Only an explicit integer
+/// `code == 200` (and not `data == false`) confirms that NetEase persisted the
+/// change. Missing codes and business errors are surfaced as real failures.
+fn validate_like_response(resp: &Value) -> Result<(), LikeFailure> {
+    let code_value = match resp.get("code") {
+        Some(v) => v,
+        None => {
+            return Err(LikeFailure {
+                code: None,
+                message: "网易云响应缺少 code，无法确认红心是否写入".to_string(),
+            })
+        }
+    };
+    let Some(code) = code_value.as_i64() else {
+        return Err(LikeFailure {
+            code: None,
+            message: format!("网易云响应 code 非整数：{code_value}"),
+        });
+    };
+    if code != 200 {
+        let msg = resp
+            .get("message")
+            .or_else(|| resp.get("msg"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        return Err(LikeFailure {
+            code: Some(code),
+            message: if msg.is_empty() {
+                format!("网易云返回 code={code}")
+            } else {
+                format!("网易云返回 code={code}：{msg}")
+            },
+        });
+    }
+    if resp.get("data").and_then(|v| v.as_bool()) == Some(false) {
+        return Err(LikeFailure {
+            code: Some(200),
+            message: "网易云返回 code=200 但 data=false，红心未确认".to_string(),
+        });
+    }
+    Ok(())
+}
+
+async fn like_track_with<F, Fut>(
+    track_id: u64,
+    like: bool,
+    mut post: F,
+) -> Result<bool, String>
+where
+    F: FnMut(&'static str, Value) -> Fut,
+    Fut: std::future::Future<Output = Result<Value, String>>,
+{
+    const PRIMARY: &str = "/weapi/song/like";
+    const FALLBACK: &str = "/weapi/radio/like";
+    let primary = match post(PRIMARY, like_song_params(track_id, like)).await {
+        Ok(resp) => validate_like_response(&resp),
+        Err(err) => Err(LikeFailure {
+            code: None,
+            message: err,
+        }),
+    };
+    match primary {
+        Ok(()) => Ok(like),
+        Err(err) if err.endpoint_missing() => {
+            let fallback = match post(FALLBACK, like_radio_params(track_id, like)).await {
+                Ok(resp) => validate_like_response(&resp),
+                Err(e) => Err(LikeFailure {
+                    code: None,
+                    message: e,
+                }),
+            };
+            match fallback {
+                Ok(()) => Ok(like),
+                Err(fb) => Err(format!(
+                    "红心同步失败（trackId={track_id}, like={like}）：{PRIMARY} -> {err}；备用 {FALLBACK} -> {fb}"
+                )),
+            }
+        }
+        Err(err) => Err(format!(
+            "红心同步失败（trackId={track_id}, like={like}）：{err}"
+        )),
+    }
+}
+
+/// `/song/like` — like / unlike a track. The web red-heart endpoint is used
+/// (the old `/radio/like` endpoint is private-FM legacy and its hearts can be
+/// silently revoked by NetEase). Success is only returned on strict code 200.
 pub async fn like_track(client: &ApiClient, track_id: u64, like: bool) -> Result<bool, String> {
-    let resp = client
-        .post_weapi(
-            "/weapi/radio/like",
-            json!({
-                "alg": "itembased",
-                "trackId": track_id,
-                "like": like,
-                "time": 3,
-            }),
-        )
-        .await?;
-    ensure_ok(&resp, "like")?;
-    Ok(like)
+    like_track_with(track_id, like, |path, params| async move {
+        client.post_weapi(path, params).await
+    })
+    .await
 }
 
 /// `/likelist`
@@ -410,10 +777,63 @@ pub async fn recommend_songs(client: &ApiClient) -> Result<Vec<Track>, String> {
         .collect())
 }
 
+/// Parse one entry of `/song/enhance/player/url(/v1)` into a [`TrackUrl`].
+///
+/// The actual level is always the server-reported one (canonicalized) when present;
+/// otherwise it is derived from the returned `br`, and only as a last resort from the
+/// candidate we requested. The requested level is never reported as the actual level
+/// unless the server gave us no better information. Returns `None` when the entry has
+/// no non-empty `url`.
+pub fn parse_url_item(
+    item: &Value,
+    id: u64,
+    candidate: &str,
+    requested: &str,
+) -> Option<TrackUrl> {
+    let url = item
+        .get("url")
+        .and_then(|u| u.as_str())
+        .filter(|u| !u.is_empty())?;
+    let br = as_u64(item.get("br").unwrap_or(&Value::Null)).min(u32::MAX as u64) as u32;
+    let level = item
+        .get("level")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .and_then(canonical_quality_level)
+        .or_else(|| (br > 0).then(|| quality_from_bitrate(br as u64)))
+        .unwrap_or_else(|| canonical_quality_level(candidate).unwrap_or("standard"));
+    let encode_type = item
+        .get("type")
+        .or_else(|| item.get("encodeType"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let item_id = as_u64(item.get("id").unwrap_or(&Value::Null));
+    Some(TrackUrl {
+        id: if item_id > 0 { item_id } else { id },
+        url: Some(https_url(url)),
+        level: level.to_string(),
+        br,
+        size: as_u64(item.get("size").unwrap_or(&Value::Null)),
+        md5: as_str(item.get("md5").unwrap_or(&Value::Null)),
+        fallback_from: if candidate != requested {
+            Some(requested.to_string())
+        } else {
+            None
+        },
+        encode_type,
+    })
+}
+
 /// `/song/url/v1` — request the preferred quality, automatically falling back
 /// (jymaster → hires → lossless → exhigh → standard) until a non-empty URL is returned.
+///
+/// Callers should pass a level already clamped to the track via
+/// [`resolve_request_level`] (or use [`song_url_v1_for_track`]).
 pub async fn song_url_v1(client: &ApiClient, id: u64, level: &str) -> Result<TrackUrl, String> {
-    let requested = level.trim().to_ascii_lowercase();
+    let requested = canonical_quality_level(level)
+        .map(str::to_string)
+        .unwrap_or_else(|| level.trim().to_ascii_lowercase());
     let levels = fallback_levels(&requested);
     let mut last_error: Option<String> = None;
 
@@ -423,7 +843,7 @@ pub async fn song_url_v1(client: &ApiClient, id: u64, level: &str) -> Result<Tra
         } else {
             "mp3"
         };
-        let resp = client
+        let resp = match client
             .post_weapi(
                 "/weapi/song/enhance/player/url/v1",
                 json!({
@@ -432,7 +852,15 @@ pub async fn song_url_v1(client: &ApiClient, id: u64, level: &str) -> Result<Tra
                     "encodeType": encode_type,
                 }),
             )
-            .await?;
+            .await
+        {
+            Ok(v) => v,
+            Err(err) => {
+                // A transport error on one tier must not abort the downgrade chain.
+                last_error = Some(err);
+                continue;
+            }
+        };
         if let Err(err) = ensure_ok(&resp, "song/url/v1") {
             last_error = Some(err);
             continue;
@@ -443,35 +871,8 @@ pub async fn song_url_v1(client: &ApiClient, id: u64, level: &str) -> Result<Tra
             .and_then(|arr| arr.first())
             .cloned()
             .unwrap_or(Value::Null);
-        let url = item
-            .get("url")
-            .and_then(|u| u.as_str())
-            .filter(|u| !u.is_empty())
-            .map(|u| u.to_string());
-        if let Some(url) = url {
-            let actual = item
-                .get("level")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| (*candidate).to_string());
-            return Ok(TrackUrl {
-                id: if as_u64(item.get("id").unwrap_or(&Value::Null)) > 0 {
-                    as_u64(item.get("id").unwrap_or(&Value::Null))
-                } else {
-                    id
-                },
-                url: Some(https_url(&url)),
-                level: actual,
-                br: as_u64(item.get("br").unwrap_or(&Value::Null)) as u32,
-                size: as_u64(item.get("size").unwrap_or(&Value::Null)),
-                md5: as_str(item.get("md5").unwrap_or(&Value::Null)),
-                fallback_from: if *candidate != requested {
-                    Some(requested.clone())
-                } else {
-                    None
-                },
-            });
+        if let Some(parsed) = parse_url_item(&item, id, candidate, &requested) {
+            return Ok(parsed);
         }
     }
 
@@ -507,28 +908,8 @@ pub async fn song_url_v1(client: &ApiClient, id: u64, level: &str) -> Result<Tra
             .and_then(|arr| arr.first())
             .cloned()
             .unwrap_or(Value::Null);
-        if let Some(url) = item
-            .get("url")
-            .and_then(|u| u.as_str())
-            .filter(|u| !u.is_empty())
-        {
-            return Ok(TrackUrl {
-                id: if as_u64(item.get("id").unwrap_or(&Value::Null)) > 0 {
-                    as_u64(item.get("id").unwrap_or(&Value::Null))
-                } else {
-                    id
-                },
-                url: Some(https_url(url)),
-                level: level_name.to_string(),
-                br: as_u64(item.get("br").unwrap_or(&Value::Null)) as u32,
-                size: as_u64(item.get("size").unwrap_or(&Value::Null)),
-                md5: as_str(item.get("md5").unwrap_or(&Value::Null)),
-                fallback_from: if level_name != requested {
-                    Some(requested.clone())
-                } else {
-                    None
-                },
-            });
+        if let Some(parsed) = parse_url_item(&item, id, level_name, &requested) {
+            return Ok(parsed);
         }
     }
 
@@ -543,7 +924,20 @@ pub async fn song_url_v1(client: &ApiClient, id: u64, level: &str) -> Result<Tra
         size: 0,
         md5: String::new(),
         fallback_from: None,
+        encode_type: None,
     })
+}
+
+/// Convenience wrapper for the playback layer: clamp `preferred` to what this track
+/// actually allows (never mutating the global preference), then fetch its stream info.
+pub async fn song_url_v1_for_track(
+    client: &ApiClient,
+    id: u64,
+    preferred: &str,
+    track: &Track,
+) -> Result<TrackUrl, String> {
+    let level = resolve_request_level(preferred, track);
+    song_url_v1(client, id, &level).await
 }
 
 /// Parsed NetEase lyric response together with raw translation/romanization tracks
@@ -1723,6 +2117,50 @@ pub fn track_quality_label(level: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Mutex, MutexGuard};
+
+    /// Serializes tests that exercise the process-wide account membership tier.
+    static TIER_LOCK: Mutex<()> = Mutex::new(());
+
+    struct TierScope {
+        _guard: MutexGuard<'static, ()>,
+    }
+
+    impl Drop for TierScope {
+        fn drop(&mut self) {
+            // Leave the process in the same state as a logged-out app.
+            set_account_membership(0, 0);
+        }
+    }
+
+    fn tier_scope(tier: MembershipTier) -> TierScope {
+        let guard = TIER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        match tier {
+            MembershipTier::Free => set_account_membership(0, 0),
+            MembershipTier::Vip => set_account_membership(11, 0),
+            MembershipTier::Svip => set_account_membership(11, 1),
+        }
+        TierScope { _guard: guard }
+    }
+
+    fn track_with_playable(playable: &[&str]) -> Track {
+        Track {
+            id: 1,
+            title: "t".into(),
+            artist: String::new(),
+            artist_id: 0,
+            artists: Vec::new(),
+            album: String::new(),
+            album_id: 0,
+            cover_url: String::new(),
+            duration_ms: 0,
+            quality_label: String::new(),
+            playable_qualities: playable.iter().map(|s| s.to_string()).collect(),
+            max_playable_quality: playable.first().map(|s| s.to_string()),
+            liked: false,
+            fee: 0,
+        }
+    }
 
     #[test]
     fn fallback_levels_descends_from_requested() {
@@ -1746,7 +2184,7 @@ mod tests {
             "fee": 1
         });
         let privilege = json!({"maxbr": 999000, "pl": 0});
-        let track = map_track(&raw, Some(&privilege), true);
+        let track = map_track_with_tier(&raw, Some(&privilege), true, MembershipTier::Svip);
         assert_eq!(track.id, 347230);
         assert_eq!(track.title, "La Vaguelette");
         assert_eq!(track.artist, "HOYO-MiX / Cécilia Cara");
@@ -1770,18 +2208,56 @@ mod tests {
         assert_eq!(track.album_id, 99);
         assert_eq!(track.cover_url, "https://p1.music.126.net/cover.jpg");
         assert_eq!(track.duration_ms, 222000);
-        assert_eq!(track.quality_label, "Hi-Res");
+        // 999_000 bps is lossless (FLAC), not Hi-Res; with Svip the track's own max applies.
+        assert_eq!(track.quality_label, "无损 FLAC");
+        assert_eq!(track.max_playable_quality.as_deref(), Some("lossless"));
+        assert_eq!(
+            track.playable_qualities,
+            vec!["lossless", "exhigh", "standard"]
+        );
         assert!(track.liked);
         assert_eq!(track.fee, 1);
     }
 
     #[test]
-    fn quality_label_thresholds() {
-        assert_eq!(quality_from_privilege(Some(&json!({"maxbr": 320000}))), "极高");
-        assert_eq!(quality_from_privilege(Some(&json!({"maxbr": 999000}))), "Hi-Res");
-        assert_eq!(quality_from_privilege(Some(&json!({"maxbr": 1999000}))), "超清母带");
-        assert_eq!(quality_from_privilege(Some(&json!({"maxbr": 128000}))), "标准");
-        assert_eq!(quality_from_privilege(None), "极高");
+    fn quality_bitrate_thresholds_and_labels() {
+        assert_eq!(quality_from_bitrate(4_000_000), "jymaster");
+        assert_eq!(quality_from_bitrate(1_999_000), "hires");
+        assert_eq!(quality_from_bitrate(1_500_000), "hires");
+        assert_eq!(quality_from_bitrate(999_000), "lossless");
+        assert_eq!(quality_from_bitrate(900_000), "lossless");
+        assert_eq!(quality_from_bitrate(320_000), "exhigh");
+        assert_eq!(quality_from_bitrate(300_000), "exhigh");
+        assert_eq!(quality_from_bitrate(128_000), "standard");
+        assert_eq!(quality_from_bitrate(0), "standard");
+
+        assert_eq!(quality_label("jymaster"), "超清母带");
+        assert_eq!(quality_label("hires"), "Hi-Res");
+        assert_eq!(quality_label("lossless"), "无损 FLAC");
+        assert_eq!(quality_label("exhigh"), "极高");
+        assert_eq!(quality_label("standard"), "标准");
+    }
+
+    #[test]
+    fn canonical_quality_levels_cover_aliases_and_chinese_labels() {
+        for raw in ["jymaster", "sky", "jyeffect", "超清母带", " JYMaster "] {
+            assert_eq!(canonical_quality_level(raw), Some("jymaster"), "{raw}");
+        }
+        for raw in ["hires", "hr", "hi-res", "Hi-Res", "高解析"] {
+            assert_eq!(canonical_quality_level(raw), Some("hires"), "{raw}");
+        }
+        for raw in ["lossless", "sq", "无损", "无损 FLAC", "无损flac"] {
+            assert_eq!(canonical_quality_level(raw), Some("lossless"), "{raw}");
+        }
+        for raw in ["exhigh", "h", "higher", "极高"] {
+            assert_eq!(canonical_quality_level(raw), Some("exhigh"), "{raw}");
+        }
+        for raw in ["standard", "m", "l", "128k", "标准"] {
+            assert_eq!(canonical_quality_level(raw), Some("standard"), "{raw}");
+        }
+        for raw in ["", "  ", "unknown", "320k", "flac-lossless"] {
+            assert_eq!(canonical_quality_level(raw), None, "{raw}");
+        }
     }
 
     #[test]
@@ -1974,6 +2450,7 @@ mod tests {
 
     #[test]
     fn maps_heart_mode_intelligence_list() {
+        let _tier = tier_scope(MembershipTier::Svip);
         let resp = json!({
             "code": 200,
             "data": [
@@ -2000,10 +2477,11 @@ mod tests {
         assert_eq!(tracks.len(), 2);
         assert_eq!(tracks[0].id, 101);
         assert_eq!(tracks[0].title, "Heart A");
-        assert_eq!(tracks[0].quality_label, "Hi-Res");
+        // maxbr 999_000 -> lossless; maxbr 1_999_000 -> hires (never 超清母带).
+        assert_eq!(tracks[0].quality_label, "无损 FLAC");
         assert_eq!(tracks[1].id, 102);
         assert_eq!(tracks[1].artist, "Neuvillette");
-        assert_eq!(tracks[1].quality_label, "超清母带");
+        assert_eq!(tracks[1].quality_label, "Hi-Res");
     }
 
     #[test]
@@ -2030,6 +2508,7 @@ mod tests {
 
     #[test]
     fn maps_cloudsearch_songs_artists_albums_playlists() {
+        let _tier = tier_scope(MembershipTier::Svip);
         let songs_resp = json!({
             "code": 200,
             "result": {
@@ -2044,7 +2523,7 @@ mod tests {
         assert_eq!(songs.kind, "song");
         assert_eq!(songs.song_count, 120);
         assert_eq!(songs.songs.len(), 1);
-        assert_eq!(songs.songs[0].quality_label, "Hi-Res");
+        assert_eq!(songs.songs[0].quality_label, "无损 FLAC");
         assert!(!songs.songs[0].liked);
 
         let artists_resp = json!({
@@ -2150,7 +2629,9 @@ mod tests {
         let top = json!({"code": 200, "songs": [{"id": 1, "name": "T", "ar": [], "al": {}}], "privileges": [{"maxbr": 500000}]});
         let songs = songs_with_privileges(&top, &top);
         assert_eq!(songs.len(), 1);
-        assert_eq!(songs[0].quality_label, "无损 FLAC");
+        // 500_000 bps is below the 900_000 lossless threshold -> exhigh ("极高").
+        assert_eq!(songs[0].quality_label, "极高");
+        assert_eq!(songs[0].max_playable_quality.as_deref(), Some("exhigh"));
 
         let page_resp = json!({
             "songs": [{"id": 5, "name": "S", "ar": [{"id": 1, "name": "A"}], "al": {"id": 2, "name": "B"}}],
@@ -2180,6 +2661,7 @@ mod tests {
 
     #[test]
     fn maps_album_detail_fields_and_complete_tracks() {
+        let _tier = tier_scope(MembershipTier::Svip);
         let resp = json!({
             "code": 200,
             "album": {
@@ -2232,7 +2714,7 @@ mod tests {
         assert_eq!(first.artists.len(), 2);
         assert_eq!(first.artists[1], ArtistRef { id: 12, name: "Cécilia Cara".to_string() });
         assert_eq!(first.artist, "HOYO-MiX / Cécilia Cara");
-        assert_eq!(first.quality_label, "Hi-Res");
+        assert_eq!(first.quality_label, "无损 FLAC");
         let second = &detail.tracks[1];
         assert_eq!(second.album, "Fontaine OST");
         assert_eq!(second.album_id, 4001);
@@ -2330,6 +2812,7 @@ mod tests {
 
     #[test]
     fn maps_cloud_recent_songs_and_user_play_record() {
+        let _tier = tier_scope(MembershipTier::Svip);
         let mut liked = HashSet::new();
         liked.insert(101);
 
@@ -2369,7 +2852,7 @@ mod tests {
         assert_eq!(recent[0].track.id, 101);
         assert_eq!(recent[0].played_at_ms, 1735503600000);
         assert!(recent[0].track.liked);
-        assert_eq!(recent[0].track.quality_label, "Hi-Res");
+        assert_eq!(recent[0].track.quality_label, "无损 FLAC");
         assert_eq!(recent[0].source, "cloud");
         assert_eq!(recent[1].track.id, 102);
 
@@ -2492,6 +2975,8 @@ mod tests {
             cover_url: String::new(),
             duration_ms: 0,
             quality_label: String::new(),
+            playable_qualities: Vec::new(),
+            max_playable_quality: None,
             liked: false,
             fee: 0,
         });
@@ -2506,5 +2991,689 @@ mod tests {
         res.playlists.push(Default::default());
         assert!(!search_result_is_empty(&res, "album"));
         assert!(!search_result_is_empty(&res, "playlist"));
+    }
+
+    // ---------------- honest quality-tier tests ----------------
+
+    #[test]
+    fn membership_tier_from_vip_and_cap_levels() {
+        assert_eq!(MembershipTier::from_vip(0, 0), MembershipTier::Free);
+        assert_eq!(MembershipTier::from_vip(-1, 5), MembershipTier::Free);
+        assert_eq!(MembershipTier::from_vip(11, 0), MembershipTier::Vip);
+        assert_eq!(MembershipTier::from_vip(1, 0), MembershipTier::Vip);
+        assert_eq!(MembershipTier::from_vip(11, 1), MembershipTier::Svip);
+        assert_eq!(MembershipTier::from_vip(1, 3), MembershipTier::Svip);
+        assert_eq!(MembershipTier::Free.cap_level(), "exhigh");
+        assert_eq!(MembershipTier::Vip.cap_level(), "hires");
+        assert_eq!(MembershipTier::Svip.cap_level(), "jymaster");
+    }
+
+    #[test]
+    fn jymaster_track_is_clamped_by_membership_tier() {
+        let raw = json!({"id": 1, "name": "Master", "fee": 0});
+        let privilege = json!({
+            "maxBrLevel": "jymaster",
+            "playMaxBrLevel": "jymaster",
+            "plLevel": "jymaster",
+            "maxbr": 4_000_000,
+            "playMaxbr": 4_000_000,
+            "pl": 4_000_000,
+            "fee": 0,
+            "st": 0,
+            "payed": 0
+        });
+
+        let free = map_track_with_tier(&raw, Some(&privilege), false, MembershipTier::Free);
+        assert_eq!(free.max_playable_quality.as_deref(), Some("exhigh"));
+        assert_eq!(free.playable_qualities, vec!["exhigh", "standard"]);
+        assert_eq!(free.quality_label, "极高");
+
+        let vip = map_track_with_tier(&raw, Some(&privilege), false, MembershipTier::Vip);
+        assert_eq!(vip.max_playable_quality.as_deref(), Some("hires"));
+        assert_eq!(
+            vip.playable_qualities,
+            vec!["hires", "lossless", "exhigh", "standard"]
+        );
+        assert_eq!(vip.quality_label, "Hi-Res");
+
+        let svip = map_track_with_tier(&raw, Some(&privilege), false, MembershipTier::Svip);
+        assert_eq!(svip.max_playable_quality.as_deref(), Some("jymaster"));
+        assert_eq!(
+            svip.playable_qualities,
+            vec!["jymaster", "hires", "lossless", "exhigh", "standard"]
+        );
+        assert_eq!(svip.quality_label, "超清母带");
+    }
+
+    #[test]
+    fn privilege_play_caps_override_membership_tier() {
+        let raw = json!({"id": 2, "name": "Capped", "fee": 0});
+
+        // playMaxBrLevel limits what the account may play on this track.
+        let p_play = json!({
+            "maxBrLevel": "jymaster",
+            "playMaxBrLevel": "lossless",
+            "plLevel": "jymaster"
+        });
+        let t = map_track_with_tier(&raw, Some(&p_play), false, MembershipTier::Svip);
+        assert_eq!(t.max_playable_quality.as_deref(), Some("lossless"));
+        assert_eq!(t.playable_qualities, vec!["lossless", "exhigh", "standard"]);
+        assert_eq!(t.quality_label, "无损 FLAC");
+
+        // plLevel further limits playback below playMaxBrLevel.
+        let p_pl = json!({
+            "maxBrLevel": "jymaster",
+            "playMaxBrLevel": "jymaster",
+            "plLevel": "exhigh"
+        });
+        let t = map_track_with_tier(&raw, Some(&p_pl), false, MembershipTier::Svip);
+        assert_eq!(t.max_playable_quality.as_deref(), Some("exhigh"));
+        assert_eq!(t.playable_qualities, vec!["exhigh", "standard"]);
+        assert_eq!(t.quality_label, "极高");
+
+        // The track's own max caps what an Svip account can get.
+        let p_track = json!({
+            "maxBrLevel": "lossless",
+            "playMaxBrLevel": "jymaster",
+            "plLevel": "jymaster"
+        });
+        let t = map_track_with_tier(&raw, Some(&p_track), false, MembershipTier::Svip);
+        assert_eq!(t.max_playable_quality.as_deref(), Some("lossless"));
+
+        // Bitrate-only privileges follow the same thresholds (1_999_000 is hires).
+        let p_br = json!({"maxbr": 1_999_000, "playMaxbr": 1_999_000, "pl": 1_999_000});
+        let t = map_track_with_tier(&raw, Some(&p_br), false, MembershipTier::Svip);
+        assert_eq!(t.max_playable_quality.as_deref(), Some("hires"));
+        assert_eq!(t.quality_label, "Hi-Res");
+        assert_ne!(t.quality_label, "超清母带");
+    }
+
+    #[test]
+    fn standard_only_and_exhigh_only_tracks_never_advertise_higher_tiers() {
+        let raw = json!({"id": 3, "name": "Old", "fee": 0});
+        let p_std = json!({
+            "maxBrLevel": "standard",
+            "maxbr": 128_000,
+            "playMaxBrLevel": "standard",
+            "plLevel": "standard"
+        });
+        let t = map_track_with_tier(&raw, Some(&p_std), false, MembershipTier::Svip);
+        assert_eq!(t.playable_qualities, vec!["standard"]);
+        assert_eq!(t.max_playable_quality.as_deref(), Some("standard"));
+        assert_eq!(t.quality_label, "标准");
+
+        let p_ex = json!({
+            "maxBrLevel": "exhigh",
+            "maxbr": 320_000,
+            "playMaxBrLevel": "exhigh",
+            "plLevel": "exhigh"
+        });
+        let t = map_track_with_tier(&raw, Some(&p_ex), false, MembershipTier::Svip);
+        assert_eq!(t.playable_qualities, vec!["exhigh", "standard"]);
+        assert_eq!(t.max_playable_quality.as_deref(), Some("exhigh"));
+        assert_eq!(t.quality_label, "极高");
+        assert!(!t
+            .playable_qualities
+            .iter()
+            .any(|q| matches!(q.as_str(), "jymaster" | "hires" | "lossless")));
+        assert!(!t.quality_label.contains("无损"));
+        assert!(!t.quality_label.contains("Hi-Res"));
+        assert!(!t.quality_label.contains("母带"));
+    }
+
+    #[test]
+    fn missing_or_uninformative_privilege_is_conservative_standard() {
+        let raw = json!({"id": 4, "name": "Unknown", "fee": 0});
+        for tier in [MembershipTier::Free, MembershipTier::Vip, MembershipTier::Svip] {
+            let t = map_track_with_tier(&raw, None, false, tier);
+            assert_eq!(t.playable_qualities, vec!["standard"], "{tier:?}");
+            assert_eq!(t.max_playable_quality.as_deref(), Some("standard"));
+            assert_eq!(t.quality_label, "标准");
+        }
+        // Privilege with only fee/st and no quality information at all.
+        let t = map_track_with_tier(
+            &raw,
+            Some(&json!({"fee": 0, "st": 0, "payed": 0})),
+            false,
+            MembershipTier::Svip,
+        );
+        assert_eq!(t.playable_qualities, vec!["standard"]);
+        assert_eq!(t.max_playable_quality.as_deref(), Some("standard"));
+        assert_eq!(t.quality_label, "标准");
+    }
+
+    #[test]
+    fn highest_tier_labels_follow_canonical_levels() {
+        let raw = json!({"id": 5, "name": "Labels", "fee": 0});
+        let cases = [
+            (json!({"maxBrLevel": "lossless"}), "lossless", "无损 FLAC"),
+            (json!({"maxBrLevel": "hires"}), "hires", "Hi-Res"),
+            (json!({"maxBrLevel": "jymaster"}), "jymaster", "超清母带"),
+            (json!({"maxBrLevel": "sky"}), "jymaster", "超清母带"),
+            (json!({"maxBrLevel": "sq"}), "lossless", "无损 FLAC"),
+            (json!({"maxBrLevel": "hr"}), "hires", "Hi-Res"),
+            (json!({"maxbr": 999_000}), "lossless", "无损 FLAC"),
+            (json!({"maxbr": 1_999_000}), "hires", "Hi-Res"),
+            (json!({"maxbr": 4_000_000}), "jymaster", "超清母带"),
+        ];
+        for (privilege, expected_level, expected_label) in cases {
+            let t = map_track_with_tier(&raw, Some(&privilege), false, MembershipTier::Svip);
+            assert_eq!(t.max_playable_quality.as_deref(), Some(expected_level), "{privilege}");
+            assert_eq!(t.quality_label, expected_label, "{privilege}");
+            assert_eq!(
+                t.playable_qualities.first().map(String::as_str),
+                Some(expected_level),
+                "{privilege}"
+            );
+        }
+        // Legacy mislabels: these must never be reported as 超清母带.
+        let lossless = map_track_with_tier(&raw, Some(&json!({"maxbr": 999_000})), false, MembershipTier::Svip);
+        assert_ne!(lossless.quality_label, "超清母带");
+        let hires = map_track_with_tier(&raw, Some(&json!({"maxbr": 1_999_000})), false, MembershipTier::Svip);
+        assert_eq!(hires.quality_label, "Hi-Res");
+        assert_ne!(hires.quality_label, "超清母带");
+    }
+
+    #[test]
+    fn privilege_flags_are_accepted_as_tier_evidence() {
+        let raw = json!({"id": 6, "name": "Flags", "fee": 0});
+        let t = map_track_with_tier(
+            &raw,
+            Some(&json!({"sq": 999000, "h": true, "m": 128000})),
+            false,
+            MembershipTier::Svip,
+        );
+        assert_eq!(t.max_playable_quality.as_deref(), Some("lossless"));
+        assert_eq!(t.quality_label, "无损 FLAC");
+
+        let t = map_track_with_tier(
+            &raw,
+            Some(&json!({"hr": 1_999_000, "h": 320000})),
+            false,
+            MembershipTier::Svip,
+        );
+        assert_eq!(t.max_playable_quality.as_deref(), Some("hires"));
+        assert_eq!(t.quality_label, "Hi-Res");
+
+        // m/l alone only prove standard.
+        let t = map_track_with_tier(
+            &raw,
+            Some(&json!({"m": true, "l": 128000})),
+            false,
+            MembershipTier::Svip,
+        );
+        assert_eq!(t.max_playable_quality.as_deref(), Some("standard"));
+        assert_eq!(t.quality_label, "标准");
+        // Explicit false/0/absent flags prove nothing -> conservative standard.
+        let t = map_track_with_tier(
+            &raw,
+            Some(&json!({"sq": false, "hr": 0, "h": null})),
+            false,
+            MembershipTier::Svip,
+        );
+        assert_eq!(t.playable_qualities, vec!["standard"]);
+    }
+
+    #[test]
+    fn unplayable_tracks_only_expose_conservative_standard() {
+        let raw = json!({"id": 7, "name": "Vip Only", "fee": 1});
+        // st < 0 marks the track as unavailable.
+        let p_st = json!({
+            "maxBrLevel": "jymaster",
+            "playMaxBrLevel": "jymaster",
+            "plLevel": "jymaster",
+            "st": -200
+        });
+        let t = map_track_with_tier(&raw, Some(&p_st), false, MembershipTier::Svip);
+        assert_eq!(t.playable_qualities, vec!["standard"]);
+        assert_eq!(t.max_playable_quality.as_deref(), Some("standard"));
+        assert_eq!(t.quality_label, "标准");
+
+        // Free account, VIP-only fee, pl == 0 and no playMaxBrLevel -> not playable.
+        let p_free = json!({"maxBrLevel": "jymaster", "maxbr": 4_000_000, "fee": 1, "st": 0, "pl": 0});
+        let t = map_track_with_tier(&raw, Some(&p_free), false, MembershipTier::Free);
+        assert_eq!(t.playable_qualities, vec!["standard"]);
+        assert_eq!(t.quality_label, "标准");
+
+        // Same privilege for Vip: pl > 0 and playMaxBrLevel present -> real cap applies.
+        let p_vip = json!({
+            "maxBrLevel": "jymaster",
+            "playMaxBrLevel": "jymaster",
+            "pl": 999_000,
+            "fee": 1
+        });
+        let t = map_track_with_tier(&raw, Some(&p_vip), false, MembershipTier::Vip);
+        assert_eq!(t.max_playable_quality.as_deref(), Some("lossless"));
+        assert_eq!(t.playable_qualities, vec!["lossless", "exhigh", "standard"]);
+    }
+
+    #[test]
+    fn map_track_uses_global_account_membership() {
+        let raw = json!({"id": 8, "name": "Global", "fee": 0});
+        let p = json!({
+            "maxBrLevel": "jymaster",
+            "playMaxBrLevel": "jymaster",
+            "plLevel": "jymaster"
+        });
+        {
+            let _tier = tier_scope(MembershipTier::Free);
+            assert_eq!(account_membership(), MembershipTier::Free);
+            let t = map_track(&raw, Some(&p), false);
+            assert_eq!(t.max_playable_quality.as_deref(), Some("exhigh"));
+        }
+        {
+            let _tier = tier_scope(MembershipTier::Vip);
+            assert_eq!(account_membership(), MembershipTier::Vip);
+            let t = map_track(&raw, Some(&p), false);
+            assert_eq!(t.max_playable_quality.as_deref(), Some("hires"));
+        }
+        {
+            let _tier = tier_scope(MembershipTier::Svip);
+            assert_eq!(account_membership(), MembershipTier::Svip);
+            let t = map_track(&raw, Some(&p), false);
+            assert_eq!(t.max_playable_quality.as_deref(), Some("jymaster"));
+            assert_eq!(t.quality_label, "超清母带");
+        }
+    }
+
+    #[test]
+    fn resolve_request_level_clamps_preference_without_mutating_inputs() {
+        let limited = track_with_playable(&["exhigh", "standard"]);
+        let snapshot = limited.clone();
+        assert_eq!(resolve_request_level("jymaster", &limited), "exhigh");
+        assert_eq!(resolve_request_level("hires", &limited), "exhigh");
+        assert_eq!(resolve_request_level("lossless", &limited), "exhigh");
+        assert_eq!(resolve_request_level("exhigh", &limited), "exhigh");
+        assert_eq!(resolve_request_level("standard", &limited), "standard");
+        // Pure: the track and the preferred string are untouched.
+        assert_eq!(limited, snapshot);
+        let preferred = String::from("jymaster");
+        let _ = resolve_request_level(&preferred, &limited);
+        assert_eq!(preferred, "jymaster");
+
+        let full = track_with_playable(&["jymaster", "hires", "lossless", "exhigh", "standard"]);
+        assert_eq!(resolve_request_level("jymaster", &full), "jymaster");
+        assert_eq!(resolve_request_level("超清母带", &full), "jymaster");
+        assert_eq!(resolve_request_level("hires", &full), "hires");
+        assert_eq!(resolve_request_level("lossless", &full), "lossless");
+        assert_eq!(resolve_request_level("exhigh", &full), "exhigh");
+        // Preference lower than the track max must win.
+        assert_eq!(resolve_request_level("standard", &full), "standard");
+
+        let lossless_max = track_with_playable(&["lossless", "exhigh", "standard"]);
+        assert_eq!(resolve_request_level("jymaster", &lossless_max), "lossless");
+
+        // Empty playable list (old cached data) -> canonical preferred, no guessing.
+        let unknown = track_with_playable(&[]);
+        assert_eq!(resolve_request_level("jymaster", &unknown), "jymaster");
+        assert_eq!(resolve_request_level("sky", &unknown), "jymaster");
+        assert_eq!(resolve_request_level("lossless", &unknown), "lossless");
+        assert_eq!(resolve_request_level("garbage", &unknown), "standard");
+        assert_eq!(resolve_request_level("", &unknown), "standard");
+    }
+
+    #[test]
+    fn highest_playable_level_reads_real_track_cap() {
+        assert_eq!(highest_playable_level(&track_with_playable(&["exhigh", "standard"])), Some("exhigh"));
+        assert_eq!(
+            highest_playable_level(&track_with_playable(&["jymaster", "hires", "lossless", "exhigh", "standard"])),
+            Some("jymaster")
+        );
+        assert_eq!(highest_playable_level(&track_with_playable(&["standard"])), Some("standard"));
+        assert_eq!(highest_playable_level(&track_with_playable(&[])), None);
+
+        let raw = json!({"id": 9, "name": "Real", "fee": 0});
+        let p = json!({"maxBrLevel": "lossless", "playMaxBrLevel": "hires", "plLevel": "exhigh"});
+        let t = map_track_with_tier(&raw, Some(&p), false, MembershipTier::Svip);
+        assert_eq!(highest_playable_level(&t), Some("exhigh"));
+    }
+
+    #[test]
+    fn parse_url_item_reports_actual_server_level_and_encoding() {
+        let item = json!({
+            "id": 77,
+            "url": "http://m7.music.126.net/a.mp3",
+            "level": "standard",
+            "br": 128000,
+            "type": "mp3",
+            "size": 4096,
+            "md5": "abc"
+        });
+        let parsed = parse_url_item(&item, 5, "lossless", "lossless").unwrap();
+        assert_eq!(parsed.id, 77);
+        assert_eq!(parsed.url.as_deref(), Some("https://m7.music.126.net/a.mp3"));
+        assert_eq!(parsed.level, "standard");
+        assert_eq!(parsed.encode_type.as_deref(), Some("mp3"));
+        assert_eq!(parsed.br, 128000);
+        assert_eq!(parsed.size, 4096);
+        assert_eq!(parsed.md5, "abc");
+        assert_eq!(parsed.fallback_from, None);
+
+        let flac = json!({
+            "id": 77,
+            "url": "https://x/a.flac",
+            "level": "lossless",
+            "br": 999000,
+            "type": "FLAC"
+        });
+        let parsed = parse_url_item(&flac, 5, "lossless", "jymaster").unwrap();
+        assert_eq!(parsed.level, "lossless");
+        assert_eq!(parsed.encode_type.as_deref(), Some("flac"));
+        assert_eq!(parsed.fallback_from.as_deref(), Some("jymaster"));
+
+        // camelCase encodeType is accepted too.
+        let camel = json!({
+            "url": "https://x/a.flac",
+            "level": "hires",
+            "br": 1999000,
+            "encodeType": "flac"
+        });
+        let parsed = parse_url_item(&camel, 5, "hires", "hires").unwrap();
+        assert_eq!(parsed.level, "hires");
+        assert_eq!(parsed.encode_type.as_deref(), Some("flac"));
+        assert_eq!(parsed.id, 5);
+
+        // Server downgraded below the request: report the server level, not `candidate`.
+        let downgraded = json!({
+            "url": "https://x/a.mp3",
+            "level": "standard",
+            "br": 128000,
+            "type": "mp3"
+        });
+        let parsed = parse_url_item(&downgraded, 5, "hires", "hires").unwrap();
+        assert_eq!(parsed.level, "standard");
+        assert_eq!(parsed.encode_type.as_deref(), Some("mp3"));
+    }
+
+    #[test]
+    fn parse_url_item_derives_level_from_br_and_handles_missing_url() {
+        let no_level = json!({"url": "https://x/a.flac", "br": 1999000, "type": "flac"});
+        let parsed = parse_url_item(&no_level, 9, "jymaster", "jymaster").unwrap();
+        assert_eq!(parsed.level, "hires");
+        assert_eq!(parsed.encode_type.as_deref(), Some("flac"));
+
+        let lossless_br = json!({"url": "https://x/a.flac", "br": 999000, "type": "flac"});
+        assert_eq!(
+            parse_url_item(&lossless_br, 9, "hires", "hires").unwrap().level,
+            "lossless"
+        );
+        let master_br = json!({"url": "https://x/a.flac", "br": 4000000, "type": "flac"});
+        assert_eq!(
+            parse_url_item(&master_br, 9, "jymaster", "jymaster").unwrap().level,
+            "jymaster"
+        );
+
+        // Unrecognized level text + no br -> normalized candidate is the last resort.
+        let unknown = json!({"url": "https://x/a.mp3", "level": "weird", "br": 0, "type": "mp3"});
+        let parsed = parse_url_item(&unknown, 9, "exhigh", "jymaster").unwrap();
+        assert_eq!(parsed.level, "exhigh");
+        assert_eq!(parsed.encode_type.as_deref(), Some("mp3"));
+        assert_eq!(parsed.fallback_from.as_deref(), Some("jymaster"));
+
+        // No url -> None (caller keeps the placeholder structure with encode_type None).
+        assert!(parse_url_item(
+            &json!({"id": 1, "url": "", "level": "standard", "br": 128000, "type": "mp3"}),
+            1,
+            "standard",
+            "standard"
+        )
+        .is_none());
+        assert!(parse_url_item(
+            &json!({"id": 1, "br": 128000, "type": "mp3"}),
+            1,
+            "standard",
+            "standard"
+        )
+        .is_none());
+        assert!(parse_url_item(&Value::Null, 1, "standard", "standard").is_none());
+    }
+
+    #[test]
+    fn parse_song_detail_batch_keeps_requested_order_and_pairs_privileges() {
+        let _scope = tier_scope(MembershipTier::Svip);
+        // Response order differs from the requested chunk; privileges are
+        // positional with the response songs and must follow their own song.
+        let chunk = [103u64, 101, 102];
+        let resp = json!({
+            "code": 200,
+            "songs": [
+                {"id": 101, "name": "exhigh-only", "ar": [], "al": {}, "dt": 1000, "fee": 0},
+                {"id": 102, "name": "lossless", "ar": [], "al": {}, "dt": 1000, "fee": 0},
+                {"id": 103, "name": "master", "ar": [], "al": {}, "dt": 1000, "fee": 0}
+            ],
+            "privileges": [
+                {"maxbr": 320000},
+                {"maxbr": 999000},
+                {"maxbr": 4000000}
+            ]
+        });
+        let tracks = parse_song_detail_batch_with_tier(&chunk, &resp, MembershipTier::Svip)
+            .expect("batch should parse");
+        assert_eq!(
+            tracks.iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![103, 101, 102]
+        );
+        assert_eq!(tracks[0].quality_label, "超清母带");
+        assert_eq!(tracks[1].quality_label, "极高");
+        assert_eq!(tracks[2].quality_label, "无损 FLAC");
+
+        // Missing ids in a response are skipped, never fabricated or reordered.
+        let partial = json!({
+            "code": 200,
+            "songs": [{"id": 101, "name": "only-one", "ar": [], "al": {}}],
+            "privileges": [{"maxbr": 320000}]
+        });
+        let tracks =
+            parse_song_detail_batch_with_tier(&[999, 101], &partial, MembershipTier::Svip)
+                .unwrap();
+        assert_eq!(tracks.iter().map(|t| t.id).collect::<Vec<_>>(), vec![101]);
+    }
+
+    #[test]
+    fn extract_playlist_track_ids_keeps_all_1005_and_ignores_truncated_tracks() {
+        let ordered: Vec<u64> = (0..1005u64).map(|i| 900_000 + ((i * 37) % 1005)).collect();
+        let payload = json!({
+            "id": 500,
+            "name": "我喜欢的音乐",
+            "trackCount": 1005,
+            "updateTime": 12345,
+            "trackIds": ordered
+                .iter()
+                .map(|id| json!({"id": id, "v": 1}))
+                .collect::<Vec<_>>(),
+            // Server-side truncated `tracks`: only the first 1000, old order.
+            "tracks": ordered
+                .iter()
+                .take(1000)
+                .map(|id| json!({"id": id}))
+                .collect::<Vec<_>>()
+        });
+        let ids = extract_playlist_track_ids(&payload).unwrap();
+        assert_eq!(ids.len(), 1005);
+        assert_eq!(ids, ordered);
+        let playlist = map_playlist(&payload);
+        assert_eq!(playlist.track_count, 1005);
+        assert_eq!(playlist.update_time, 12345);
+
+        // No trackIds + a truncated tracks array must not be silently accepted.
+        let truncated = json!({"trackCount": 1005, "tracks": [{"id": 1}]});
+        assert!(extract_playlist_track_ids(&truncated).is_err());
+    }
+
+    #[tokio::test]
+    async fn playlist_detail_fetches_1005_tracks_in_batches_and_preserves_track_ids_order() {
+        let total = 1005u64;
+        // A permutation of 1005 unique ids (gcd(37, 1005) == 1).
+        let ordered: Vec<u64> = (0..total).map(|i| 900_000 + ((i * 37) % total)).collect();
+        let batch_sizes: std::cell::RefCell<Vec<usize>> = std::cell::RefCell::new(Vec::new());
+        let detail_resp = json!({
+            "code": 200,
+            "playlist": {
+                "id": 500,
+                "name": "我喜欢的音乐",
+                "trackCount": 1005,
+                "updateTime": 777,
+                "specialType": 5,
+                "creator": {"nickname": "Furina"},
+                "trackIds": ordered.iter().map(|id| json!({"id": id})).collect::<Vec<_>>(),
+                // Only 1000 truncated tracks are returned in the detail response.
+                "tracks": ordered.iter().take(1000).map(|id| json!({"id": id, "name": "old"})).collect::<Vec<_>>()
+            }
+        });
+        let detail = playlist_detail_with(500, |path, params| {
+            let resp = if path == "/weapi/v6/playlist/detail" {
+                assert_eq!(params.get("id").and_then(|v| v.as_u64()), Some(500));
+                detail_resp.clone()
+            } else {
+                assert_eq!(path, "/weapi/v3/song/detail");
+                let c = params
+                    .get("c")
+                    .and_then(|v| v.as_str())
+                    .expect("song/detail must carry c");
+                let wanted: Vec<Value> = serde_json::from_str(c).unwrap();
+                let ids: Vec<u64> = wanted
+                    .iter()
+                    .map(|it| it.get("id").and_then(|v| v.as_u64()).unwrap())
+                    .collect();
+                batch_sizes.borrow_mut().push(ids.len());
+                // Respond in reverse order; the parser must restore `trackIds`
+                // order and keep privileges aligned with each song.
+                let mut songs = Vec::new();
+                let mut privileges = Vec::new();
+                for id in ids.iter().rev() {
+                    songs.push(json!({
+                        "id": id,
+                        "name": format!("song-{id}"),
+                        "ar": [],
+                        "al": {},
+                        "dt": 1000,
+                        "fee": 0
+                    }));
+                    privileges.push(json!({"maxbr": 999000}));
+                }
+                json!({"code": 200, "songs": songs, "privileges": privileges})
+            };
+            async move { Ok::<Value, String>(resp) }
+        })
+        .await
+        .expect("playlist detail should assemble all 1005 tracks");
+
+        assert_eq!(batch_sizes.into_inner(), vec![500, 500, 5]);
+        assert_eq!(detail.tracks.len(), 1005);
+        assert_eq!(
+            detail.tracks.iter().map(|t| t.id).collect::<Vec<_>>(),
+            ordered
+        );
+        assert_eq!(detail.playlist.track_count, 1005);
+        assert_eq!(detail.playlist.update_time, 777);
+        assert_eq!(detail.playlist.special_type, 5);
+        assert!(!detail.from_cache);
+    }
+
+    #[tokio::test]
+    async fn like_uses_web_song_like_string_params_and_strict_code_200() {
+        let calls: std::cell::RefCell<Vec<(String, Value)>> =
+            std::cell::RefCell::new(Vec::new());
+        let result = like_track_with(3408803371, true, |path, params| {
+            calls.borrow_mut().push((path.to_string(), params));
+            async move { Ok::<Value, String>(json!({"code": 200, "data": true})) }
+        })
+        .await;
+        assert_eq!(result.unwrap(), true);
+        let calls = calls.into_inner();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "/weapi/song/like");
+        assert_eq!(
+            calls[0].1,
+            json!({"trackId": "3408803371", "like": "true", "time": "3"})
+        );
+
+        let calls: std::cell::RefCell<Vec<(String, Value)>> =
+            std::cell::RefCell::new(Vec::new());
+        let result = like_track_with(42, false, |path, params| {
+            calls.borrow_mut().push((path.to_string(), params));
+            async move { Ok::<Value, String>(json!({"code": 200})) }
+        })
+        .await;
+        assert_eq!(result.unwrap(), false);
+        let calls = calls.into_inner();
+        assert_eq!(calls[0].0, "/weapi/song/like");
+        assert_eq!(
+            calls[0].1,
+            json!({"trackId": "42", "like": "false", "time": "3"})
+        );
+    }
+
+    #[tokio::test]
+    async fn like_rejects_non_200_missing_code_and_data_false_without_fake_success() {
+        for bad in [
+            json!({"code": 301}),
+            json!({"code": 250}),
+            json!({"code": -460, "message": "风控"}),
+            json!({"code": 405}),
+            json!({"code": 502}),
+            json!({}),
+            json!({"data": true}),
+            json!({"code": "200"}),
+            json!({"code": 200, "data": false}),
+        ] {
+            let calls = std::cell::RefCell::new(0usize);
+            let result = like_track_with(7, true, |_path, _params| {
+                *calls.borrow_mut() += 1;
+                let resp = bad.clone();
+                async move { Ok::<Value, String>(resp) }
+            })
+            .await;
+            let err = result.expect_err(&format!("{bad} must be rejected"));
+            assert_eq!(
+                *calls.borrow(),
+                1,
+                "non-404 failures must not silently fall back: {bad}"
+            );
+            assert!(
+                err.contains("code") || err.contains("data") || err.contains("红心同步失败"),
+                "error should expose the real reason for {bad}: {err}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn like_falls_back_to_radio_like_only_when_song_like_is_missing_and_reports_both_failures()
+    {
+        let calls: std::cell::RefCell<Vec<(String, Value)>> =
+            std::cell::RefCell::new(Vec::new());
+        let result = like_track_with(7, false, |path, params| {
+            calls.borrow_mut().push((path.to_string(), params));
+            let resp = if path == "/weapi/song/like" {
+                json!({"code": 404, "message": "接口未找到！"})
+            } else {
+                json!({"code": 200})
+            };
+            async move { Ok::<Value, String>(resp) }
+        })
+        .await;
+        assert_eq!(result.unwrap(), false);
+        let calls = calls.into_inner();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "/weapi/song/like");
+        assert_eq!(calls[1].0, "/weapi/radio/like");
+        assert_eq!(
+            calls[1].1,
+            json!({"alg": "itembased", "trackId": 7, "like": false, "time": 3})
+        );
+
+        // Both endpoints failing: the returned error carries both real codes.
+        let result = like_track_with(7, true, |path, _params| {
+            let resp = if path == "/weapi/song/like" {
+                json!({"code": 404})
+            } else {
+                json!({"code": -460, "message": "risk"})
+            };
+            async move { Ok::<Value, String>(resp) }
+        })
+        .await;
+        let err = result.expect_err("both endpoints failed");
+        assert!(err.contains("404"), "{err}");
+        assert!(err.contains("-460"), "{err}");
     }
 }

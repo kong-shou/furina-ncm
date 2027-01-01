@@ -1,9 +1,26 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEMO_TRACKS } from "../lib/demo";
-import { QUALITY_CYCLE } from "../lib/models";
+import { interpolatePositionMs } from "../lib/lyric";
+import { QUALITY_CYCLE, type PlayerSnapshot } from "../lib/models";
 import { PLAY_MODE_ORDER, usePlayerStore } from "./player";
 
 const initialPlayerState = usePlayerStore.getState();
+
+function snapOf(overrides: Partial<PlayerSnapshot> = {}): PlayerSnapshot {
+  return {
+    playing: false,
+    loading: false,
+    position_ms: 0,
+    host_timestamp_ms: Date.now(),
+    duration_ms: 200_000,
+    volume: 0.8,
+    mpv_loaded: true,
+    current_track: DEMO_TRACKS[0]!,
+    stream_level: null,
+    stream_error: null,
+    ...overrides,
+  };
+}
 
 describe("player store (demo fallback)", () => {
   beforeEach(() => {
@@ -15,7 +32,7 @@ describe("player store (demo fallback)", () => {
     expect(s.queue.length).toBe(DEMO_TRACKS.length);
     expect(s.currentTrack.id).toBe(DEMO_TRACKS[2]!.id);
     expect(s.playing).toBe(true);
-    expect(s.quality).toBe("hires");
+    expect(s.quality).toBe("jymaster");
     expect(s.positionMs).toBeGreaterThan(0);
   });
 
@@ -366,5 +383,291 @@ describe("player store (demo fallback)", () => {
     expect(s.queue.find((t) => t.id === likedId)?.liked).toBe(true);
     expect(s.queue.find((t) => t.id !== likedId)?.liked).toBe(false);
     expect(s.mode).toBe("shuffle");
+  });
+
+  it("applySnapshot freezes at the backend position while loading=true and playing is exposed as false", () => {
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    try {
+      const track = DEMO_TRACKS[0]!;
+      const loadingSnap = snapOf({
+        playing: true,
+        loading: true,
+        mpv_loaded: true,
+        position_ms: 112_340,
+        duration_ms: 200_000,
+        current_track: track,
+      });
+      usePlayerStore.getState().applySnapshot(loadingSnap);
+      let s = usePlayerStore.getState();
+      expect(s.loading).toBe(true);
+      expect(s.playing).toBe(false);
+      expect(s.positionMs).toBe(112_340);
+      expect(s.currentTrack.id).toBe(track.id);
+
+      // rAF interpolation must not extrapolate while loading.
+      const atNow = interpolatePositionMs(
+        {
+          playing: s.playing,
+          loading: s.loading,
+          positionMs: s.positionMs,
+          hostTimestampMs: s.hostTimestampMs,
+          durationMs: s.durationMs,
+          playbackRate: s.playbackRate,
+        },
+        Date.now() + 5_000
+      );
+      expect(atNow).toBe(112_340);
+
+      // Re-applying the same frozen snapshot after time passes keeps the position.
+      nowSpy.mockReturnValue(1_020_000);
+      usePlayerStore.getState().applySnapshot({ ...loadingSnap, host_timestamp_ms: Date.now() });
+      s = usePlayerStore.getState();
+      expect(s.loading).toBe(true);
+      expect(s.playing).toBe(false);
+      expect(s.positionMs).toBe(112_340);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("applySnapshot resumes playback when loading turns false", () => {
+    const track = DEMO_TRACKS[0]!;
+    usePlayerStore.getState().applySnapshot(
+      snapOf({
+        playing: true,
+        loading: true,
+        mpv_loaded: true,
+        position_ms: 112_340,
+        current_track: track,
+      })
+    );
+    expect(usePlayerStore.getState().loading).toBe(true);
+    expect(usePlayerStore.getState().playing).toBe(false);
+
+    usePlayerStore.getState().applySnapshot(
+      snapOf({
+        playing: true,
+        loading: false,
+        mpv_loaded: true,
+        position_ms: 112_600,
+        current_track: track,
+      })
+    );
+    const s = usePlayerStore.getState();
+    expect(s.loading).toBe(false);
+    expect(s.playing).toBe(true);
+    expect(s.positionMs).toBe(112_600);
+  });
+
+  it("applySnapshot ignores loading from a non-libmpv snapshot", () => {
+    usePlayerStore.getState().applySnapshot(
+      snapOf({
+        playing: true,
+        loading: true,
+        mpv_loaded: false,
+        position_ms: 4_000,
+      })
+    );
+    const s = usePlayerStore.getState();
+    expect(s.loading).toBe(false);
+    expect(s.playing).toBe(true);
+    expect(s.positionMs).toBe(4_000);
+  });
+
+  it("applySnapshot clears actual-stream quality when switching tracks while loading", () => {
+    usePlayerStore.getState().applySnapshot(
+      snapOf({
+        playing: true,
+        loading: false,
+        position_ms: 30_000,
+        current_track: DEMO_TRACKS[0]!,
+        stream_level: "exhigh",
+        stream_br: 320_000,
+        stream_encode_type: "mp3",
+        stream_sample_rate: 48_000,
+        stream_codec: "mp3float",
+      })
+    );
+    let s = usePlayerStore.getState();
+    expect(s.streamLevel).toBe("exhigh");
+    expect(s.streamBr).toBe(320_000);
+
+    // New track id + loading=true, even if the snapshot still carries stale values.
+    usePlayerStore.getState().applySnapshot(
+      snapOf({
+        playing: true,
+        loading: true,
+        position_ms: 0,
+        current_track: DEMO_TRACKS[1]!,
+        stream_level: "exhigh",
+        stream_br: 320_000,
+        stream_encode_type: "mp3",
+        stream_sample_rate: 48_000,
+        stream_codec: "mp3float",
+      })
+    );
+    s = usePlayerStore.getState();
+    expect(s.loading).toBe(true);
+    expect(s.playing).toBe(false);
+    expect(s.positionMs).toBe(0);
+    expect(s.currentTrack.id).toBe(DEMO_TRACKS[1]!.id);
+    expect(s.streamLevel).toBeNull();
+    expect(s.streamBr).toBe(0);
+    expect(s.streamEncodeType).toBeNull();
+    expect(s.streamSampleRate).toBeNull();
+    expect(s.streamCodec).toBeNull();
+  });
+
+  it("tracks actual stream quality separately from the global quality preference", async () => {
+    usePlayerStore.getState().applySnapshot(
+      snapOf({
+        playing: true,
+        loading: false,
+        position_ms: 10_000,
+        current_track: DEMO_TRACKS[0]!,
+        stream_level: "exhigh",
+        stream_br: 320_000,
+        stream_encode_type: "mp3",
+        stream_sample_rate: 48_000,
+        stream_codec: "mp3float",
+      })
+    );
+    let s = usePlayerStore.getState();
+    expect(s.streamLevel).toBe("exhigh");
+    expect(s.streamBr).toBe(320_000);
+    expect(s.streamEncodeType).toBe("mp3");
+    expect(s.streamSampleRate).toBe(48_000);
+    expect(s.streamCodec).toBe("mp3float");
+
+    // Changing the preference must not overwrite the observed stream values.
+    await usePlayerStore.getState().setQuality("standard");
+    s = usePlayerStore.getState();
+    expect(s.quality).toBe("standard");
+    expect(s.streamLevel).toBe("exhigh");
+    expect(s.streamBr).toBe(320_000);
+    expect(s.streamEncodeType).toBe("mp3");
+    expect(s.streamSampleRate).toBe(48_000);
+    expect(s.streamCodec).toBe("mp3float");
+
+    // A later snapshot for a master-quality track reflects its real stream independently.
+    usePlayerStore.getState().applySnapshot(
+      snapOf({
+        playing: true,
+        loading: false,
+        position_ms: 12_000,
+        current_track: DEMO_TRACKS[0]!,
+        stream_level: "jymaster",
+        stream_br: 4_800_000,
+        stream_encode_type: "flac",
+        stream_sample_rate: 192_000,
+        stream_codec: "flac",
+      })
+    );
+    s = usePlayerStore.getState();
+    expect(s.streamLevel).toBe("jymaster");
+    expect(s.streamBr).toBe(4_800_000);
+    expect(s.streamEncodeType).toBe("flac");
+    expect(s.streamSampleRate).toBe(192_000);
+    expect(s.streamCodec).toBe("flac");
+    expect(s.quality).toBe("standard");
+  });
+
+  it("keeps per-track playable_qualities and max_playable_quality through snapshots", () => {
+    const track = {
+      ...DEMO_TRACKS[0]!,
+      playable_qualities: ["hires", "lossless", "exhigh", "standard"],
+      max_playable_quality: "hires",
+    };
+    usePlayerStore.getState().applySnapshot(
+      snapOf({ playing: false, loading: false, position_ms: 5_000, current_track: track })
+    );
+    let s = usePlayerStore.getState();
+    expect(s.currentTrack.playable_qualities).toEqual([
+      "hires",
+      "lossless",
+      "exhigh",
+      "standard",
+    ]);
+    expect(s.currentTrack.max_playable_quality).toBe("hires");
+
+    // Same-id updates to the playable list must not be dropped by the sameTrack check.
+    const updated = {
+      ...track,
+      playable_qualities: ["lossless", "exhigh", "standard"],
+      max_playable_quality: "lossless",
+    };
+    usePlayerStore.getState().applySnapshot(
+      snapOf({ playing: false, loading: false, position_ms: 5_000, current_track: updated })
+    );
+    s = usePlayerStore.getState();
+    expect(s.currentTrack.playable_qualities).toEqual(["lossless", "exhigh", "standard"]);
+    expect(s.currentTrack.max_playable_quality).toBe("lossless");
+
+    const queueTrack = {
+      ...DEMO_TRACKS[1]!,
+      playable_qualities: ["standard"],
+      max_playable_quality: "standard",
+    };
+    usePlayerStore.getState().applyQueueSnapshot({
+      queue: [queueTrack],
+      queue_kind: "normal",
+      mode: "sequential",
+    });
+    s = usePlayerStore.getState();
+    expect(s.queue[0]?.playable_qualities).toEqual(["standard"]);
+    expect(s.queue[0]?.max_playable_quality).toBe("standard");
+  });
+
+  it("consecutive switches across tiers keep each track's playable list isolated and never pollute the global preference", () => {
+    // Global preference stays at the highest tier; every track resolves against its own list.
+    expect(usePlayerStore.getState().quality).toBe("jymaster");
+    const tiers = [
+      { qualities: ["jymaster", "hires", "lossless", "exhigh", "standard"], level: "jymaster", br: 4_800_000, type: "flac" },
+      { qualities: ["exhigh", "standard"], level: "exhigh", br: 320_000, type: "mp3" },
+      { qualities: ["standard"], level: "standard", br: 128_000, type: "mp3" },
+      { qualities: ["hires", "lossless", "exhigh", "standard"], level: "hires", br: 1_999_000, type: "flac" },
+    ];
+    for (const [i, tier] of tiers.entries()) {
+      const track = {
+        ...DEMO_TRACKS[i]!,
+        playable_qualities: tier.qualities,
+        max_playable_quality: tier.qualities[0],
+      };
+      // Track switch: loading snapshot first (actual quality cleared), then the resolved stream.
+      usePlayerStore.getState().applySnapshot(
+        snapOf({
+          playing: true,
+          loading: true,
+          position_ms: 0,
+          current_track: track,
+          stream_level: null,
+          stream_br: 0,
+          stream_encode_type: null,
+        })
+      );
+      let s = usePlayerStore.getState();
+      expect(s.loading).toBe(true);
+      expect(s.streamLevel).toBeNull();
+      expect(s.currentTrack.playable_qualities).toEqual(tier.qualities);
+      expect(s.currentTrack.max_playable_quality).toBe(tier.qualities[0]);
+
+      usePlayerStore.getState().applySnapshot(
+        snapOf({
+          playing: true,
+          loading: false,
+          position_ms: 500,
+          current_track: track,
+          stream_level: tier.level,
+          stream_br: tier.br,
+          stream_encode_type: tier.type,
+        })
+      );
+      s = usePlayerStore.getState();
+      expect(s.loading).toBe(false);
+      expect(s.streamLevel).toBe(tier.level);
+      expect(s.streamBr).toBe(tier.br);
+      expect(s.streamEncodeType).toBe(tier.type);
+      expect(s.quality).toBe("jymaster");
+    }
   });
 });

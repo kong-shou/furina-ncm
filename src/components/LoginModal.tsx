@@ -1,5 +1,6 @@
-import { useEffect } from "react";
-import type { PresenceState } from "../hooks/useAnimatedPresence";
+import { useEffect, useRef, type TransitionEventHandler } from "react";
+import { createPortal } from "react-dom";
+import { useInert, useLazyEntrance, type PresenceState } from "../hooks/useAnimatedPresence";
 import { useLibraryStore } from "../stores/library";
 import styles from "./LoginModal.module.css";
 
@@ -39,7 +40,16 @@ function statusTone(code: number | undefined): "waiting" | "scanned" | "expired"
   return "waiting";
 }
 
-export function LoginModal({ presenceState = "open" }: { presenceState?: PresenceState }) {
+export function LoginModal({
+  presenceState = "open",
+  onTransitionEnd,
+}: {
+  presenceState?: PresenceState;
+  onTransitionEnd?: TransitionEventHandler<HTMLDivElement>;
+}) {
+  const effectiveState = useLazyEntrance(presenceState);
+  const overlayRef = useRef<HTMLDivElement | null>(null);
+  useInert(overlayRef, effectiveState === "closing");
   const loginOpen = useLibraryStore((s) => s.loginOpen);
   const closeLoginModal = useLibraryStore((s) => s.closeLoginModal);
   const qr = useLibraryStore((s) => s.qr);
@@ -71,27 +81,29 @@ export function LoginModal({ presenceState = "open" }: { presenceState?: Presenc
     return () => window.clearInterval(timer);
   }, [loginOpen, authStatus, pollQr]);
 
-  if (!loginOpen && presenceState !== "closing") return null;
+  if (!loginOpen && effectiveState !== "closing") return null;
 
   const loggedIn = authStatus === "logged_in" && profile !== null;
   const tone = statusTone(qrStatus?.code);
   const statusText = qrStatus?.status ?? (qrLoading ? "生成二维码中" : "等待扫码");
 
-  return (
+  const content = (
     <div
+      ref={overlayRef}
       className={styles.overlay}
-      data-state={presenceState}
+      data-state={effectiveState}
       role="presentation"
-      onClick={(event) => {
-        if (event.target === event.currentTarget && presenceState !== "closing") closeLoginModal();
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget && effectiveState !== "closing") closeLoginModal();
       }}
     >
       <div
         className={styles.panel}
-        data-state={presenceState}
+        data-state={effectiveState}
         role="dialog"
         aria-modal="true"
         aria-label="扫码登录网易云音乐"
+        onTransitionEnd={onTransitionEnd}
       >
         <header className={styles.head}>
           <div className={styles.headMain}>
@@ -210,4 +222,7 @@ export function LoginModal({ presenceState = "open" }: { presenceState?: Presenc
       </div>
     </div>
   );
+
+  if (typeof document === "undefined") return content;
+  return createPortal(content, document.body);
 }

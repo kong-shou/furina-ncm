@@ -45,6 +45,8 @@ export function ArkheCurtain() {
         return;
       }
 
+      const sweepMs = ui.motion === "vivid" ? 560 : SWEEP_MS;
+      const swapAtMs = ui.motion === "vivid" ? 235 : SWAP_AT_MS;
       pendingRef.current = target;
       animRef.current = el.animate(
         [
@@ -52,16 +54,16 @@ export function ArkheCurtain() {
           { opacity: 0.84, transform: "translateX(0%)" },
           { opacity: 0, transform: "translateX(115%)" },
         ],
-        { duration: SWEEP_MS, easing: "cubic-bezier(0.22, 1, 0.36, 1)", fill: "forwards" }
+        { duration: sweepMs, easing: "cubic-bezier(0.22, 1, 0.36, 1)", fill: "forwards" }
       );
       timersRef.current.push(
         window.setTimeout(() => {
           useUiStore.getState().setTheme(target);
           pendingRef.current = null;
-        }, SWAP_AT_MS),
+        }, swapAtMs),
         window.setTimeout(() => {
           clear();
-        }, SWEEP_MS + 30)
+        }, sweepMs + 30)
       );
     },
     [clear]

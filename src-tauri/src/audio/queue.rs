@@ -469,6 +469,8 @@ mod tests {
             cover_url: String::new(),
             duration_ms: 180_000,
             quality_label: "Hi-Res".into(),
+            playable_qualities: vec!["hires".into(), "lossless".into(), "exhigh".into(), "standard".into()],
+            max_playable_quality: Some("hires".into()),
             liked: false,
             fee: 0,
         }

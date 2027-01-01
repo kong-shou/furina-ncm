@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -6,6 +7,7 @@ import {
   type PointerEventHandler,
   type ReactNode,
   type RefObject,
+  type TransitionEventHandler,
   type WheelEventHandler,
 } from "react";
 import { createPortal } from "react-dom";
@@ -15,8 +17,8 @@ const VIEWPORT_MARGIN = 12;
 const ANCHOR_GAP = 10;
 
 interface AnchoredPopoverPortalProps {
-  anchorRef: RefObject<HTMLElement | null>;
-  popoverRef: RefObject<HTMLDivElement | null>;
+  anchorRef?: RefObject<HTMLElement | null>;
+  popoverRef?: RefObject<HTMLDivElement | null>;
   fallbackWidth: number;
   placement?: "top" | "bottom";
   align?: "left" | "right" | "center";
@@ -26,6 +28,8 @@ interface AnchoredPopoverPortalProps {
   presenceState: PresenceState;
   role?: string;
   ariaLabel: string;
+  dataTone?: string;
+  onTransitionEnd?: TransitionEventHandler<HTMLDivElement>;
   onPointerEnter?: PointerEventHandler<HTMLDivElement>;
   onPointerLeave?: PointerEventHandler<HTMLDivElement>;
   onWheel?: WheelEventHandler<HTMLDivElement>;
@@ -38,14 +42,16 @@ interface PopoverCoords {
   top?: number;
   bottom?: number;
   width?: number;
+  originX: string;
+  originY: string;
 }
 
 /**
  * Shared portal wrapper for topbar, search, and PlayerBar popovers:
- * mounts directly under `document.body` at `position: fixed; z-index: 115`
- * (below modals 120+, above main content / cards / LyricPanel) so local
- * `isolation: isolate` or `will-change: transform` stacking contexts can
- * never trap or clip popovers underneath adjacent panels.
+ * - mounts directly under `document.body` at `position: fixed; z-index: 115`;
+ * - hides first unmeasured frame (`visibility: hidden`) until layout coords settle;
+ * - computes dynamic `--popover-origin-x/y` pointing directly at the trigger anchor;
+ * - sets DOM `inert` while `presenceState === "closing"` to prevent keyboard/click mistouches.
  */
 export function AnchoredPopoverPortal({
   anchorRef,
@@ -59,6 +65,8 @@ export function AnchoredPopoverPortal({
   presenceState,
   role = "dialog",
   ariaLabel,
+  dataTone,
+  onTransitionEnd,
   onPointerEnter,
   onPointerLeave,
   onWheel,
@@ -67,8 +75,15 @@ export function AnchoredPopoverPortal({
   const internalRef = useRef<HTMLDivElement | null>(null);
   const [coords, setCoords] = useState<PopoverCoords | null>(null);
 
+  useEffect(() => {
+    const el = internalRef.current as (HTMLDivElement & { inert?: boolean }) | null;
+    if (el) {
+      el.inert = presenceState === "closing";
+    }
+  }, [presenceState]);
+
   useLayoutEffect(() => {
-    const anchor = anchorRef.current;
+    const anchor = anchorRef?.current;
     if (!anchor || typeof window === "undefined") return;
 
     const updatePosition = () => {
@@ -83,21 +98,39 @@ export function AnchoredPopoverPortal({
       const popW = matchAnchorWidth ? clampedAnchorW : el?.offsetWidth || fallbackWidth;
       const popH = el?.offsetHeight || 0;
 
-      const next: PopoverCoords = {};
+      const next: PopoverCoords = {
+        originX: align === "left" ? "0%" : align === "center" ? "50%" : "100%",
+        originY: placement === "bottom" ? "0%" : "100%",
+      };
+      let resolvedLeft = VIEWPORT_MARGIN;
       if (matchAnchorWidth) {
         const maxLeft = Math.max(VIEWPORT_MARGIN, vw - popW - VIEWPORT_MARGIN);
-        next.left = Math.min(Math.max(rect.left, VIEWPORT_MARGIN), maxLeft);
+        const left = Math.min(Math.max(rect.left, VIEWPORT_MARGIN), maxLeft);
+        next.left = left;
         next.width = Math.round(popW);
+        resolvedLeft = left;
       } else if (align === "left") {
         const maxLeft = Math.max(VIEWPORT_MARGIN, vw - popW - VIEWPORT_MARGIN);
-        next.left = Math.min(Math.max(rect.left, VIEWPORT_MARGIN), maxLeft);
+        const left = Math.min(Math.max(rect.left, VIEWPORT_MARGIN), maxLeft);
+        next.left = left;
+        resolvedLeft = left;
       } else {
         const rawRight =
           align === "center"
             ? vw - (rect.left + rect.width / 2 + popW / 2)
             : vw - rect.right;
         const maxRight = Math.max(VIEWPORT_MARGIN, vw - popW - VIEWPORT_MARGIN);
-        next.right = Math.min(Math.max(rawRight, VIEWPORT_MARGIN), maxRight);
+        const right = Math.min(Math.max(rawRight, VIEWPORT_MARGIN), maxRight);
+        next.right = right;
+        resolvedLeft = vw - right - popW;
+      }
+
+      if (popW > 24 && !matchAnchorWidth) {
+        const anchorCx = rect.left + rect.width / 2;
+        const ox = Math.round(Math.min(popW - 12, Math.max(12, anchorCx - resolvedLeft)));
+        next.originX = `${ox}px`;
+      } else if (matchAnchorWidth) {
+        next.originX = "50%";
       }
 
       if (placement === "bottom") {
@@ -123,7 +156,9 @@ export function AnchoredPopoverPortal({
           prev.right === next.right &&
           prev.top === next.top &&
           prev.bottom === next.bottom &&
-          prev.width === next.width
+          prev.width === next.width &&
+          prev.originX === next.originX &&
+          prev.originY === next.originY
         ) {
           return prev;
         }
@@ -136,7 +171,9 @@ export function AnchoredPopoverPortal({
           close(prev.right, next.right) &&
           close(prev.top, next.top) &&
           close(prev.bottom, next.bottom) &&
-          close(prev.width, next.width)
+          close(prev.width, next.width) &&
+          prev.originX === next.originX &&
+          prev.originY === next.originY
         ) {
           return prev;
         }
@@ -161,18 +198,29 @@ export function AnchoredPopoverPortal({
 
   const setMergedRef = (el: HTMLDivElement | null) => {
     internalRef.current = el;
-    (popoverRef as { current: HTMLDivElement | null }).current = el;
+    if (el) {
+      (el as HTMLDivElement & { inert?: boolean }).inert = presenceState === "closing";
+    }
+    if (popoverRef) {
+      (popoverRef as { current: HTMLDivElement | null }).current = el;
+    }
   };
 
+  const waitingForAnchor = Boolean(anchorRef && coords === null);
   const positionStyle: CSSProperties | undefined = coords
-    ? {
+    ? ({
         ...(coords.left !== undefined ? { left: `${coords.left}px` } : {}),
         ...(coords.right !== undefined ? { right: `${coords.right}px` } : {}),
         ...(coords.top !== undefined ? { top: `${coords.top}px` } : {}),
         ...(coords.bottom !== undefined ? { bottom: `${coords.bottom}px` } : {}),
         ...(coords.width !== undefined ? { width: `${coords.width}px` } : {}),
-      }
-    : undefined;
+        transformOrigin: `${coords.originX} ${coords.originY}`,
+        "--popover-origin-x": coords.originX,
+        "--popover-origin-y": coords.originY,
+      } as CSSProperties)
+    : waitingForAnchor
+      ? { visibility: "hidden" }
+      : undefined;
 
   const content = (
     <div
@@ -180,8 +228,10 @@ export function AnchoredPopoverPortal({
       className={className}
       style={positionStyle}
       data-state={presenceState}
+      data-tone={dataTone}
       role={role}
       aria-label={ariaLabel}
+      onTransitionEnd={onTransitionEnd}
       onPointerEnter={onPointerEnter}
       onPointerLeave={onPointerLeave}
       onWheel={onWheel}

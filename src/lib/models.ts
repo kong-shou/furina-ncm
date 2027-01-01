@@ -19,6 +19,13 @@ export interface Track {
   quality_label: string;
   liked: boolean;
   fee?: number;
+  /**
+   * 当前账号在**该单曲**上真实可播的档位，高 → 低（如 ["hires","lossless","exhigh","standard"]）。
+   * 由后端按单曲会员/版权权限计算；缺省表示旧后端未提供。
+   */
+  playable_qualities?: string[];
+  /** 当前账号在该单曲上可播的最高档位；无可播信息时缺省/null。 */
+  max_playable_quality?: string | null;
 }
 
 export type TrackSummary = Track;
@@ -173,6 +180,19 @@ export interface PlayerSnapshot {
   current_track: Track | null;
   stream_error?: string | null;
   stream_level?: string | null;
+  /**
+   * 是否正在准备播放（解析 URL / loadfile）。仅 libmpv 后端有效，旧快照可能缺省（按 false 处理）。
+   * 为 true 时快照里的 playing 表示“准备就绪后将要播放”，不代表已经在走时间。
+   */
+  loading?: boolean;
+  /** 当前实际取流返回的码率（bps），切歌/加载中为 0。 */
+  stream_br?: number;
+  /** 当前实际取流返回的编码类型（如 "mp3" / "flac"）。 */
+  stream_encode_type?: string | null;
+  /** 当前实际取流返回的采样率（Hz）。 */
+  stream_sample_rate?: number | null;
+  /** 当前实际取流返回的解码器/格式标识（如 "mp3float"）。 */
+  stream_codec?: string | null;
   mode?: "sequential" | "single" | "shuffle";
   queue_kind?: "normal" | "heart";
   sleep_timer?: SleepTimerSnapshot;
@@ -755,7 +775,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   freeze_on_blur: true,
   fps_cap_30: false,
   sidebar_modules: [...SIDEBAR_MODULE_IDS],
-  quality: "hires",
+  quality: "jymaster",
   audio_exclusive: false,
   audio_device: "auto",
   eq: {
@@ -793,6 +813,8 @@ export interface CloudTrack {
   bitrate: number;
   file_type: string;
   quality_label: string;
+  /** 官方曲库标签，不覆盖文件 quality_label。 */
+  catalog_quality_label?: string;
   matched_song_id: number;
   added_at: number;
   uploaded: boolean;

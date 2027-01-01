@@ -226,6 +226,10 @@
 
 .errorBar {
   flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   padding: 6px 12px;
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--heart-active) 12%, transparent);
@@ -233,6 +237,53 @@
   color: var(--heart-active);
   font-size: 11.5px;
   line-height: 1.5;
+}
+
+.inlineErrorBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 2px;
+  padding: 6px 10px;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--heart-active) 11%, transparent);
+  border: 1px solid color-mix(in srgb, var(--heart-active) 34%, transparent);
+  color: var(--heart-active);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.errorRetryBtn {
+  flex-shrink: 0;
+  padding: 2px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid color-mix(in srgb, var(--heart-active) 45%, transparent);
+  background: var(--bg-surface);
+  color: var(--heart-active);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.errorRetryBtn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--heart-active) 14%, transparent);
+}
+
+.errorRetryBtn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.refreshingPill {
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 9.5px;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 .body {
@@ -774,7 +825,21 @@
 }
 
 .moreBtn:hover:not(:disabled) {
-  color: var(--text-primary);
+  color: var(--accent);
+  border-color: var(--gold-border);
+  background: var(--accent-soft);
+}
+
+.moreBtn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.listEndNote {
+  padding: 6px 0 2px;
+  text-align: center;
+  font-size: 10.5px;
+  color: var(--text-muted);
 }
 
 .footNote {
@@ -792,12 +857,12 @@
 .overlay {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  z-index: 125;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 18px;
-  background: rgba(4, 10, 20, 0.6);
+  background: var(--bg-scrim, rgba(4, 10, 20, 0.52));
   opacity: 1;
   transition: opacity var(--dur-ui) var(--ease-water-flow);
 }
@@ -810,28 +875,45 @@
 .overlay[data-state="closing"] {
   opacity: 0;
   pointer-events: none;
-  transition: opacity var(--dur-exit) var(--ease-water-exit);
+  transition: opacity var(--dur-exit-modal, var(--dur-exit)) var(--ease-water-exit);
 }
 
 .modal {
+  position: relative;
   width: min(470px, 100%);
   max-height: calc(100vh - 72px);
-  overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  padding: 13px 15px 13px;
+  padding: 1px;
   border-radius: var(--radius-lg);
   background: var(--bg-modal);
-  background-clip: padding-box;
-  border: 1px solid var(--gold-border);
+  border: none;
   box-shadow: var(--shadow-subtle);
+  overflow: hidden;
   transform-origin: center;
   opacity: 1;
   transform: translate3d(0, 0, 0) scale(1);
   transition:
     opacity var(--dur-modal) var(--ease-water-flow),
     transform var(--dur-modal) var(--ease-water-flow);
+}
+
+.modal::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1px solid var(--gold-border);
+  pointer-events: none;
+  z-index: 5;
+}
+
+.modalScroll {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 13px 15px 13px;
 }
 
 .modal[data-state="entering"] {
@@ -846,8 +928,8 @@
     scale(var(--motion-pop-scale, 0.965));
   pointer-events: none;
   transition:
-    opacity var(--dur-exit) var(--ease-water-exit),
-    transform var(--dur-exit) var(--ease-water-exit);
+    opacity var(--dur-exit-modal, var(--dur-exit)) var(--ease-water-exit),
+    transform var(--dur-exit-modal, var(--dur-exit)) var(--ease-water-exit);
 }
 
 .confirmModal {

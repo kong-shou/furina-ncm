@@ -3,6 +3,7 @@ import { AlbumLink } from "../components/AlbumLink";
 import { ArtistLinks } from "../components/ArtistLinks";
 import { BannerCaustics } from "../components/BannerCaustics";
 import { FurinaEmptyState } from "../components/FurinaEmptyState";
+import { InlineCollapse } from "../components/InlineCollapse";
 import { PlayingBars } from "../components/PlayingBars";
 import { isTauri } from "../lib/env";
 import {
@@ -62,6 +63,8 @@ export function DailyRec() {
   const [heartBusy, setHeartBusy] = useState(false);
   const [heartInfoOpen, setHeartInfoOpen] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const lastStatusNoticeRef = useRef<string | null>(null);
+  if (statusNotice) lastStatusNoticeRef.current = statusNotice;
   const [selectedTrackId, setSelectedTrackId] = useState<number | null>(null);
   const [batchMode, setBatchMode] = useState(false);
   const [checkedIds, setCheckedIds] = useState<Set<number>>(() => new Set());
@@ -307,7 +310,7 @@ export function DailyRec() {
         ) : null}
       </section>
 
-      {heartInfoOpen ? (
+      <InlineCollapse open={heartInfoOpen}>
         <div className={styles.heartInfoBar} role="note">
           <div>
             <strong>{HEART_MODE_INFO.title}：</strong>
@@ -322,9 +325,9 @@ export function DailyRec() {
             收起
           </button>
         </div>
-      ) : null}
+      </InlineCollapse>
 
-      {batchMode ? (
+      <InlineCollapse open={batchMode}>
         <div className={styles.batchBar} role="region" aria-label="日推批量下载工具栏">
           <label className={styles.checkAllLabel}>
             <input
@@ -366,22 +369,27 @@ export function DailyRec() {
             </button>
           </div>
         </div>
-      ) : null}
+      </InlineCollapse>
 
-      {statusNotice ? (
-        <div className={styles.noticeBar} role="status">
-          <span>{statusNotice}</span>
-          {statusNotice.includes("下载") ? (
-            <button
-              type="button"
-              className={styles.noticeLink}
-              onClick={() => navigate("offline")}
-            >
-              去下载管理 →
-            </button>
-          ) : null}
-        </div>
-      ) : null}
+      <InlineCollapse open={Boolean(statusNotice)}>
+        {(() => {
+          const msg = statusNotice ?? lastStatusNoticeRef.current ?? "";
+          return (
+            <div className={styles.noticeBar} role="status">
+              <span>{msg}</span>
+              {msg.includes("下载") ? (
+                <button
+                  type="button"
+                  className={styles.noticeLink}
+                  onClick={() => navigate("offline")}
+                >
+                  去下载管理 →
+                </button>
+              ) : null}
+            </div>
+          );
+        })()}
+      </InlineCollapse>
 
       <div className={styles.tableCard} data-flat={isFlat ? "true" : "false"}>
         <div className={styles.tableHead} role="row">

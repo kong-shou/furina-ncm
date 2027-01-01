@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type TransitionEventHandler } from "react";
+import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
-import type { PresenceState } from "../hooks/useAnimatedPresence";
+import { useInert, useLazyEntrance, type PresenceState } from "../hooks/useAnimatedPresence";
 import { buildDemoAudioDiagnostics } from "../lib/diagnostics";
 import { isTauri } from "../lib/env";
 import type { AudioDiagnosticsReport, DiagnosticAction } from "../lib/models";
@@ -12,6 +13,7 @@ import styles from "./AudioDiagnosticsModal.module.css";
 interface AudioDiagnosticsModalProps {
   open: boolean;
   presenceState?: PresenceState;
+  onTransitionEnd?: TransitionEventHandler<HTMLDivElement>;
   onClose: () => void;
   onAfterFix?: () => void;
 }
@@ -25,9 +27,13 @@ const STATUS_BADGE: Record<AudioDiagnosticsReport["overall_status"], string> = {
 export function AudioDiagnosticsModal({
   open,
   presenceState = "open",
+  onTransitionEnd,
   onClose,
   onAfterFix,
 }: AudioDiagnosticsModalProps) {
+  const effectiveState = useLazyEntrance(presenceState);
+  const overlayRef = useRef<HTMLDivElement | null>(null);
+  useInert(overlayRef, effectiveState === "closing");
   const [report, setReport] = useState<AudioDiagnosticsReport | null>(null);
   const [loading, setLoading] = useState(false);
   const [fixing, setFixing] = useState<DiagnosticAction | null>(null);
@@ -169,23 +175,25 @@ export function AudioDiagnosticsModal({
     }
   };
 
-  if (!open && presenceState !== "closing") return null;
+  if (!open && effectiveState !== "closing") return null;
 
-  return (
+  const content = (
     <div
+      ref={overlayRef}
       className={styles.overlay}
-      data-state={presenceState}
+      data-state={effectiveState}
       role="presentation"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && presenceState !== "closing") onClose();
+        if (event.target === event.currentTarget && effectiveState !== "closing") onClose();
       }}
     >
       <div
         className={styles.dialog}
-        data-state={presenceState}
+        data-state={effectiveState}
         role="dialog"
         aria-modal="true"
         aria-label="音频无声快速排查与诊断导出"
+        onTransitionEnd={onTransitionEnd}
       >
         <header className={styles.head}>
           <div className={styles.headLeft}>
@@ -308,4 +316,7 @@ export function AudioDiagnosticsModal({
       </div>
     </div>
   );
+
+  if (typeof document === "undefined") return content;
+  return createPortal(content, document.body);
 }

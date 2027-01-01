@@ -112,6 +112,51 @@ pub(crate) fn emit_player_state<R: Runtime>(app: &AppHandle<R>, snap: &PlayerSna
 /// 1. Finished offline download on disk (local-first);
 /// 2. Pre-resolved stream from the ~15s preload hook;
 /// 3. On-demand async resolution via `/weapi/song/enhance/player/url/v1` (with legacy `/url` fallback).
+///
+/// Whether playback must (re)acquire a source. Pure so all entry points
+/// (IPC / tray / SMTC / global hotkey) share one decision.
+pub fn needs_source_start(is_consumed: bool, has_active_media: bool, loading: bool) -> bool {
+    !is_consumed || !has_active_media || loading
+}
+
+/// Unified "ensure playback actually starts" helper used by every play/resume entry point.
+/// Returns the fresh snapshot when a source acquisition was initiated (or failed), `None`
+/// when there was nothing to do (not playing, or media is already loaded and playing).
+pub fn ensure_playback_started<R: Runtime>(
+    app: &AppHandle<R>,
+    state: &AppState,
+    engine: &Arc<PlayerEngine>,
+) -> Option<PlayerSnapshot> {
+    let snap = engine.snapshot();
+    if !snap.playing {
+        return None;
+    }
+    let track = snap.current_track.as_ref()?;
+    if track.id == 0 {
+        return None;
+    }
+    if !needs_source_start(
+        state.is_consumed(track.id),
+        engine.has_active_media(),
+        snap.loading,
+    ) {
+        return None;
+    }
+    // Same track already resolving on demand: do not spawn a duplicate request.
+    if state.is_resolving(track.id) {
+        return Some(engine.snapshot());
+    }
+    state.clear_consumed();
+    let started = consume_play_source_at(app, state, engine, track.id, snap.position_ms);
+    if !started && !engine.mpv_loaded() {
+        if let Some(failed) = engine.fail_stream(track.id, "音频引擎不可用".to_string()) {
+            emit_player_state(app, &failed);
+            return Some(failed);
+        }
+    }
+    Some(engine.snapshot())
+}
+
 pub(crate) fn consume_play_source<R: Runtime>(
     app: &AppHandle<R>,
     state: &AppState,
@@ -128,65 +173,133 @@ pub(crate) fn consume_play_source_at<R: Runtime>(
     track_id: u64,
     start_pos_ms: u64,
 ) -> bool {
+    if track_id == 0 {
+        return false;
+    }
     match state.resolve_play_source(track_id) {
         Some(PlaySource::Local { path }) => {
+            state.cancel_pending_resolve();
+            let token = state.bump_play_seq();
             let rc = engine.open_url_at(&path, start_pos_ms);
-            state.mark_consumed(track_id);
             eprintln!("[player] local-first track={track_id} path={path} mpv_rc={rc}");
-            if let Some(snap) = engine.mark_stream_ready(track_id, "local".to_string()) {
-                emit_player_state(app, &snap);
+            if rc >= 0 {
+                state.mark_consumed(track_id);
+                if let Some(snap) =
+                    engine.mark_stream_ready(track_id, "local".to_string(), 0, None)
+                {
+                    emit_player_state(app, &snap);
+                }
+                true
+            } else {
+                state.finish_resolve(track_id, token);
+                state.clear_consumed();
+                if let Some(snap) =
+                    engine.fail_stream(track_id, format!("音频引擎加载失败（rc={rc}）"))
+                {
+                    emit_player_state(app, &snap);
+                }
+                false
             }
-            true
         }
-        Some(PlaySource::Preload(stream)) if start_pos_ms == 0 => {
-            let rc = engine.open_url_at(&stream.url, 0);
-            state.mark_consumed(track_id);
+        Some(PlaySource::Preload(stream)) => {
+            // Preload was resolved in this process (or eager next-track preload); reuse its
+            // URL at any start offset. A cold start simply never has a preload entry.
+            state.cancel_pending_resolve();
+            let token = state.bump_play_seq();
+            let rc = engine.open_url_at(&stream.url, start_pos_ms);
             eprintln!(
-                "[player] consumed preloaded stream track={} level={} mpv_rc={rc}",
+                "[player] consumed preloaded stream track={} level={} start_ms={start_pos_ms} mpv_rc={rc}",
                 track_id, stream.level
             );
-            if let Some(snap) = engine.mark_stream_ready(track_id, stream.level) {
-                emit_player_state(app, &snap);
+            if rc >= 0 {
+                state.mark_consumed(track_id);
+                if let Some(snap) = engine.mark_stream_ready(
+                    track_id,
+                    stream.level,
+                    stream.br,
+                    stream.encode_type,
+                ) {
+                    emit_player_state(app, &snap);
+                }
+                true
+            } else {
+                state.finish_resolve(track_id, token);
+                state.clear_consumed();
+                if let Some(snap) =
+                    engine.fail_stream(track_id, format!("音频引擎加载失败（rc={rc}）"))
+                {
+                    emit_player_state(app, &snap);
+                }
+                false
             }
-            true
         }
-        Some(PlaySource::Preload(_)) | None => {
-            if !engine.mpv_loaded() || track_id == 0 {
+        None => {
+            if !engine.mpv_loaded() {
                 return false;
             }
+            // A resolve for this same track is already in flight: reuse it.
+            if state.is_resolving(track_id) {
+                return true;
+            }
+            // New generation: any older in-flight resolve becomes stale.
+            state.clear_consumed();
+            let token = state.bump_play_seq();
             if !state.try_begin_resolve(track_id) {
-                return false;
+                return true;
             }
             let api = state.api.clone();
             let engine = engine.clone();
             let quality = engine.quality();
+            // Per-track target: never request tiers this track cannot offer (or this account
+            // cannot play); the global preferred quality itself stays untouched.
+            let request_level = engine
+                .current_track()
+                .map(|t| music::resolve_request_level(&quality, &t))
+                .unwrap_or_else(|| quality.clone());
             let app_handle = app.clone();
             tauri::async_runtime::spawn(async move {
-                match music::song_url_v1(&api, track_id, &quality).await {
+                let result = music::song_url_v1(&api, track_id, &request_level).await;
+                let Some(st) = app_handle.try_state::<AppState>() else {
+                    return;
+                };
+                let still_current = st.current_play_seq() == token
+                    && engine
+                        .current_track()
+                        .map(|t| t.id == track_id)
+                        .unwrap_or(false);
+                if !still_current {
+                    st.finish_resolve(track_id, token);
+                    return;
+                }
+                match result {
                     Ok(track_url) => {
                         if let Some(url) = track_url.url {
-                            let still_current = engine
-                                .current_track()
-                                .map(|t| t.id == track_id)
-                                .unwrap_or(false);
-                            if still_current {
-                                let resume_ms = if start_pos_ms > 0 {
-                                    engine.snapshot().position_ms
-                                } else {
-                                    0
-                                };
-                                let rc = engine.open_url_at(&url, resume_ms);
-                                eprintln!(
-                                    "[player] on-demand stream track={track_id} level={} br={} start_ms={resume_ms} mpv_rc={rc}",
-                                    track_url.level, track_url.br
-                                );
-                                if rc >= 0 {
-                                    if let Some(snap) =
-                                        engine.mark_stream_ready(track_id, track_url.level)
-                                    {
-                                        emit_player_state(&app_handle, &snap);
-                                    }
-                                } else if let Some(snap) = engine.fail_stream(
+                            // While loading, engine.snapshot().position_ms is frozen at the
+                            // real resume position (restored progress / current playback).
+                            let resume_ms = if start_pos_ms > 0 {
+                                engine.snapshot().position_ms
+                            } else {
+                                0
+                            };
+                            let rc = engine.open_url_at(&url, resume_ms);
+                            eprintln!(
+                                "[player] on-demand stream track={track_id} level={} br={} start_ms={resume_ms} mpv_rc={rc}",
+                                track_url.level, track_url.br
+                            );
+                            if rc >= 0 {
+                                st.mark_consumed(track_id);
+                                if let Some(snap) = engine.mark_stream_ready(
+                                    track_id,
+                                    track_url.level,
+                                    track_url.br,
+                                    track_url.encode_type,
+                                ) {
+                                    emit_player_state(&app_handle, &snap);
+                                }
+                            } else {
+                                st.finish_resolve(track_id, token);
+                                st.clear_consumed();
+                                if let Some(snap) = engine.fail_stream(
                                     track_id,
                                     format!("音频引擎加载流失败（rc={rc}）"),
                                 ) {
@@ -196,8 +309,10 @@ pub(crate) fn consume_play_source_at<R: Runtime>(
                         } else {
                             let msg = "版权受限或当前账号无权播放该曲目".to_string();
                             eprintln!(
-                                "[player] no playable url returned for track={track_id} level={quality}"
+                                "[player] no playable url returned for track={track_id} level={request_level}"
                             );
+                            st.finish_resolve(track_id, token);
+                            st.clear_consumed();
                             if let Some(snap) = engine.fail_stream(track_id, msg) {
                                 emit_player_state(&app_handle, &snap);
                             }
@@ -205,6 +320,8 @@ pub(crate) fn consume_play_source_at<R: Runtime>(
                     }
                     Err(err) => {
                         eprintln!("[player] on-demand url resolve failed for track={track_id}: {err}");
+                        st.finish_resolve(track_id, token);
+                        st.clear_consumed();
                         if let Some(snap) =
                             engine.fail_stream(track_id, format!("音源获取失败：{err}"))
                         {
@@ -213,7 +330,6 @@ pub(crate) fn consume_play_source_at<R: Runtime>(
                     }
                 }
             });
-            state.mark_consumed(track_id);
             true
         }
     }
@@ -263,13 +379,12 @@ pub fn player_toggle_play(
 ) -> PlayerSnapshot {
     let snap = engine.toggle_play();
     if snap.playing {
-        if let Some(track) = snap.current_track.as_ref() {
-            if !state.is_consumed(track.id) || !engine.has_active_media() {
-                state.clear_consumed();
-                consume_play_source_at(&app, &state, &engine, track.id, snap.position_ms);
-            }
-        }
+        ensure_playback_started(&app, &state, &engine);
+    } else {
+        // Pausing cancels any in-flight on-demand resolve.
+        state.cancel_pending_resolve();
     }
+    let snap = engine.snapshot();
     sync_lumen_feed(&app, &snap);
     save_player_memory(&app, &engine);
     snap
@@ -376,6 +491,7 @@ pub fn player_set_mode(
 pub fn player_set_active_queue(
     app: AppHandle,
     engine: State<'_, Arc<PlayerEngine>>,
+    state: State<'_, AppState>,
     kind: String,
 ) -> PlayerSnapshot {
     let kind = if kind.eq_ignore_ascii_case("heart") {
@@ -383,7 +499,16 @@ pub fn player_set_active_queue(
     } else {
         QueueKind::Normal
     };
+    state.clear_consumed();
     let snap = engine.set_active_queue(kind);
+    if snap.playing {
+        if let Some(track) = snap.current_track.as_ref() {
+            if track.id > 0 {
+                consume_play_source(&app, &state, &engine, track.id);
+            }
+        }
+    }
+    let snap = engine.snapshot();
     save_player_memory(&app, &engine);
     snap
 }
@@ -407,7 +532,11 @@ pub fn player_set_quality(
         if snap.playing || engine.has_active_media() {
             if let Some(track) = snap.current_track.as_ref() {
                 if track.id > 0 && snap.stream_level.as_deref() != Some("local") {
+                    state.cancel_pending_resolve();
+                    // A preload resolved at the old quality must not be reused.
+                    let _ = state.take_preload(track.id);
                     state.clear_consumed();
+                    state.bump_play_seq();
                     consume_play_source_at(&app, &state, &engine, track.id, snap.position_ms);
                 }
             }
@@ -501,8 +630,11 @@ pub fn player_set_sleep_timer(
 pub fn player_seek(
     app: AppHandle,
     engine: State<'_, Arc<PlayerEngine>>,
+    state: State<'_, AppState>,
     position_ms: u64,
 ) -> PlayerSnapshot {
+    // A manual seek supersedes any pending resume target / in-flight resolve.
+    state.cancel_pending_resolve();
     let snap = engine.seek(position_ms);
     if let Some(smtc) = app.try_state::<Arc<crate::system::smtc::HiddenSmtcHost>>() {
         smtc.sync_timeline(crate::system::smtc::SmtcTimeline {
@@ -518,6 +650,19 @@ pub fn player_seek(
 #[cfg(test)]
 mod volume_gate_tests {
     use super::*;
+
+    #[test]
+    fn needs_source_start_matrix() {
+        // Cold start: restored paused session, nothing handed to mpv yet.
+        assert!(needs_source_start(false, false, true));
+        assert!(needs_source_start(false, false, false));
+        // Media gone even though a previous open was marked consumed.
+        assert!(needs_source_start(true, false, true));
+        // Not yet consumed for this track.
+        assert!(needs_source_start(false, true, false));
+        // Already loaded, consumed and playing: loaded-pause resume must NOT reopen.
+        assert!(!needs_source_start(true, true, false));
+    }
 
     #[test]
     fn volume_save_gate_throttles_drag_bursts_with_trailing_save() {

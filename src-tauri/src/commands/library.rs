@@ -29,11 +29,21 @@ fn cached_playlist_detail(state: &AppState, id: u64) -> Result<Option<PlaylistDe
     if ids.is_empty() {
         return Ok(None);
     }
+    // A truncated snapshot (e.g. the old "1000 首" cache while the playlist
+    // already has 1005) is not a usable placeholder: treat it as a miss so the
+    // command falls through to the cloud.
+    if ids.len() < playlist.track_count as usize {
+        return Ok(None);
+    }
     let tracks = state.db.get_tracks_by_ids(&ids)?;
     if tracks.len() != ids.len() {
         return Ok(None);
     }
-    Ok(Some(PlaylistDetail { playlist, tracks }))
+    Ok(Some(PlaylistDetail {
+        playlist,
+        tracks,
+        from_cache: true,
+    }))
 }
 
 #[tauri::command]
@@ -80,10 +90,15 @@ pub async fn library_playlist_detail(
     if state.api.is_logged_in() {
         match music::playlist_detail(&state.api, id).await {
             Ok(detail) => {
-                let _ = state.db.save_playlists(std::slice::from_ref(&detail.playlist));
-                let _ = state.db.save_tracks(&detail.tracks);
-                let ids: Vec<u64> = detail.tracks.iter().map(|t| t.id).collect();
-                let _ = state.db.save_playlist_tracks(id, &ids);
+                // One atomic transaction: metadata + track payloads + ordered
+                // playlist_tracks mapping (delete old rows, rewrite positions
+                // in the exact cloud `trackIds` order).
+                if let Err(err) = state
+                    .db
+                    .save_playlist_snapshot(&detail.playlist, &detail.tracks)
+                {
+                    eprintln!("[library] save_playlist_snapshot({id}) failed: {err}");
+                }
                 return Ok(detail);
             }
             Err(err) => {
@@ -152,6 +167,23 @@ pub async fn toggle_like(
     let result = music::like_track(&state.api, track_id, liked).await?;
     if let Err(err) = state.db.set_track_liked(track_id, result) {
         eprintln!("[library] set_track_liked({track_id}, {result}) failed: {err}");
+    }
+    // Keep the cached "我喜欢的音乐" mapping/count in sync with the confirmed
+    // cloud write, so reopening the playlist never shows stale membership.
+    match state.db.find_liked_playlist() {
+        Ok(Some(liked_playlist)) => {
+            if let Err(err) = state
+                .db
+                .sync_liked_playlist_toggle(liked_playlist.id, track_id, result)
+            {
+                eprintln!(
+                    "[library] sync_liked_playlist_toggle({}, {track_id}, {result}) failed: {err}",
+                    liked_playlist.id
+                );
+            }
+        }
+        Ok(None) => {}
+        Err(err) => eprintln!("[library] find_liked_playlist failed: {err}"),
     }
     // Keep the live playback mirror (current track + normal/heart queues) in sync
     // with the confirmed like state. Otherwise the periodic `player-state` /
@@ -339,6 +371,7 @@ pub async fn get_song_url(
             size,
             md5: String::new(),
             fallback_from: None,
+            encode_type: None,
         });
     }
     music::song_url_v1(&state.api, track_id, &level).await

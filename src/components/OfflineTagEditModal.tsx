@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { PresenceState } from "../hooks/useAnimatedPresence";
+import { useCallback, useEffect, useRef, useState, type TransitionEventHandler } from "react";
+import { createPortal } from "react-dom";
+import { useInert, useLazyEntrance, type PresenceState } from "../hooks/useAnimatedPresence";
 import { isTauri } from "../lib/env";
 import {
   formatCoverMeta,
@@ -12,6 +13,7 @@ import styles from "./OfflineTagEditModal.module.css";
 interface OfflineTagEditModalProps {
   task: DownloadTask;
   presenceState?: PresenceState;
+  onTransitionEnd?: TransitionEventHandler<HTMLDivElement>;
   onClose: () => void;
   onSaved: (view: OfflineTagsView) => void;
 }
@@ -25,9 +27,13 @@ function errorText(err: unknown, fallback: string): string {
 export function OfflineTagEditModal({
   task,
   presenceState = "open",
+  onTransitionEnd,
   onClose,
   onSaved,
 }: OfflineTagEditModalProps) {
+  const effectiveState = useLazyEntrance(presenceState);
+  const overlayRef = useRef<HTMLDivElement | null>(null);
+  useInert(overlayRef, effectiveState === "closing");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [view, setView] = useState<OfflineTagsView | null>(null);
@@ -138,20 +144,22 @@ export function OfflineTagEditModal({
   const previewSrc = coverPreview || task.cover_url || "/assets/default_cover.webp";
   const coverChanged = coverPath !== null;
 
-  return (
+  const content = (
     <div
+      ref={overlayRef}
       className={styles.overlay}
-      data-state={presenceState}
+      data-state={effectiveState}
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !saving && presenceState !== "closing") onClose();
+        if (event.target === event.currentTarget && !saving && effectiveState !== "closing") onClose();
       }}
     >
       <div
         className={styles.dialog}
-        data-state={presenceState}
+        data-state={effectiveState}
         role="dialog"
         aria-modal="true"
         aria-labelledby="offline-tag-modal-title"
+        onTransitionEnd={onTransitionEnd}
       >
         <div className={styles.head}>
           <div className={styles.headLeft}>
@@ -323,4 +331,7 @@ export function OfflineTagEditModal({
       </div>
     </div>
   );
+
+  if (typeof document === "undefined") return content;
+  return createPortal(content, document.body);
 }

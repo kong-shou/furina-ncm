@@ -58,6 +58,8 @@ export const IDLE_TRACK: Track = {
 
 interface PlayerState {
   playing: boolean;
+  /** 正在起播/解析音源（仅 libmpv 后端有效）：进度冻结，playing 被强制为 false。 */
+  loading: boolean;
   positionMs: number;
   hostTimestampMs: number;
   durationMs: number;
@@ -65,6 +67,11 @@ interface PlayerState {
   audioEngine: AudioEngineKind;
   streamError: string | null;
   streamLevel: string | null;
+  /** 当前曲目实际取流返回的码率（bps）；0 表示尚无/已清空。 */
+  streamBr: number;
+  streamEncodeType: string | null;
+  streamSampleRate: number | null;
+  streamCodec: string | null;
   volume: number;
   playbackRate: number;
   currentTrack: Track;
@@ -122,6 +129,20 @@ const INITIAL_TRACK = DESKTOP ? IDLE_TRACK : (DEMO_TRACKS[2] ?? DEMO_TRACKS[0]);
 function clampPosition(pos: number, duration: number): number {
   if (duration > 0) return Math.min(duration, Math.max(0, pos));
   return Math.max(0, pos);
+}
+
+/** Order-sensitive equality for playable quality lists (undefined/null treated as empty). */
+function sameQualityList(
+  a: readonly string[] | null | undefined,
+  b: readonly string[] | null | undefined
+): boolean {
+  const al = a ?? [];
+  const bl = b ?? [];
+  if (al.length !== bl.length) return false;
+  for (let i = 0; i < al.length; i += 1) {
+    if (al[i] !== bl[i]) return false;
+  }
+  return true;
 }
 
 /** Recompute a single track's `liked` flag from the library's likedIds overlay. */
@@ -290,6 +311,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
 
   return {
     playing: !DESKTOP,
+    loading: false,
     positionMs: DESKTOP ? 0 : 2600,
     hostTimestampMs: Date.now(),
     durationMs: INITIAL_TRACK.duration_ms,
@@ -297,6 +319,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     audioEngine: DESKTOP ? "libmpv" : "demo",
     streamError: null,
     streamLevel: null,
+    streamBr: 0,
+    streamEncodeType: null,
+    streamSampleRate: null,
+    streamCodec: null,
     volume: DESKTOP ? 0.85 : 0.72,
     playbackRate: 1.0,
     currentTrack: INITIAL_TRACK,
@@ -306,7 +332,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     queueKind: "normal",
     heartSourceNote: null,
     mode: "sequential",
-    quality: "hires",
+    quality: "jymaster",
     sleepTimer: { ...DEFAULT_SLEEP_TIMER },
     sleepTimerSyncedAtMs: Date.now(),
 
@@ -329,13 +355,20 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
           incoming.liked === current.liked &&
           incoming.quality_label === current.quality_label &&
           incoming.duration_ms === current.duration_ms &&
-          incoming.fee === current.fee);
+          incoming.fee === current.fee &&
+          (incoming.max_playable_quality ?? null) === (current.max_playable_quality ?? null) &&
+          sameQualityList(incoming.playable_qualities, current.playable_qualities));
       const nextTrack = sameTrack ? current : incoming;
+      const switchedTrack = Boolean(incoming) && incoming!.id !== current.id;
       const audioEngine: AudioEngineKind = snap.mpv_loaded
         ? "libmpv"
         : isTauri()
           ? "webaudio"
           : "demo";
+      // 只有 libmpv 后端的 loading 才生效；WebAudio 兜底/演示模式忽略。
+      const backendLoading = Boolean(snap.loading) && snap.mpv_loaded;
+      // 切歌且仍在加载：不沿用上一首实际取流的音质信息。
+      const clearStream = backendLoading && switchedTrack;
       if (snap.mpv_loaded) {
         webAudioFallback.stop();
       } else if (isTauri() && !snap.playing) {
@@ -354,14 +387,21 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
             incTimer.target_timestamp_ms === prevTimer.target_timestamp_ms &&
             incTimer.remaining_ms === prevTimer.remaining_ms);
         return {
-          playing: snap.playing,
+          // 起播期间（后端 playing=true & loading=true）把对外 playing 置为 false，
+          // 让现有 rAF 的 interpolatePositionMs 自动冻结，不再出现假进度。
+          playing: backendLoading ? false : snap.playing,
+          loading: backendLoading,
           positionMs: snap.position_ms,
-          hostTimestampMs: snap.host_timestamp_ms || receivedAt,
+          hostTimestampMs: receivedAt,
           durationMs: snap.duration_ms || nextTrack.duration_ms || 0,
           mpvLoaded: snap.mpv_loaded,
           audioEngine,
           streamError: snap.stream_error ?? null,
-          streamLevel: snap.stream_level ?? null,
+          streamLevel: clearStream ? null : (snap.stream_level ?? null),
+          streamBr: clearStream ? 0 : (snap.stream_br ?? 0),
+          streamEncodeType: clearStream ? null : (snap.stream_encode_type ?? null),
+          streamSampleRate: clearStream ? null : (snap.stream_sample_rate ?? null),
+          streamCodec: clearStream ? null : (snap.stream_codec ?? null),
           volume: typeof snap.volume === "number" ? snap.volume : prev.volume,
           playbackRate:
             typeof snap.playback_rate === "number"
@@ -448,13 +488,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     },
 
     togglePlay: async () => {
-      if (get().currentTrack.id <= 0) return;
-      const next = !get().playing;
-      set({ playing: next, hostTimestampMs: Date.now(), streamError: next ? null : get().streamError });
-      if (!get().mpvLoaded && isTauri()) {
-        webAudioFallback.setPlaying(next);
-      }
-      if (isTauri()) {
+      const state = get();
+      if (state.currentTrack.id <= 0) return;
+      const desktop = isTauri();
+      if (desktop && state.loading) {
+        // 正在起播：不乐观把 playing 置 true，交给后端取消/暂停并回传快照。
         try {
           const snap = await invoke<PlayerSnapshot>("player_toggle_play");
           get().applySnapshot(snap);
@@ -462,8 +500,54 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
             webAudioFallback.setPlaying(snap.playing);
           }
         } catch (err) {
-          set({ streamError: typeof err === "string" ? err : "播放状态切换失败" });
+          set({
+            playing: false,
+            loading: false,
+            streamError: typeof err === "string" ? err : "播放状态切换失败",
+          });
         }
+        return;
+      }
+      const next = !state.playing;
+      if (!desktop) {
+        // 浏览器演示模式：没有后端 loading，维持原有乐观逻辑。
+        set({
+          playing: next,
+          loading: false,
+          hostTimestampMs: Date.now(),
+          streamError: next ? null : state.streamError,
+        });
+        return;
+      }
+      if (next) {
+        // 开始/恢复播放可能要解析 URL / loadfile：保持 positionMs 不动，等后端推送真实进度。
+        set({
+          loading: true,
+          playing: false,
+          hostTimestampMs: Date.now(),
+          streamError: null,
+        });
+        if (!state.mpvLoaded) {
+          webAudioFallback.setPlaying(next);
+        }
+      } else {
+        set({ playing: false, loading: false, hostTimestampMs: Date.now() });
+        if (!state.mpvLoaded) {
+          webAudioFallback.setPlaying(false);
+        }
+      }
+      try {
+        const snap = await invoke<PlayerSnapshot>("player_toggle_play");
+        get().applySnapshot(snap);
+        if (!snap.mpv_loaded) {
+          webAudioFallback.setPlaying(snap.playing);
+        }
+      } catch (err) {
+        set({
+          playing: false,
+          loading: false,
+          streamError: typeof err === "string" ? err : "播放状态切换失败",
+        });
       }
     },
 
@@ -474,6 +558,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       const inQueue = state.queue.some((t) => t.id === track.id);
       const queue = inQueue ? state.queue : [target];
       const originalQueue = inQueue ? state.originalQueue : [target];
+      const desktop = isTauri();
       set({
         currentTrack: target,
         queue,
@@ -481,11 +566,16 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         durationMs: target.duration_ms,
         positionMs: 0,
         hostTimestampMs: Date.now(),
-        playing: true,
+        playing: !desktop,
+        loading: desktop,
         streamError: null,
         streamLevel: null,
+        streamBr: 0,
+        streamEncodeType: null,
+        streamSampleRate: null,
+        streamCodec: null,
       });
-      if (isTauri()) {
+      if (desktop) {
         try {
           const snap = await invoke<PlayerSnapshot>("player_select_track", { track: target });
           get().applySnapshot(snap);
@@ -493,7 +583,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
             void syncWebAudioForTrack(target);
           }
         } catch (err) {
-          set({ playing: false, streamError: typeof err === "string" ? err : "无法启动曲目播放" });
+          set({
+            playing: false,
+            loading: false,
+            streamError: typeof err === "string" ? err : "无法启动曲目播放",
+          });
         }
       }
     },
@@ -511,6 +605,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         !isTauri() && curMode === "shuffle"
           ? shuffleTracksKeepingCurrent(normalized, track.id)
           : normalized;
+      const desktop = isTauri();
       set((prev) => ({
         queue: nextQueue,
         originalQueue: normalized,
@@ -520,11 +615,16 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         durationMs: track.duration_ms,
         positionMs: 0,
         hostTimestampMs: Date.now(),
-        playing: true,
+        playing: !desktop,
+        loading: desktop,
         streamError: null,
         streamLevel: null,
+        streamBr: 0,
+        streamEncodeType: null,
+        streamSampleRate: null,
+        streamCodec: null,
       }));
-      if (isTauri()) {
+      if (desktop) {
         try {
           const snap = await invoke<PlayerSnapshot>(
             kind === "heart" ? "player_play_heart" : "player_play_tracks",
@@ -538,7 +638,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
             void syncWebAudioForTrack(track);
           }
         } catch (err) {
-          set({ playing: false, streamError: typeof err === "string" ? err : "无法启动队列播放" });
+          set({
+            playing: false,
+            loading: false,
+            streamError: typeof err === "string" ? err : "无法启动队列播放",
+          });
         }
       }
     },
@@ -687,6 +791,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       const curPos = interpolatePositionMs(
         {
           playing: s.playing,
+          loading: s.loading,
           positionMs: s.positionMs,
           hostTimestampMs: s.hostTimestampMs,
           durationMs: s.durationMs,

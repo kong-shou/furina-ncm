@@ -263,7 +263,16 @@ export function demoCloudMatch(track: CloudTrack, targetSongId: number): CloudMa
 }
 
 export function applyCloudMatch(track: CloudTrack, result: CloudMatchResult): CloudTrack {
-  if (!result.matched || !result.track) return track;
+  if (!result.matched) return track;
+  if (!result.track) {
+    // 匹配事实已成立但官方详情补全失败：仍绑定 id，文件标签与已有官方标签保持原样。
+    return {
+      ...track,
+      matched_song_id: result.matched_song_id,
+      simple_song_id: result.matched_song_id,
+      catalog_quality_label: track.catalog_quality_label,
+    };
+  }
   const official = result.track;
   return {
     ...track,
@@ -275,7 +284,8 @@ export function applyCloudMatch(track: CloudTrack, result: CloudMatchResult): Cl
     album_id: official.album_id ?? track.album_id,
     cover_url: official.cover_url || track.cover_url,
     duration_ms: official.duration_ms > 0 ? official.duration_ms : track.duration_ms,
-    quality_label: official.quality_label || track.quality_label,
+    // 云盘文件原始音质标签永远保留；官方曲库标签单独存放。
+    catalog_quality_label: official.quality_label || track.catalog_quality_label,
   };
 }
 

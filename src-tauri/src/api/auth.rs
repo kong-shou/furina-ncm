@@ -201,6 +201,12 @@ pub async fn fetch_account(client: &ApiClient) -> Result<UserProfile, String> {
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    let red_vip_level = profile
+        .get("vipRights")
+        .and_then(|r| r.get("redVipLevel"))
+        .or_else(|| profile.get("redVipLevel"))
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0) as i32;
 
     Ok(UserProfile {
         user_id,
@@ -208,6 +214,7 @@ pub async fn fetch_account(client: &ApiClient) -> Result<UserProfile, String> {
         avatar_url,
         vip_type,
         signature,
+        red_vip_level,
     })
 }
 

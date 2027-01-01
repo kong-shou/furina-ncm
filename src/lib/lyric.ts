@@ -6,6 +6,8 @@ export interface PlaybackClock {
   hostTimestampMs: number;
   durationMs: number;
   playbackRate?: number;
+  /** 正在起播/解析音源：进度冻结在 positionMs，不做墙钟外推。 */
+  loading?: boolean;
 }
 
 /**
@@ -13,6 +15,11 @@ export interface PlaybackClock {
  * `hostTimestampMs` is an epoch-ms timestamp produced by `Date.now()` / Rust.
  */
 export function interpolatePositionMs(clock: PlaybackClock, nowMs: number): number {
+  if (clock.loading === true) {
+    // 起播/加载期间后端进度冻结：直接返回 clamp 后的当前位置，不做墙钟外推。
+    const frozen = Math.max(0, clock.positionMs);
+    return clock.durationMs > 0 ? Math.min(clock.durationMs, frozen) : frozen;
+  }
   const rate =
     typeof clock.playbackRate === "number" &&
     Number.isFinite(clock.playbackRate) &&

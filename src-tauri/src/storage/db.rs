@@ -265,6 +265,204 @@ impl Db {
         tx.commit().map_err(|e| e.to_string())
     }
 
+    /// Atomically persist one freshly fetched playlist snapshot.
+    ///
+    /// All three writes (playlist metadata, track payloads, ordered
+    /// `playlist_tracks` mapping) share a single SQLite transaction, and the
+    /// mapping is always deleted and rewritten in `track_ids` order instead of
+    /// appending. Returns `Ok(true)` when anything actually changed, and
+    /// `Ok(false)` when the cached snapshot already matches the cloud one
+    /// (same ordered ids and same playlist metadata, including `update_time`).
+    pub fn save_playlist_snapshot(
+        &self,
+        playlist: &Playlist,
+        tracks: &[Track],
+    ) -> Result<bool, String> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let old_playlist: Option<Playlist> = tx
+            .query_row(
+                "SELECT payload FROM playlists WHERE id = ?1",
+                params![playlist.id as i64],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .and_then(|payload| serde_json::from_str::<Playlist>(&payload).ok());
+        let old_ids = {
+            let mut stmt = tx
+                .prepare("SELECT track_id FROM playlist_tracks WHERE playlist_id = ?1 ORDER BY sort_order ASC")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![playlist.id as i64], |row| row.get::<_, i64>(0))
+                .map_err(|e| e.to_string())?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row.map_err(|e| e.to_string())? as u64);
+            }
+            out
+        };
+        let new_ids: Vec<u64> = tracks.iter().map(|t| t.id).collect();
+        if old_playlist.as_ref() == Some(playlist) && old_ids == new_ids {
+            return Ok(false);
+        }
+
+        let now = now_ms() as i64;
+        let payload = serde_json::to_string(playlist).map_err(|e| e.to_string())?;
+        tx.execute(
+            "INSERT INTO playlists (id, name, cover_url, track_count, creator, description, subscribed, sort_order, updated_at, payload)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9)
+             ON CONFLICT(id) DO UPDATE SET
+                name=excluded.name, cover_url=excluded.cover_url, track_count=excluded.track_count,
+                creator=excluded.creator, description=excluded.description, subscribed=excluded.subscribed,
+                updated_at=excluded.updated_at, payload=excluded.payload",
+            params![
+                playlist.id as i64,
+                playlist.name,
+                playlist.cover_url,
+                playlist.track_count as i64,
+                playlist.creator,
+                playlist.description,
+                if playlist.subscribed { 1i64 } else { 0i64 },
+                now,
+                payload
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+
+        if !tracks.is_empty() {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT INTO tracks (id, title, artist, album, cover_url, duration_ms, quality_label, fee, updated_at, payload)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                     ON CONFLICT(id) DO UPDATE SET
+                        title=excluded.title, artist=excluded.artist, album=excluded.album,
+                        cover_url=excluded.cover_url, duration_ms=excluded.duration_ms,
+                        quality_label=excluded.quality_label, fee=excluded.fee,
+                        updated_at=excluded.updated_at, payload=excluded.payload",
+                )
+                .map_err(|e| e.to_string())?;
+            for t in tracks {
+                let track_payload = serde_json::to_string(t).map_err(|e| e.to_string())?;
+                stmt.execute(params![
+                    t.id as i64,
+                    t.title,
+                    t.artist,
+                    t.album,
+                    t.cover_url,
+                    t.duration_ms as i64,
+                    t.quality_label,
+                    t.fee as i64,
+                    now,
+                    track_payload
+                ])
+                .map_err(|e| e.to_string())?;
+            }
+        }
+
+        tx.execute(
+            "DELETE FROM playlist_tracks WHERE playlist_id = ?1",
+            params![playlist.id as i64],
+        )
+        .map_err(|e| e.to_string())?;
+        {
+            let mut stmt = tx
+                .prepare("INSERT OR REPLACE INTO playlist_tracks (playlist_id, track_id, sort_order) VALUES (?1, ?2, ?3)")
+                .map_err(|e| e.to_string())?;
+            for (idx, tid) in new_ids.iter().enumerate() {
+                stmt.execute(params![playlist.id as i64, *tid as i64, idx as i64])
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+
+    /// Update the cached "我喜欢的音乐" membership right after a confirmed
+    /// like/unlike. A newly liked track is placed at position 0 (NetEase keeps
+    /// the newest red heart at the top); unlike removes every occurrence.
+    ///
+    /// Returns the new cached track count, or `None` when there is no cached
+    /// mapping yet (never fabricate a one-track cache from an empty snapshot).
+    pub fn sync_liked_playlist_toggle(
+        &self,
+        playlist_id: u64,
+        track_id: u64,
+        liked: bool,
+    ) -> Result<Option<u64>, String> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let old_ids: Vec<u64> = {
+            let mut stmt = tx
+                .prepare("SELECT track_id FROM playlist_tracks WHERE playlist_id = ?1 ORDER BY sort_order ASC")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![playlist_id as i64], |row| row.get::<_, i64>(0))
+                .map_err(|e| e.to_string())?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row.map_err(|e| e.to_string())? as u64);
+            }
+            out
+        };
+        if old_ids.is_empty() {
+            return Ok(None);
+        }
+        let mut new_ids: Vec<u64> = old_ids.iter().copied().filter(|id| *id != track_id).collect();
+        if liked {
+            new_ids.insert(0, track_id);
+        }
+        if new_ids == old_ids {
+            return Ok(Some(old_ids.len() as u64));
+        }
+        tx.execute(
+            "DELETE FROM playlist_tracks WHERE playlist_id = ?1",
+            params![playlist_id as i64],
+        )
+        .map_err(|e| e.to_string())?;
+        {
+            let mut stmt = tx
+                .prepare("INSERT OR REPLACE INTO playlist_tracks (playlist_id, track_id, sort_order) VALUES (?1, ?2, ?3)")
+                .map_err(|e| e.to_string())?;
+            for (idx, tid) in new_ids.iter().enumerate() {
+                stmt.execute(params![playlist_id as i64, *tid as i64, idx as i64])
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        if let Some(payload) = tx
+            .query_row(
+                "SELECT payload FROM playlists WHERE id = ?1",
+                params![playlist_id as i64],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+        {
+            if let Ok(mut playlist) = serde_json::from_str::<Playlist>(&payload) {
+                playlist.track_count = new_ids.len() as u64;
+                let new_payload = serde_json::to_string(&playlist).map_err(|e| e.to_string())?;
+                tx.execute(
+                    "UPDATE playlists SET track_count = ?1, payload = ?2 WHERE id = ?3",
+                    params![new_ids.len() as i64, new_payload, playlist_id as i64],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(Some(new_ids.len() as u64))
+    }
+
+    /// Find the user's "我喜欢的音乐" playlist in the local cache:
+    /// prefer `special_type == 5`, then fall back to the localized name.
+    pub fn find_liked_playlist(&self) -> Result<Option<Playlist>, String> {
+        let playlists = self.list_playlists()?;
+        Ok(playlists
+            .iter()
+            .find(|p| p.special_type == 5)
+            .or_else(|| playlists.iter().find(|p| p.name.contains("喜欢")))
+            .cloned())
+    }
+
     pub fn get_playlist_track_ids(&self, playlist_id: u64) -> Result<Vec<u64>, String> {
         let conn = self.lock()?;
         let mut stmt = conn
@@ -1017,6 +1215,8 @@ mod tests {
             cover_url: "https://example.com/c.jpg".into(),
             duration_ms: 180_000,
             quality_label: "Hi-Res".into(),
+            playable_qualities: vec!["hires".into(), "lossless".into(), "exhigh".into(), "standard".into()],
+            max_playable_quality: Some("hires".into()),
             liked: false,
             fee: 0,
         }
@@ -1034,6 +1234,7 @@ mod tests {
             description: "".into(),
             subscribed: false,
             special_type: 5,
+            update_time: 0,
         };
         let b = Playlist {
             id: 2,
@@ -1344,5 +1545,112 @@ mod tests {
             .get_cached_lyric_at(42, "fp-v1", 10_000 + LYRIC_CACHE_HIT_TTL_MS + 1)
             .unwrap()
             .is_none());
+    }
+
+    fn playlist_with_count(id: u64, count: u64, update_time: u64) -> Playlist {
+        Playlist {
+            id,
+            name: "我喜欢的音乐".into(),
+            cover_url: "".into(),
+            track_count: count,
+            creator: "tester".into(),
+            description: "".into(),
+            subscribed: false,
+            special_type: 5,
+            update_time,
+        }
+    }
+
+    #[test]
+    fn playlist_snapshot_rewrites_all_1005_in_order_and_reports_changes() {
+        let db = Db::open_in_memory().unwrap();
+        let old_tracks: Vec<Track> = (0..1000)
+            .map(|i| sample_track(10_000 + i, &format!("old-{i}")))
+            .collect();
+        let old_playlist = playlist_with_count(500, 1000, 111);
+        db.save_playlist_snapshot(&old_playlist, &old_tracks)
+            .unwrap();
+        assert_eq!(db.get_playlist_track_ids(500).unwrap().len(), 1000);
+
+        // Fresh cloud snapshot: newest 5 hearts at the front, all 1005 kept.
+        let mut fresh_tracks: Vec<Track> = vec![
+            sample_track(9001, "nightfall"),
+            sample_track(9002, "Lost Aria"),
+            sample_track(9003, "ソラの議事録"),
+            sample_track(9004, "Infinity Heaven"),
+            sample_track(9005, "曇り空の向こうは晴れている"),
+        ];
+        fresh_tracks.extend((0..1000).map(|i| sample_track(10_000 + i, &format!("old-{i}"))));
+        let fresh_playlist = playlist_with_count(500, 1005, 222);
+        let changed = db
+            .save_playlist_snapshot(&fresh_playlist, &fresh_tracks)
+            .unwrap();
+        assert!(changed);
+
+        let ids = db.get_playlist_track_ids(500).unwrap();
+        assert_eq!(ids.len(), 1005);
+        assert_eq!(&ids[..5], &[9001, 9002, 9003, 9004, 9005]);
+        assert_eq!(ids[5], 10_000);
+        let saved = db.find_liked_playlist().unwrap().unwrap();
+        assert_eq!(saved.track_count, 1005);
+        assert_eq!(saved.update_time, 222);
+        // Tracks payloads are served back in the same requested order.
+        let got_tracks = db.get_tracks_by_ids(&ids).unwrap();
+        assert_eq!(got_tracks.len(), 1005);
+        assert_eq!(got_tracks[0].title, "nightfall");
+        assert_eq!(got_tracks[1].title, "Lost Aria");
+
+        // Identical snapshot is a no-op; a reordered trackIds list is a change.
+        assert!(!db
+            .save_playlist_snapshot(&fresh_playlist, &fresh_tracks)
+            .unwrap());
+        let mut reordered = fresh_tracks.clone();
+        reordered.swap(0, 1);
+        assert!(db
+            .save_playlist_snapshot(&fresh_playlist, &reordered)
+            .unwrap());
+        let ids = db.get_playlist_track_ids(500).unwrap();
+        assert_eq!(&ids[..2], &[9002, 9001]);
+    }
+
+    #[test]
+    fn liked_playlist_toggle_prepends_new_heart_and_removes_unlike() {
+        let db = Db::open_in_memory().unwrap();
+        let tracks: Vec<Track> = [10u64, 20, 30]
+            .into_iter()
+            .map(|id| sample_track(id, &format!("t{id}")))
+            .collect();
+        db.save_playlist_snapshot(&playlist_with_count(500, 3, 1), &tracks)
+            .unwrap();
+
+        assert_eq!(
+            db.sync_liked_playlist_toggle(500, 40, true).unwrap(),
+            Some(4)
+        );
+        assert_eq!(
+            db.get_playlist_track_ids(500).unwrap(),
+            vec![40, 10, 20, 30]
+        );
+        assert_eq!(
+            db.find_liked_playlist().unwrap().unwrap().track_count,
+            4
+        );
+
+        assert_eq!(
+            db.sync_liked_playlist_toggle(500, 20, false).unwrap(),
+            Some(3)
+        );
+        assert_eq!(
+            db.get_playlist_track_ids(500).unwrap(),
+            vec![40, 10, 30]
+        );
+        assert_eq!(
+            db.find_liked_playlist().unwrap().unwrap().track_count,
+            3
+        );
+
+        // Empty cache is never fabricated into a one-song snapshot.
+        let empty = Db::open_in_memory().unwrap();
+        assert_eq!(empty.sync_liked_playlist_toggle(500, 1, true).unwrap(), None);
     }
 }

@@ -26,10 +26,18 @@ use crate::api::models::{AppSettings, Track, QUALITY_LEVELS};
 pub const PRELOAD_THRESHOLD_MS: u64 = 15_000;
 /// Maximum number of tracks persisted per queue in SQLite playback memory.
 pub const MAX_PERSISTED_QUEUE_TRACKS: usize = 400;
+/// 断点续播落点容差：mpv 位置达到 target 或距 target ≤ 该值即视为已落点。
+const RESUME_LAND_TOLERANCE_MS: u64 = 800;
+/// 加载超时/早期 EOF 时展示给用户的流错误文案。
+pub const STREAM_LOAD_FAILED_MSG: &str = "音源加载失败，请重试";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlayerSnapshot {
     pub playing: bool,
+    /// 显式加载态：发起切歌/冷启动起播/解析 URL/mpv loadfile 起为 true；
+    /// mpv 真正开始出声（file-loaded 且非 paused-for-cache）或暂停/出错/取消时回到 false。
+    #[serde(default)]
+    pub loading: bool,
     pub position_ms: u64,
     pub host_timestamp_ms: u64,
     pub duration_ms: u64,
@@ -42,6 +50,18 @@ pub struct PlayerSnapshot {
     pub stream_error: Option<String>,
     #[serde(default)]
     pub stream_level: Option<String>,
+    /// 实际取流返回的码率（bps；`0` 表示未知 / 本地文件）。
+    #[serde(default)]
+    pub stream_br: u32,
+    /// 实际取流返回的编码类型（`flac` / `mp3` 等）。
+    #[serde(default)]
+    pub stream_encode_type: Option<String>,
+    /// mpv 实测采样率（Hz）。
+    #[serde(default)]
+    pub stream_sample_rate: Option<u32>,
+    /// mpv 实测音频编码（如 `flac` / `mp3float`）。
+    #[serde(default)]
+    pub stream_codec: Option<String>,
     #[serde(default)]
     pub mode: PlayMode,
     #[serde(default)]
@@ -150,12 +170,24 @@ struct PlaybackMachine {
     volume: f32,
     playback_rate: f64,
     current_track: Option<Track>,
+    /// 显式加载态：从发起切歌/冷启动起播/解析 URL/loadfile 开始为 true；
+    /// mpv 真正出声（file-loaded 且非 paused-for-cache）或暂停/出错/取消/超时后回到 false。
+    /// loading 期间时钟冻结，snapshot 不做墙钟外推。
+    loading: bool,
     /// Real played milliseconds for the current track (used by scrobble).
     played_ms: u64,
     /// Last playback / stream error for the current track (cleared on switch or success).
     stream_error: Option<String>,
     /// Resolved audio quality level (e.g. `local`, `hires`, `exhigh`).
     stream_level: Option<String>,
+    /// Actual bitrate returned by song/url (bps; 0 = unknown / local file).
+    stream_br: u32,
+    /// Actual encode type returned by song/url (flac / mp3 ...).
+    stream_encode_type: Option<String>,
+    /// mpv measured sample rate (Hz) for the current media.
+    stream_sample_rate: Option<u32>,
+    /// mpv measured audio codec name.
+    stream_codec: Option<String>,
 }
 
 struct CoreState {
@@ -239,6 +271,9 @@ pub struct PlayerEngine {
     mpv_media_active: AtomicBool,
     mpv_loaded_at_ms: AtomicU64,
     mpv_seen_pos: AtomicBool,
+    /// 当前 loadfile 是否已经收到 mpv 的 FILE_LOADED / PLAYBACK_RESTART 事件。
+    /// 用于区分「新流尚未加载」与「已加载后再次 paused-for-cache」。
+    mpv_file_loaded: AtomicBool,
     /// Target resume offset (ms) when `open_url_at` starts a track mid-way.
     /// Held until libmpv loads the stream and lands near the target (with explicit seek fallback).
     pending_resume_ms: AtomicU64,
@@ -276,9 +311,14 @@ impl PlayerEngine {
                     volume: 0.85,
                     playback_rate: 1.0,
                     current_track: None,
+                    loading: false,
                     played_ms: 0,
                     stream_error: None,
                     stream_level: None,
+                    stream_br: 0,
+                    stream_encode_type: None,
+                    stream_sample_rate: None,
+                    stream_codec: None,
                 },
                 queue: PlayQueue::new(),
                 quality: "exhigh".to_string(),
@@ -298,6 +338,7 @@ impl PlayerEngine {
             mpv_media_active: AtomicBool::new(false),
             mpv_loaded_at_ms: AtomicU64::new(0),
             mpv_seen_pos: AtomicBool::new(false),
+            mpv_file_loaded: AtomicBool::new(false),
             pending_resume_ms: AtomicU64::new(0),
             pending_resume_seek_sent: AtomicBool::new(false),
             pending_resume_deadline_ms: AtomicU64::new(0),
@@ -740,6 +781,7 @@ impl PlayerEngine {
                         == SleepTimerOutcome::PauseNow
                     {
                         core.machine.state = PlaybackState::Paused;
+                        core.machine.loading = false;
                         core.machine.anchor_ms = now;
                         sleep_paused = true;
                     }
@@ -753,6 +795,7 @@ impl PlayerEngine {
                     == SleepTimerOutcome::PauseNow
                 {
                     core.machine.state = PlaybackState::Paused;
+                    core.machine.loading = false;
                     core.machine.anchor_ms = now;
                     sleep_paused = true;
                 }
@@ -918,8 +961,14 @@ impl PlayerEngine {
             let mut mpv_dur_ms: Option<u64> = None;
             let mut mpv_eof = false;
             let mut mpv_idle = false;
+            let mut mpv_cache_stall = false;
             let mut saw_file_loaded = false;
+            let mut saw_end_file = false;
             let mut suppress_mpv_pos = false;
+            let mut pending_failed = false;
+            let mut pending_landed_target: Option<u64> = None;
+            let mut mpv_sample_rate: Option<u32> = None;
+            let mut mpv_codec: Option<String> = None;
             let pending_target = self.pending_resume_ms.load(Ordering::SeqCst);
             self.with_mpv(|player| {
                 // Non-blocking drain keeps libmpv's internal event queue from filling up.
@@ -930,10 +979,15 @@ impl PlayerEngine {
                                 || ev.event_id == super::mpv_ffi::MPV_EVENT_PLAYBACK_RESTART
                             {
                                 saw_file_loaded = true;
+                            } else if ev.event_id == super::mpv_ffi::MPV_EVENT_END_FILE {
+                                saw_end_file = true;
                             }
                         }
                         None => break,
                     }
+                }
+                if saw_file_loaded {
+                    self.mpv_file_loaded.store(true, Ordering::SeqCst);
                 }
                 if let Some(pos) = player.get_property_f64("time-pos") {
                     if pos.is_finite() && pos >= 0.0 {
@@ -947,40 +1001,80 @@ impl PlayerEngine {
                 }
                 mpv_eof = player.get_property_flag("eof-reached").unwrap_or(false);
                 mpv_idle = player.get_property_flag("idle-active").unwrap_or(false);
+                mpv_cache_stall = player.get_property_flag("paused-for-cache").unwrap_or(false);
 
-                // Ensure mid-track resume lands at `pending_target`:
-                // 1) Keep `start` active until mpv actually loads the file, then clear `start=none`.
-                // 2) If demuxer ignored `start` and began at 0s, issue an explicit absolute seek once
-                //    and suppress transient 0s reports until mpv lands near the target.
+                // 断点续播：`open_url_at` 一律用 `start=none`，这里等文件真正加载/出现 time-pos 后
+                // 发一次显式绝对 seek，把位置钉在 target，直到 mpv 落点（容差 ~800ms）。
+                // 超时或加载早期 END_FILE/EOF 视为加载失败，交给 core 置错暂停（不自动切歌）。
                 if pending_target > 0 {
                     let deadline = self.pending_resume_deadline_ms.load(Ordering::SeqCst);
-                    if saw_file_loaded || mpv_pos_ms.is_some() {
-                        let _ = player.set_property_string("start", "none");
-                        let landed = mpv_pos_ms
-                            .is_some_and(|p| p.abs_diff(pending_target) <= 2_500 || p >= pending_target);
+                    let loaded_at = self.mpv_loaded_at_ms.load(Ordering::SeqCst);
+                    // 刚 loadfile 的一小段时间里 eof-reached / 残留事件可能来自上一首，先忽略。
+                    let early_eof = now.saturating_sub(loaded_at) >= 800
+                        && (mpv_eof || saw_end_file);
+                    let file_ready =
+                        (saw_file_loaded || mpv_pos_ms.is_some()) && !mpv_idle;
+                    let landed = file_ready
+                        && mpv_pos_ms.is_some_and(|p| {
+                            p >= pending_target
+                                || pending_target.saturating_sub(p) <= RESUME_LAND_TOLERANCE_MS
+                        });
+                    if early_eof && !landed {
+                        pending_failed = true;
+                        self.pending_resume_ms.store(0, Ordering::SeqCst);
+                        self.pending_resume_seek_sent.store(false, Ordering::SeqCst);
+                        self.pending_resume_deadline_ms.store(0, Ordering::SeqCst);
+                        suppress_mpv_pos = true;
+                    } else if file_ready {
                         if landed {
                             self.pending_resume_ms.store(0, Ordering::SeqCst);
                             self.pending_resume_seek_sent.store(false, Ordering::SeqCst);
-                        } else if now < deadline {
+                            self.pending_resume_deadline_ms.store(0, Ordering::SeqCst);
+                            pending_landed_target = Some(pending_target);
+                        } else if now >= deadline {
+                            pending_failed = true;
+                            self.pending_resume_ms.store(0, Ordering::SeqCst);
+                            self.pending_resume_seek_sent.store(false, Ordering::SeqCst);
+                            self.pending_resume_deadline_ms.store(0, Ordering::SeqCst);
+                            suppress_mpv_pos = true;
+                        } else {
                             if !self.pending_resume_seek_sent.swap(true, Ordering::SeqCst) {
                                 let _ = player.seek_seconds(pending_target as f64 / 1000.0);
                                 self.pending_resume_deadline_ms
                                     .store(now.saturating_add(4_000), Ordering::SeqCst);
                             }
                             suppress_mpv_pos = true;
-                        } else {
-                            self.pending_resume_ms.store(0, Ordering::SeqCst);
-                            self.pending_resume_seek_sent.store(false, Ordering::SeqCst);
                         }
                     } else if now < deadline {
                         suppress_mpv_pos = true;
                     } else {
-                        let _ = player.set_property_string("start", "none");
+                        pending_failed = true;
                         self.pending_resume_ms.store(0, Ordering::SeqCst);
                         self.pending_resume_seek_sent.store(false, Ordering::SeqCst);
+                        self.pending_resume_deadline_ms.store(0, Ordering::SeqCst);
+                        suppress_mpv_pos = true;
+                    }
+                }
+                // Measured audio parameters from mpv itself (only once the new media is
+                // actually loaded and its position is trusted).
+                let loaded_evidence =
+                    self.mpv_file_loaded.load(Ordering::SeqCst) || saw_file_loaded;
+                if loaded_evidence && !suppress_mpv_pos {
+                    if let Some(sr) = player.get_property_i64("audio-params/samplerate") {
+                        if sr > 0 {
+                            mpv_sample_rate = Some(sr as u32);
+                        }
+                    }
+                    if let Some(codec) = player.get_property_string("audio-codec-name") {
+                        let trimmed = codec.trim();
+                        if !trimmed.is_empty() {
+                            mpv_codec = Some(trimmed.to_string());
+                        }
                     }
                 }
             });
+            let file_loaded_evidence =
+                self.mpv_file_loaded.load(Ordering::SeqCst) || saw_file_loaded;
             if mpv_pos_ms.is_some() && !suppress_mpv_pos {
                 self.mpv_seen_pos.store(true, Ordering::SeqCst);
             }
@@ -1052,24 +1146,67 @@ impl PlayerEngine {
                 }
             }
             let real_eof = !suppress_mpv_pos
+                && !pending_failed
                 && (mpv_eof
                     || (mpv_idle && self.mpv_seen_pos.load(Ordering::SeqCst) && past_grace));
 
-            let (snapshot, actions, sleep_paused) = {
+            let (snapshot, actions, sleep_paused, load_failed) = {
                 let Ok(mut core) = self.core.lock() else {
                     return self.fallback_snapshot();
                 };
                 if let Some(dur) = mpv_dur_ms {
                     core.machine.duration_ms = dur;
                 }
-                if suppress_mpv_pos && pending_target > 0 {
+                apply_loading_transition(
+                    &mut core.machine,
+                    now,
+                    // mpv truly producing audio: file loaded, time-pos available,
+                    // not idle and not EOF (paused-for-cache handled inside).
+                    file_loaded_evidence && mpv_pos_ms.is_some() && !mpv_idle && !mpv_eof,
+                    mpv_cache_stall,
+                );
+                if let Some(sr) = mpv_sample_rate {
+                    core.machine.stream_sample_rate = Some(sr);
+                }
+                if let Some(codec) = mpv_codec {
+                    core.machine.stream_codec = Some(codec);
+                }
+                let load_failed = pending_failed || (real_eof && core.machine.loading);
+                if load_failed {
+                    // 加载早期失败/超时：不要自动切下一首（会跳过整首），暂停并给出可重试错误。
+                    core.machine.state = PlaybackState::Paused;
+                    core.machine.loading = false;
+                    core.machine.stream_error = Some(STREAM_LOAD_FAILED_MSG.to_string());
+                    core.machine.stream_level = None;
+                    core.machine.stream_br = 0;
+                    core.machine.stream_encode_type = None;
+                    core.machine.stream_sample_rate = None;
+                    core.machine.stream_codec = None;
+                    core.machine.anchor_ms = now;
+                    (
+                        snapshot_from(&core, now, true),
+                        Vec::new(),
+                        false,
+                        true,
+                    )
+                } else if suppress_mpv_pos && pending_target > 0 {
                     core.machine.position_ms = if core.machine.duration_ms > 0 {
                         pending_target.min(core.machine.duration_ms)
                     } else {
                         pending_target
                     };
                     core.machine.anchor_ms = now;
+                    let (actions, sleep_paused) = tick_locked_after_position(&mut core, now);
+                    (
+                        snapshot_from(&core, now, true),
+                        actions,
+                        sleep_paused,
+                        false,
+                    )
                 } else if let Some(pos) = mpv_pos_ms {
+                    let pos = pending_landed_target
+                        .map(|target| pos.max(target))
+                        .unwrap_or(pos);
                     if core.machine.state == PlaybackState::Playing {
                         let prev = core.machine.position_ms;
                         if pos > prev {
@@ -1079,14 +1216,38 @@ impl PlayerEngine {
                     }
                     core.machine.position_ms = pos;
                     core.machine.anchor_ms = now;
-                } else if core.machine.state == PlaybackState::Playing {
-                    // Stream is still connecting/buffering in libmpv: hold the anchor instead
-                    // of ticking a fake wall-clock ahead of real audio.
-                    core.machine.anchor_ms = now;
-                }
-                if real_eof && core.machine.state == PlaybackState::Playing {
+                    if real_eof && core.machine.state == PlaybackState::Playing {
+                        self.mpv_media_active.store(false, Ordering::SeqCst);
+                        self.mpv_seen_pos.store(false, Ordering::SeqCst);
+                        self.mpv_file_loaded.store(false, Ordering::SeqCst);
+                        self.clear_pending_resume();
+                        if core.machine.duration_ms > 0 {
+                            core.machine.position_ms = core.machine.duration_ms;
+                            core.machine.anchor_ms = now;
+                        } else {
+                            core.machine.duration_ms = core.machine.position_ms.max(1);
+                        }
+                        let (actions, sleep_paused) = tick_locked(&mut core, now);
+                        (
+                            snapshot_from(&core, now, true),
+                            actions,
+                            sleep_paused,
+                            false,
+                        )
+                    } else {
+                        let (actions, sleep_paused) =
+                            tick_locked_after_position(&mut core, now);
+                        (
+                            snapshot_from(&core, now, true),
+                            actions,
+                            sleep_paused,
+                            false,
+                        )
+                    }
+                } else if real_eof && core.machine.state == PlaybackState::Playing {
                     self.mpv_media_active.store(false, Ordering::SeqCst);
                     self.mpv_seen_pos.store(false, Ordering::SeqCst);
+                    self.mpv_file_loaded.store(false, Ordering::SeqCst);
                     self.clear_pending_resume();
                     if core.machine.duration_ms > 0 {
                         core.machine.position_ms = core.machine.duration_ms;
@@ -1094,28 +1255,46 @@ impl PlayerEngine {
                         core.machine.duration_ms = core.machine.position_ms.max(1);
                     }
                     let (actions, sleep_paused) = tick_locked(&mut core, now);
-                    (snapshot_from(&core, now, true), actions, sleep_paused)
+                    (
+                        snapshot_from(&core, now, true),
+                        actions,
+                        sleep_paused,
+                        false,
+                    )
+                } else if core.machine.state == PlaybackState::Playing {
+                    // Stream is still connecting/buffering in libmpv: hold the anchor instead
+                    // of ticking a fake wall-clock ahead of real audio.
+                    core.machine.anchor_ms = now;
+                    let (actions, sleep_paused) =
+                        tick_locked_after_position(&mut core, now);
+                    (
+                        snapshot_from(&core, now, true),
+                        actions,
+                        sleep_paused,
+                        false,
+                    )
                 } else {
-                    let is_playing_track = core.machine.state == PlaybackState::Playing
-                        && core.machine.current_track.is_some();
-                    let sleep_paused = match core.sleep_timer.evaluate(now, is_playing_track) {
-                        SleepTimerOutcome::PauseNow => {
-                            core.machine.state = PlaybackState::Paused;
-                            core.machine.anchor_ms = now;
-                            true
-                        }
-                        SleepTimerOutcome::EnteredWaitingTrackEnd
-                        | SleepTimerOutcome::ExpiredWhileIdle
-                        | SleepTimerOutcome::None => false,
-                    };
-                    let actions = if sleep_paused || core.sleep_timer.is_waiting_track_end() {
-                        Vec::new()
-                    } else {
-                        tick_locked_preload_only(&mut core)
-                    };
-                    (snapshot_from(&core, now, true), actions, sleep_paused)
+                    let (actions, sleep_paused) =
+                        tick_locked_after_position(&mut core, now);
+                    (
+                        snapshot_from(&core, now, true),
+                        actions,
+                        sleep_paused,
+                        false,
+                    )
                 }
             };
+            if load_failed {
+                self.mpv_media_active.store(false, Ordering::SeqCst);
+                self.mpv_seen_pos.store(false, Ordering::SeqCst);
+                self.mpv_file_loaded.store(false, Ordering::SeqCst);
+                self.clear_pending_resume();
+                self.with_mpv(|p| {
+                    let _ = p.stop();
+                });
+                self.dispatch(actions);
+                return snapshot;
+            }
             if sleep_paused {
                 self.sleep_timer_paused_dirty.store(true, Ordering::SeqCst);
                 self.with_mpv(|p| {
@@ -1142,6 +1321,7 @@ impl PlayerEngine {
                 let sleep_paused = match core.sleep_timer.evaluate(now, is_playing_track) {
                     SleepTimerOutcome::PauseNow => {
                         core.machine.state = PlaybackState::Paused;
+                        core.machine.loading = false;
                         true
                     }
                     SleepTimerOutcome::EnteredWaitingTrackEnd
@@ -1247,6 +1427,14 @@ impl PlayerEngine {
             .lock()
             .ok()
             .and_then(|c| c.machine.current_track.clone())
+    }
+
+    /// Read the raw play/pause state without advancing any clock or side effects.
+    pub fn is_playing(&self) -> bool {
+        self.core
+            .lock()
+            .map(|c| c.machine.state == PlaybackState::Playing)
+            .unwrap_or(false)
     }
 
     /// Keep the in-memory playback mirror (current track + both queues) in sync after
@@ -1411,6 +1599,7 @@ impl PlayerEngine {
                 .or_else(|| core.queue.current().cloned().filter(|t| t.id > 0));
             core.machine.volume = vol;
             core.machine.played_ms = 0;
+            core.machine.loading = false;
             core.machine.stream_error = None;
             core.preload_done_for = None;
             if let Some(t) = track {
@@ -1429,6 +1618,10 @@ impl PlayerEngine {
                 core.machine.anchor_ms = now;
                 core.machine.state = PlaybackState::Paused;
                 core.machine.stream_level = mem.stream_level;
+                core.machine.stream_br = 0;
+                core.machine.stream_encode_type = None;
+                core.machine.stream_sample_rate = None;
+                core.machine.stream_codec = None;
             } else {
                 core.machine.current_track = None;
                 core.machine.duration_ms = 0;
@@ -1436,6 +1629,10 @@ impl PlayerEngine {
                 core.machine.anchor_ms = now;
                 core.machine.state = PlaybackState::Idle;
                 core.machine.stream_level = None;
+                core.machine.stream_br = 0;
+                core.machine.stream_encode_type = None;
+                core.machine.stream_sample_rate = None;
+                core.machine.stream_codec = None;
             }
             snapshot_from(&core, now, self.mpv_loaded())
         };
@@ -1458,6 +1655,18 @@ impl PlayerEngine {
     #[cfg(test)]
     fn pending_resume_target(&self) -> u64 {
         self.pending_resume_ms.load(Ordering::SeqCst)
+    }
+
+    /// Test-only: simulate that mpv has really started producing audio for the
+    /// currently playing track (clears loading and re-anchors the clock at `now`).
+    #[cfg(test)]
+    fn test_mark_media_started_at(&self, now: u64) {
+        if let Ok(mut core) = self.core.lock() {
+            if core.machine.state == PlaybackState::Playing {
+                core.machine.loading = false;
+                core.machine.anchor_ms = now;
+            }
+        }
     }
 
     /// Release libmpv when the user explicitly quits the application.
@@ -1489,33 +1698,36 @@ impl PlayerEngine {
                 } else {
                     start_pos_ms
                 };
-                if clamped > 500 {
-                    c.machine.position_ms = clamped;
+                // A resume target at/after (duration - 1500ms) is effectively EOF: replay from 0.
+                let effective = if dur > 0 && clamped >= dur.saturating_sub(1_500) {
+                    0
+                } else {
+                    clamped
+                };
+                if effective > 500 {
+                    c.machine.position_ms = effective;
                     c.machine.anchor_ms = now;
                 }
                 (
                     c.machine.state == PlaybackState::Playing,
                     c.machine.volume,
                     c.machine.playback_rate,
-                    clamped,
+                    effective,
                 )
             })
             .unwrap_or((true, 0.85, 1.0, start_pos_ms));
         let mut rc = -1;
         let speed_str = format!("{:.2}", normalize_playback_speed(playback_rate));
+        // Reset per-load observation flags before issuing loadfile.
+        self.mpv_file_loaded.store(false, Ordering::SeqCst);
+        self.mpv_seen_pos.store(false, Ordering::SeqCst);
         self.with_mpv(|player| {
             let _ = player.set_property_string("mute", "no");
             let _ = player.set_volume(volume);
             let _ = player.set_property_string("speed", &speed_str);
-            if effective_start_ms > 500 {
-                let start_str = format!("{:.3}", effective_start_ms as f64 / 1000.0);
-                let _ = player.set_property_string("start", &start_str);
-            } else {
-                let _ = player.set_property_string("start", "none");
-            }
-            // IMPORTANT: `loadfile` is asynchronous in libmpv — never clear `start=none`
-            // immediately here or mpv will ignore the resume offset and start from 00:00.
-            // `tick()` clears `start=none` once the file actually loads and verifies the seek.
+            // Always load from the beginning and let `tick()` issue one explicit absolute
+            // seek once the file is actually loaded. Never rely on the legacy `start` option.
+            let _ = player.set_property_string("start", "none");
             rc = player.load_file(url);
             if rc >= 0 {
                 player.pause(!playing);
@@ -1523,7 +1735,6 @@ impl PlayerEngine {
         });
         if rc >= 0 {
             self.mpv_media_active.store(true, Ordering::SeqCst);
-            self.mpv_seen_pos.store(false, Ordering::SeqCst);
             self.mpv_loaded_at_ms.store(now, Ordering::SeqCst);
             self.ao_health_checked_for_load_ms
                 .store(0, Ordering::SeqCst);
@@ -1535,12 +1746,28 @@ impl PlayerEngine {
             } else {
                 self.clear_pending_resume();
             }
+            if let Ok(mut core) = self.core.lock() {
+                core.machine.loading = true;
+                core.machine.anchor_ms = now;
+            }
+        } else {
+            // Load failed: do not claim any active media.
+            self.mpv_media_active.store(false, Ordering::SeqCst);
+            self.clear_pending_resume();
         }
         rc
     }
 
-    /// Record resolved stream metadata (e.g. `local`, `hires`, `exhigh`) and clear error.
-    pub fn mark_stream_ready(&self, track_id: u64, level: String) -> Option<PlayerSnapshot> {
+    /// Record real stream metadata returned by the resolver (actual level / bitrate /
+    /// encode type) and clear error. Never call this with an "expected" quality - only
+    /// with what the provider actually returned for this track.
+    pub fn mark_stream_ready(
+        &self,
+        track_id: u64,
+        level: String,
+        br: u32,
+        encode_type: Option<String>,
+    ) -> Option<PlayerSnapshot> {
         let now = now_ms();
         let Ok(mut core) = self.core.lock() else {
             return None;
@@ -1550,6 +1777,12 @@ impl PlayerEngine {
         }
         core.machine.stream_error = None;
         core.machine.stream_level = Some(level);
+        core.machine.stream_br = br;
+        core.machine.stream_encode_type = encode_type;
+        // mpv-measured params belong to the previous load; re-sampled once the new
+        // media is actually loaded.
+        core.machine.stream_sample_rate = None;
+        core.machine.stream_codec = None;
         Some(snapshot_from(&core, now, self.mpv_loaded()))
     }
 
@@ -1565,12 +1798,19 @@ impl PlayerEngine {
                 return None;
             }
             core.machine.state = PlaybackState::Paused;
+            core.machine.loading = false;
             core.machine.anchor_ms = now;
             core.machine.stream_error = Some(reason);
+            core.machine.stream_level = None;
+            core.machine.stream_br = 0;
+            core.machine.stream_encode_type = None;
+            core.machine.stream_sample_rate = None;
+            core.machine.stream_codec = None;
             snapshot_from(&core, now, self.mpv_loaded())
         };
         self.mpv_media_active.store(false, Ordering::SeqCst);
         self.mpv_seen_pos.store(false, Ordering::SeqCst);
+        self.mpv_file_loaded.store(false, Ordering::SeqCst);
         self.clear_pending_resume();
         self.with_mpv(|p| {
             let _ = p.stop();
@@ -1611,11 +1851,25 @@ impl PlayerEngine {
                 PlaybackState::Idle => {}
                 PlaybackState::Playing => {
                     core.machine.state = PlaybackState::Paused;
+                    core.machine.loading = false;
                     core.machine.anchor_ms = now;
                     mpv_pause = Some(true);
                 }
                 PlaybackState::Paused => {
                     core.machine.state = PlaybackState::Playing;
+                    if !self.mpv_media_active.load(Ordering::SeqCst) {
+                        // No real mpv media loaded (cold start / restored memory): enter loading
+                        // until the source is resolved and mpv actually starts producing audio.
+                        core.machine.loading = true;
+                        core.machine.stream_error = None;
+                        // Stale persisted metadata must not pose as the current playing quality
+                        // while the fresh resolution is still in flight.
+                        core.machine.stream_level = None;
+                        core.machine.stream_br = 0;
+                        core.machine.stream_encode_type = None;
+                        core.machine.stream_sample_rate = None;
+                        core.machine.stream_codec = None;
+                    }
                     core.machine.anchor_ms = now;
                     mpv_pause = Some(false);
                 }
@@ -1866,6 +2120,7 @@ impl PlayerEngine {
     fn fallback_snapshot(&self) -> PlayerSnapshot {
         PlayerSnapshot {
             playing: false,
+            loading: false,
             position_ms: 0,
             host_timestamp_ms: now_ms(),
             duration_ms: 0,
@@ -1875,6 +2130,10 @@ impl PlayerEngine {
             current_track: None,
             stream_error: None,
             stream_level: None,
+            stream_br: 0,
+            stream_encode_type: None,
+            stream_sample_rate: None,
+            stream_codec: None,
             mode: PlayMode::Sequential,
             queue_kind: QueueKind::Normal,
             sleep_timer: SleepTimerSnapshot::default(),
@@ -1899,8 +2158,13 @@ fn activate_locked(core: &mut CoreState, track: Track, now: u64) {
         m.playback_rate = 1.0;
     }
     m.state = PlaybackState::Playing;
+    m.loading = true;
     m.stream_error = None;
     m.stream_level = None;
+    m.stream_br = 0;
+    m.stream_encode_type = None;
+    m.stream_sample_rate = None;
+    m.stream_codec = None;
     core.preload_done_for = None;
     core.continuous_requested_for = None;
 }
@@ -1954,6 +2218,53 @@ fn tick_locked_preload_only(core: &mut CoreState) -> Vec<Action> {
     actions
 }
 
+/// Post-position bookkeeping: sleep-timer evaluation + next-track preload only.
+fn tick_locked_after_position(core: &mut CoreState, now: u64) -> (Vec<Action>, bool) {
+    let is_playing_track =
+        core.machine.state == PlaybackState::Playing && core.machine.current_track.is_some();
+    let sleep_paused = match core.sleep_timer.evaluate(now, is_playing_track) {
+        SleepTimerOutcome::PauseNow => {
+            core.machine.state = PlaybackState::Paused;
+            core.machine.loading = false;
+            core.machine.anchor_ms = now;
+            true
+        }
+        SleepTimerOutcome::EnteredWaitingTrackEnd
+        | SleepTimerOutcome::ExpiredWhileIdle
+        | SleepTimerOutcome::None => false,
+    };
+    let actions = if sleep_paused || core.sleep_timer.is_waiting_track_end() {
+        Vec::new()
+    } else {
+        tick_locked_preload_only(core)
+    };
+    (actions, sleep_paused)
+}
+
+/// Explicit loading-state transitions driven by mpv observations (pure, unit-testable).
+/// - after the file is loaded, `paused-for-cache` while playing => loading=true (freeze clock)
+/// - file loaded and no longer cache-stalled => loading=false
+/// - during the initial loadfile phase (file_loaded=false) leave loading as set by callers.
+fn apply_loading_transition(
+    m: &mut PlaybackMachine,
+    now: u64,
+    file_loaded: bool,
+    paused_for_cache: bool,
+) {
+    if m.state != PlaybackState::Playing {
+        return;
+    }
+    if paused_for_cache {
+        if file_loaded && !m.loading {
+            m.loading = true;
+            m.anchor_ms = now;
+        }
+    } else if file_loaded && m.loading {
+        m.loading = false;
+        m.anchor_ms = now;
+    }
+}
+
 /// Advance clock for normal ticking; handles completion (scrobble + auto-next),
 /// sleep timer deadlines/end-of-track pause, and the ~15s preload trigger.
 /// Returns `(actions, paused_by_sleep_timer)`.
@@ -1979,16 +2290,21 @@ fn tick_locked(core: &mut CoreState, now: u64) -> (Vec<Action>, bool) {
     {
         let m = &mut core.machine;
         if m.state == PlaybackState::Playing {
-            let wall_elapsed = advance_until.saturating_sub(m.anchor_ms);
-            m.anchor_ms = advance_until;
-            if wall_elapsed > 0 {
-                let song_delta = scale_elapsed_ms(wall_elapsed, m.playback_rate);
-                m.position_ms = m.position_ms.saturating_add(song_delta);
-                m.played_ms = m.played_ms.saturating_add(wall_elapsed);
-            }
-            if m.duration_ms > 0 && m.position_ms >= m.duration_ms {
-                m.position_ms = m.duration_ms;
-                finished = true;
+            if m.loading {
+                // Loading/buffering: freeze the clock, never advance a fake wall clock.
+                m.anchor_ms = now;
+            } else {
+                let wall_elapsed = advance_until.saturating_sub(m.anchor_ms);
+                m.anchor_ms = advance_until;
+                if wall_elapsed > 0 {
+                    let song_delta = scale_elapsed_ms(wall_elapsed, m.playback_rate);
+                    m.position_ms = m.position_ms.saturating_add(song_delta);
+                    m.played_ms = m.played_ms.saturating_add(wall_elapsed);
+                }
+                if m.duration_ms > 0 && m.position_ms >= m.duration_ms {
+                    m.position_ms = m.duration_ms;
+                    finished = true;
+                }
             }
         }
     }
@@ -1998,6 +2314,7 @@ fn tick_locked(core: &mut CoreState, now: u64) -> (Vec<Action>, bool) {
     match core.sleep_timer.evaluate(now, is_playing_track) {
         SleepTimerOutcome::PauseNow => {
             core.machine.state = PlaybackState::Paused;
+            core.machine.loading = false;
             core.machine.anchor_ms = now;
             paused_by_sleep = true;
             if !finished {
@@ -2021,6 +2338,7 @@ fn tick_locked(core: &mut CoreState, now: u64) -> (Vec<Action>, bool) {
 
         if paused_by_sleep || core.sleep_timer.consume_track_end() {
             core.machine.state = PlaybackState::Paused;
+            core.machine.loading = false;
             core.machine.position_ms = 0;
             core.machine.anchor_ms = now;
             core.preload_done_for = None;
@@ -2035,6 +2353,7 @@ fn tick_locked(core: &mut CoreState, now: u64) -> (Vec<Action>, bool) {
                 core.preload_done_for = None;
             } else {
                 core.machine.state = PlaybackState::Idle;
+                core.machine.loading = false;
             }
         } else if let Some(next) = core.queue.advance() {
             activate_locked(core, next, now);
@@ -2043,6 +2362,7 @@ fn tick_locked(core: &mut CoreState, now: u64) -> (Vec<Action>, bool) {
             activate_locked(core, cur, now);
         } else {
             core.machine.state = PlaybackState::Idle;
+            core.machine.loading = false;
         }
         return (actions, false);
     }
@@ -2056,7 +2376,7 @@ fn tick_locked(core: &mut CoreState, now: u64) -> (Vec<Action>, bool) {
 fn flush_for_manual_switch(core: &mut CoreState, now: u64, actions: &mut Vec<Action>) {
     {
         let m = &mut core.machine;
-        if m.state == PlaybackState::Playing {
+        if m.state == PlaybackState::Playing && !m.loading {
             let wall_elapsed = now.saturating_sub(m.anchor_ms);
             m.anchor_ms = now;
             if wall_elapsed > 0 {
@@ -2087,7 +2407,7 @@ fn flush_for_manual_switch(core: &mut CoreState, now: u64, actions: &mut Vec<Act
 fn snapshot_from(core: &CoreState, now: u64, mpv_loaded: bool) -> PlayerSnapshot {
     let m = &core.machine;
     let mut position_ms = m.position_ms;
-    if m.state == PlaybackState::Playing {
+    if m.state == PlaybackState::Playing && !m.loading {
         let delta = scale_elapsed_ms(now.saturating_sub(m.anchor_ms), m.playback_rate);
         position_ms = position_ms.saturating_add(delta);
     }
@@ -2096,6 +2416,7 @@ fn snapshot_from(core: &CoreState, now: u64, mpv_loaded: bool) -> PlayerSnapshot
     }
     PlayerSnapshot {
         playing: m.state == PlaybackState::Playing,
+        loading: m.loading,
         position_ms,
         host_timestamp_ms: now,
         duration_ms: m.duration_ms,
@@ -2105,6 +2426,10 @@ fn snapshot_from(core: &CoreState, now: u64, mpv_loaded: bool) -> PlayerSnapshot
         current_track: m.current_track.clone(),
         stream_error: m.stream_error.clone(),
         stream_level: m.stream_level.clone(),
+        stream_br: m.stream_br,
+        stream_encode_type: m.stream_encode_type.clone(),
+        stream_sample_rate: m.stream_sample_rate,
+        stream_codec: m.stream_codec.clone(),
         mode: core.queue.mode(),
         queue_kind: core.queue.active_kind(),
         sleep_timer: core.sleep_timer.snapshot(now),
@@ -2150,9 +2475,18 @@ mod tests {
             cover_url: String::new(),
             duration_ms,
             quality_label: "Hi-Res".into(),
+            playable_qualities: vec!["hires".into(), "lossless".into(), "exhigh".into(), "standard".into()],
+            max_playable_quality: Some("hires".into()),
             liked: false,
             fee: 0,
         }
+    }
+
+    fn track_with_qualities(id: u64, duration_ms: u64, qualities: &[&str]) -> Track {
+        let mut t = track(id, duration_ms);
+        t.playable_qualities = qualities.iter().map(|q| q.to_string()).collect();
+        t.max_playable_quality = qualities.first().map(|q| q.to_string());
+        t
     }
 
     #[test]
@@ -2192,6 +2526,7 @@ mod tests {
     fn playback_speed_scales_clock_and_respects_keep_on_track_change() {
         let engine = PlayerEngine::new();
         engine.play_tracks_at(vec![track(1, 100_000), track(2, 100_000)], 0, 1_000);
+        engine.test_mark_media_started_at(1_000);
         let s1 = engine.set_playback_speed_at(1.5, 2_000);
         assert!((s1.playback_rate - 1.5).abs() < 1e-6);
         assert_eq!(s1.position_ms, 1_000);
@@ -2272,6 +2607,7 @@ mod tests {
         let engine = PlayerEngine::new();
         let t = 1_000_000;
         engine.play_tracks_at(vec![track(1, 60_000), track(2, 50_000)], 0, t);
+        engine.test_mark_media_started_at(t);
         let s = engine.toggle_play_at(t + 5_000);
         assert!(!s.playing);
         assert_eq!(s.position_ms, 5_000);
@@ -2279,6 +2615,7 @@ mod tests {
         assert_eq!(s2.position_ms, 5_000); // paused: no progression
         let s3 = engine.toggle_play_at(t + 20_000);
         assert!(s3.playing);
+        engine.test_mark_media_started_at(t + 20_000);
         let s4 = engine.snapshot_at(t + 23_000);
         assert_eq!(s4.position_ms, 8_000);
     }
@@ -2288,6 +2625,7 @@ mod tests {
         let (engine, rec) = engine_with_recorder();
         let t = 2_000_000;
         engine.play_tracks_at(vec![track(1, 60_000), track(2, 50_000)], 0, t);
+        engine.test_mark_media_started_at(t);
         // at 44_000 played => remaining 16s: no preload yet
         engine.snapshot_at(t + 44_000);
         assert!(rec.preloads.lock().unwrap().is_empty());
@@ -2305,6 +2643,7 @@ mod tests {
         let (engine, rec) = engine_with_recorder();
         let t = 3_000_000;
         engine.play_tracks_at(vec![track(1, 60_000), track(2, 50_000)], 0, t);
+        engine.test_mark_media_started_at(t);
         let snap = engine.next_track_at(t + 12_400);
         assert_eq!(snap.current_track.as_ref().unwrap().id, 2);
         let scrobbles = rec.scrobbles.lock().unwrap();
@@ -2317,6 +2656,7 @@ mod tests {
         let (engine, rec) = engine_with_recorder();
         let t = 4_000_000;
         engine.play_tracks_at(vec![track(1, 20_000), track(2, 30_000)], 0, t);
+        engine.test_mark_media_started_at(t);
         // Jump past end: completion triggers scrobble + auto-next.
         let snap = engine.snapshot_at(t + 20_500);
         assert_eq!(snap.current_track.as_ref().unwrap().id, 2);
@@ -2333,6 +2673,7 @@ mod tests {
         let (engine, rec) = engine_with_recorder();
         let t = 5_000_000;
         engine.play_tracks_at(vec![track(1, 10_000), track(2, 30_000)], 0, t);
+        engine.test_mark_media_started_at(t);
         engine.set_mode(PlayMode::Single);
         let snap = engine.snapshot_at(t + 10_200);
         assert_eq!(snap.current_track.as_ref().unwrap().id, 1);
@@ -2346,6 +2687,7 @@ mod tests {
         let (engine, rec) = engine_with_recorder();
         let t = 6_000_000;
         engine.play_tracks_at(vec![track(1, 10_000), track(2, 30_000)], 0, t);
+        engine.test_mark_media_started_at(t);
         let snap = engine.prev_track_at(t + 3_000);
         assert_eq!(snap.current_track.as_ref().unwrap().id, 2);
         assert_eq!(rec.scrobbles.lock().unwrap()[0], (1, 9001, 3));
@@ -2382,6 +2724,7 @@ mod tests {
         engine2.set_quality("lossless");
         let t = 8_000_000;
         engine2.play_tracks_at(vec![track(1, 30_000), track(2, 30_000)], 0, t);
+        engine2.test_mark_media_started_at(t);
         engine2.snapshot_at(t + 16_000); // remaining 14s -> preload with lossless
         assert_eq!(rec.preloads.lock().unwrap()[0], (2, "lossless".to_string()));
     }
@@ -2391,7 +2734,9 @@ mod tests {
         let engine = PlayerEngine::new();
         let t = 9_000_000;
         engine.play_tracks_at(vec![track(1, 100_000)], 0, t);
+        engine.test_mark_media_started_at(t);
         let s = engine.seek_at(42_000, t + 1_000);
+        // seek keeps the stream loaded (no loading state in this scenario)
         assert_eq!(s.position_ms, 42_000);
         let s2 = engine.snapshot_at(t + 2_000);
         assert_eq!(s2.position_ms, 43_000);
@@ -2411,6 +2756,7 @@ mod tests {
             1,
             t,
         );
+        engine.test_mark_media_started_at(t);
         engine.set_volume_at(0.62, t);
         engine.seek_at(74_500, t + 500);
         let mem = engine.export_memory_at(t + 1_500);
@@ -2477,10 +2823,181 @@ mod tests {
     }
 
     #[test]
+    fn cold_start_restored_then_toggle_play_holds_position_until_audio_starts() {
+        let engine = PlayerEngine::new();
+        let base = now_ms();
+        let mem = PlaybackMemory {
+            normal_tracks: vec![track(1, 200_000), track(2, 180_000)],
+            normal_cursor: Some(0),
+            heart_tracks: Vec::new(),
+            heart_cursor: None,
+            active_queue: QueueKind::Normal,
+            mode: PlayMode::Sequential,
+            volume: 0.8,
+            current_track: Some(track(1, 200_000)),
+            position_ms: 112_340,
+            duration_ms: 200_000,
+            stream_level: Some("lossless".into()),
+            saved_at_ms: base,
+        };
+        let restored = engine.restore_memory(mem);
+        assert!(!restored.playing);
+        assert!(!restored.loading);
+        assert_eq!(restored.position_ms, 112_340);
+
+        let toggled = engine.toggle_play_at(base + 10);
+        assert!(toggled.playing);
+        assert!(toggled.loading);
+        assert_eq!(toggled.position_ms, 112_340);
+
+        if engine.mpv_loaded() {
+            let rc = engine.open_url_at("https://127.0.0.1:1/nonexistent.mp3", 112_340);
+            if rc >= 0 {
+                assert_eq!(engine.pending_resume_target(), 112_340);
+            }
+        }
+
+        // During loading the position stays frozen at the restored progress (no drift, no jump).
+        let held = engine.snapshot_at(base + 5_000);
+        assert!(held.loading);
+        assert_eq!(held.position_ms, 112_340);
+        let held2 = engine.snapshot_at(base + 9_000);
+        assert!(held2.loading);
+        assert_eq!(held2.position_ms, 112_340);
+
+        // Simulated audio start clears loading and the clock advances from the restored point.
+        engine.test_mark_media_started_at(base + 9_000);
+        let moving = engine.snapshot_at(base + 11_000);
+        assert!(!moving.loading);
+        assert_eq!(moving.position_ms, 114_340);
+
+        // Manual seek supersedes the pending resume target.
+        let sought = engine.seek_at(45_000, base + 11_000);
+        assert_eq!(sought.position_ms, 45_000);
+        assert_eq!(engine.pending_resume_target(), 0);
+    }
+
+    #[test]
+    fn track_switch_enters_loading_and_freezes_until_audio_started() {
+        let engine = PlayerEngine::new();
+        let t = 70_000_000;
+        let snap = engine.play_tracks_at(vec![track(1, 60_000), track(2, 60_000)], 0, t);
+        assert!(snap.playing);
+        assert!(snap.loading);
+        let frozen = engine.snapshot_at(t + 4_000);
+        assert!(frozen.loading);
+        assert_eq!(frozen.position_ms, 0);
+
+        engine.test_mark_media_started_at(t + 4_000);
+        let moving = engine.snapshot_at(t + 6_000);
+        assert!(!moving.loading);
+        assert_eq!(moving.position_ms, 2_000);
+
+        let next = engine.next_track_at(t + 6_000);
+        assert_eq!(next.current_track.as_ref().unwrap().id, 2);
+        assert!(next.loading);
+        assert_eq!(next.position_ms, 0);
+        let frozen2 = engine.snapshot_at(t + 10_000);
+        assert!(frozen2.loading);
+        assert_eq!(frozen2.position_ms, 0);
+
+        engine.test_mark_media_started_at(t + 10_000);
+        let moving2 = engine.snapshot_at(t + 11_000);
+        assert!(!moving2.loading);
+        assert_eq!(moving2.position_ms, 1_000);
+    }
+
+    #[test]
+    fn paused_for_cache_reenters_loading_freezes_then_resumes() {
+        let engine = PlayerEngine::new();
+        let t = 80_000_000;
+        engine.play_tracks_at(vec![track(1, 60_000), track(2, 60_000)], 0, t);
+        engine.test_mark_media_started_at(t);
+        let playing = engine.snapshot_at(t + 3_000);
+        assert!(!playing.loading);
+        assert_eq!(playing.position_ms, 3_000);
+
+        // Simulate mpv reporting paused-for-cache after the file was already loaded.
+        {
+            let mut core = engine.core.lock().unwrap();
+            apply_loading_transition(&mut core.machine, t + 3_000, true, true);
+        }
+        let stalled = engine.snapshot_at(t + 6_000);
+        assert!(stalled.loading);
+        assert_eq!(stalled.position_ms, 3_000);
+        let still = engine.snapshot_at(t + 9_000);
+        assert!(still.loading);
+        assert_eq!(still.position_ms, 3_000);
+
+        // Cache recovers: loading clears and the clock resumes from the frozen position.
+        {
+            let mut core = engine.core.lock().unwrap();
+            apply_loading_transition(&mut core.machine, t + 9_000, true, false);
+        }
+        let resumed = engine.snapshot_at(t + 11_000);
+        assert!(!resumed.loading);
+        assert_eq!(resumed.position_ms, 5_000);
+    }
+
+    #[test]
+    fn pause_error_and_restore_clear_loading_and_keep_position() {
+        let engine = PlayerEngine::new();
+        let t = 90_000_000;
+        engine.play_tracks_at(vec![track(1, 60_000), track(2, 60_000)], 0, t);
+        engine.test_mark_media_started_at(t);
+        let playing = engine.snapshot_at(t + 2_000);
+        assert!(!playing.loading);
+        assert_eq!(playing.position_ms, 2_000);
+
+        // toggle pause -> loading=false, position kept
+        let paused = engine.toggle_play_at(t + 2_000);
+        assert!(!paused.playing);
+        assert!(!paused.loading);
+        assert_eq!(paused.position_ms, 2_000);
+
+        // toggle resume without real media -> loading=true and position frozen
+        let resumed = engine.toggle_play_at(t + 4_000);
+        assert!(resumed.playing);
+        assert!(resumed.loading);
+        assert_eq!(resumed.position_ms, 2_000);
+        let held = engine.snapshot_at(t + 7_000);
+        assert_eq!(held.position_ms, 2_000);
+
+        // fail_stream -> loading=false, paused, error surfaced, position kept
+        let failed = engine.fail_stream(1, "boom".to_string()).unwrap();
+        assert!(!failed.playing);
+        assert!(!failed.loading);
+        assert_eq!(failed.position_ms, 2_000);
+        assert_eq!(failed.stream_error.as_deref(), Some("boom"));
+
+        // restore_memory -> loading=false, paused, restored position preserved
+        let mem = PlaybackMemory {
+            normal_tracks: vec![track(1, 60_000)],
+            normal_cursor: Some(0),
+            heart_tracks: Vec::new(),
+            heart_cursor: None,
+            active_queue: QueueKind::Normal,
+            mode: PlayMode::Sequential,
+            volume: 0.7,
+            current_track: Some(track(1, 60_000)),
+            position_ms: 55_000,
+            duration_ms: 60_000,
+            stream_level: None,
+            saved_at_ms: t,
+        };
+        let restored = engine.restore_memory(mem);
+        assert!(!restored.playing);
+        assert!(!restored.loading);
+        assert_eq!(restored.position_ms, 55_000);
+        assert_eq!(restored.current_track.as_ref().unwrap().id, 1);
+    }
+
+    #[test]
     fn sleep_timer_pauses_immediately_at_deadline_without_overshooting() {
         let engine = PlayerEngine::new();
         let t = 20_000_000;
         engine.play_tracks_at(vec![track(1, 180_000), track(2, 180_000)], 0, t);
+        engine.test_mark_media_started_at(t);
         let armed = engine.set_sleep_timer_at(true, Some(1), Some(false), None, t + 5_000);
         assert!(armed.sleep_timer.active);
         assert!(!armed.sleep_timer.waiting_track_end);
@@ -2509,6 +3026,7 @@ mod tests {
         let (engine, rec) = engine_with_recorder();
         let t = 30_000_000;
         engine.play_tracks_at(vec![track(1, 90_000), track(2, 90_000)], 0, t);
+        engine.test_mark_media_started_at(t);
         let armed = engine.set_sleep_timer_at(true, Some(1), Some(true), None, t);
         assert!(armed.sleep_timer.active);
         assert!(armed.sleep_timer.finish_current_track);
@@ -2542,6 +3060,7 @@ mod tests {
         let t = 40_000_000;
         engine.set_mode(PlayMode::Single);
         engine.play_tracks_at(vec![track(1, 20_000), track(2, 20_000)], 0, t);
+        engine.test_mark_media_started_at(t);
 
         // Direct "finish current track" mode (minutes = 0, finish_current_track = true)
         let armed = engine.set_sleep_timer_at(true, Some(0), Some(true), None, t + 2_000);
@@ -2569,6 +3088,7 @@ mod tests {
         let t = 50_000_000;
         engine.set_continuous_play(true);
         engine.play_tracks_at(vec![track(1, 30_000), track(2, 30_000)], 1, t);
+        engine.test_mark_media_started_at(t);
 
         // Before 15s remaining window: no tail recommendation yet
         engine.snapshot_at(t + 10_000);
@@ -2604,6 +3124,7 @@ mod tests {
         let t = 60_000_000;
         // Disabled by default
         engine.play_tracks_at(vec![track(1, 20_000)], 0, t);
+        engine.test_mark_media_started_at(t);
         engine.snapshot_at(t + 10_000);
         assert!(rec.tail_recommends.lock().unwrap().is_empty());
 
@@ -2618,5 +3139,122 @@ mod tests {
         engine.set_sleep_timer_at(true, Some(0), Some(true), None, t + 13_000);
         engine.snapshot_at(t + 14_000);
         assert!(rec.tail_recommends.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn stream_quality_snapshot_reflects_provider_result_and_clears_on_track_switch() {
+        let t = 80_000_000;
+        let engine = PlayerEngine::new();
+        let a = track_with_qualities(
+            1,
+            200_000,
+            &["jymaster", "hires", "lossless", "exhigh", "standard"],
+        );
+        let b = track_with_qualities(2, 200_000, &["exhigh", "standard"]);
+        engine.set_quality("jymaster");
+        engine.play_tracks_at(vec![a, b], 0, t);
+        let loading = engine.snapshot_at(t + 100);
+        assert!(loading.loading);
+        assert_eq!(loading.stream_level, None);
+        assert_eq!(loading.stream_br, 0);
+        assert_eq!(loading.stream_encode_type, None);
+        assert_eq!(loading.stream_sample_rate, None);
+        assert_eq!(loading.stream_codec, None);
+
+        // Actual provider result lower than the requested tier: report exactly what came back.
+        let resolved = engine
+            .mark_stream_ready(1, "exhigh".into(), 320_000, Some("mp3".into()))
+            .unwrap();
+        assert_eq!(resolved.stream_level.as_deref(), Some("exhigh"));
+        assert_eq!(resolved.stream_br, 320_000);
+        assert_eq!(resolved.stream_encode_type.as_deref(), Some("mp3"));
+        assert!(resolved.loading, "metadata arrival alone must not clear loading");
+        assert!(engine
+            .mark_stream_ready(2, "jymaster".into(), 4_999_000, Some("flac".into()))
+            .is_none());
+
+        engine.test_mark_media_started_at(t + 1_000);
+        let playing = engine.snapshot_at(t + 2_000);
+        assert!(!playing.loading);
+        assert_eq!(playing.stream_level.as_deref(), Some("exhigh"));
+        assert_eq!(playing.stream_br, 320_000);
+        assert_eq!(playing.stream_encode_type.as_deref(), Some("mp3"));
+        assert_eq!(engine.quality(), "jymaster");
+
+        // Track switch clears the previous track's actual quality immediately.
+        let next = engine.next_track_at(t + 2_000);
+        assert_eq!(next.current_track.as_ref().unwrap().id, 2);
+        assert!(next.loading);
+        assert_eq!(next.stream_level, None);
+        assert_eq!(next.stream_br, 0);
+        assert_eq!(next.stream_encode_type, None);
+        assert_eq!(next.stream_sample_rate, None);
+        assert_eq!(next.stream_codec, None);
+
+        let resolved_b = engine
+            .mark_stream_ready(2, "standard".into(), 128_000, Some("mp3".into()))
+            .unwrap();
+        assert_eq!(resolved_b.stream_level.as_deref(), Some("standard"));
+        assert_eq!(resolved_b.stream_br, 128_000);
+        assert_eq!(resolved_b.stream_encode_type.as_deref(), Some("mp3"));
+        assert_eq!(engine.quality(), "jymaster");
+
+        // Failure clears actual stream metadata and loading.
+        let failed = engine.fail_stream(2, "版权受限".into()).unwrap();
+        assert!(!failed.loading);
+        assert_eq!(failed.stream_level, None);
+        assert_eq!(failed.stream_br, 0);
+        assert_eq!(failed.stream_encode_type, None);
+    }
+
+    #[test]
+    fn per_track_request_level_falls_back_without_polluting_global_preference() {
+        let engine = PlayerEngine::new();
+        assert_eq!(engine.set_quality("jymaster"), "jymaster");
+        let master =
+            track_with_qualities(1, 180_000, &["jymaster", "hires", "lossless", "exhigh", "standard"]);
+        let ex_only = track_with_qualities(2, 180_000, &["exhigh", "standard"]);
+        let std_only = track_with_qualities(3, 180_000, &["standard"]);
+        let hires_max = track_with_qualities(4, 180_000, &["hires", "lossless", "exhigh", "standard"]);
+
+        // High -> exhigh-only -> standard-only -> master: each track resolves independently,
+        // while the global preferred quality stays at its highest setting.
+        for (tr, expected) in [
+            (&master, "jymaster"),
+            (&ex_only, "exhigh"),
+            (&std_only, "standard"),
+            (&hires_max, "hires"),
+            (&master, "jymaster"),
+        ] {
+            assert_eq!(
+                crate::api::models::resolve_request_level(&engine.quality(), tr),
+                expected
+            );
+            assert_eq!(
+                engine.quality(),
+                "jymaster",
+                "per-track fallback must never overwrite the global preference"
+            );
+        }
+
+        engine.play_tracks_at(
+            vec![master.clone(), ex_only.clone(), std_only.clone(), hires_max.clone()],
+            0,
+            1,
+        );
+        let q = engine.queue_snapshot();
+        assert_eq!(q.queue[1].playable_qualities, vec!["exhigh", "standard"]);
+        assert_eq!(q.queue[2].playable_qualities, vec!["standard"]);
+        assert_eq!(q.queue[2].max_playable_quality.as_deref(), Some("standard"));
+        assert_eq!(q.queue[3].max_playable_quality.as_deref(), Some("hires"));
+        assert_eq!(q.queue[0].max_playable_quality.as_deref(), Some("jymaster"));
+
+        // Lowering the global preference still caps what gets requested for a master track.
+        engine.set_quality("standard");
+        assert_eq!(
+            crate::api::models::resolve_request_level(&engine.quality(), &master),
+            "standard"
+        );
+        assert_eq!(engine.quality(), "standard");
     }
 }
