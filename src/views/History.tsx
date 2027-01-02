@@ -3,6 +3,8 @@ import { AlbumLink } from "../components/AlbumLink";
 import { ArtistLinks } from "../components/ArtistLinks";
 import { FurinaEmptyState } from "../components/FurinaEmptyState";
 import { InlineCollapse } from "../components/InlineCollapse";
+import { LongPressHeartButton } from "../components/LongPressHeartButton";
+import { openTrackMenuFromEvent } from "../components/TrackMenu";
 import { useSlidingIndicator } from "../hooks/useSlidingIndicator";
 import { isTauri } from "../lib/env";
 import {
@@ -667,6 +669,13 @@ export function History() {
                   data-selected={isSelected ? "true" : "false"}
                   onClick={() => setSelectedRowKey(rowKey)}
                   onDoubleClick={() => handlePlayTrack(item.track)}
+                  onContextMenu={(event) => {
+                    openTrackMenuFromEvent(event, {
+                      track: item.track,
+                      source: "history",
+                      onPlay: () => handlePlayTrack(item.track),
+                    });
+                  }}
                 >
                   <span className={styles.rankBadge} data-top={topThree ? "true" : "false"}>
                     {String(item.rank).padStart(2, "0")}
@@ -704,20 +713,20 @@ export function History() {
                     </span>
                   </div>
 
-                  <div className={styles.rowActions}>
-                    <button
-                      type="button"
+                  <div
+                    className={styles.rowActions}
+                    onClick={(event) => event.stopPropagation()}
+                    onDoubleClick={(event) => event.stopPropagation()}
+                  >
+                    <LongPressHeartButton
+                      track={item.track}
+                      liked={isLiked}
                       className={styles.rowIconBtn}
-                      data-liked={isLiked ? "true" : "false"}
-                      aria-label={isLiked ? "取消喜欢" : "喜欢"}
-                      title={isLiked ? "取消喜欢" : "喜欢"}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        void toggleLike(item.track.id);
-                      }}
+                      title={isLiked ? "取消喜欢（长按可添加到歌单）" : "喜欢（长按可添加到歌单）"}
+                      onToggle={(id) => void toggleLike(id)}
                     >
                       <IconHeart filled={isLiked} />
-                    </button>
+                    </LongPressHeartButton>
                     <button
                       type="button"
                       className={styles.rowQueueBtn}
@@ -729,6 +738,21 @@ export function History() {
                       }}
                     >
                       <IconQueueAdd />
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.rowIconBtn}
+                      aria-label={`更多操作 ${item.track.title}`}
+                      title="更多操作（右键菜单）"
+                      onClick={(event) => {
+                        openTrackMenuFromEvent(event, {
+                          track: item.track,
+                          source: "history",
+                          onPlay: () => handlePlayTrack(item.track),
+                        });
+                      }}
+                    >
+                      ⋯
                     </button>
                   </div>
                 </div>
@@ -763,6 +787,13 @@ export function History() {
                   data-selected={isSelected ? "true" : "false"}
                   onClick={() => setSelectedRowKey(rowKey)}
                   onDoubleClick={() => handlePlayTrack(entry.track)}
+                  onContextMenu={(event) => {
+                    openTrackMenuFromEvent(event, {
+                      track: entry.track,
+                      source: "history",
+                      onPlay: () => handlePlayTrack(entry.track),
+                    });
+                  }}
                 >
                   <span className={styles.indexNum}>
                     {isPlayingRow && playing ? "▶" : String(idx + 1).padStart(2, "0")}
@@ -803,20 +834,20 @@ export function History() {
                     {formatPlayedAt(entry.played_at_ms)}
                   </span>
 
-                  <div className={styles.rowActions}>
-                    <button
-                      type="button"
+                  <div
+                    className={styles.rowActions}
+                    onClick={(event) => event.stopPropagation()}
+                    onDoubleClick={(event) => event.stopPropagation()}
+                  >
+                    <LongPressHeartButton
+                      track={entry.track}
+                      liked={isLiked}
                       className={styles.rowIconBtn}
-                      data-liked={isLiked ? "true" : "false"}
-                      aria-label={isLiked ? "取消喜欢" : "喜欢"}
-                      title={isLiked ? "取消喜欢" : "喜欢"}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        void toggleLike(entry.track.id);
-                      }}
+                      title={isLiked ? "取消喜欢（长按可添加到歌单）" : "喜欢（长按可添加到歌单）"}
+                      onToggle={(id) => void toggleLike(id)}
                     >
                       <IconHeart filled={isLiked} />
-                    </button>
+                    </LongPressHeartButton>
                     <button
                       type="button"
                       className={styles.rowQueueBtn}
@@ -843,6 +874,21 @@ export function History() {
                         <IconTrash />
                       </button>
                     ) : null}
+                    <button
+                      type="button"
+                      className={styles.rowIconBtn}
+                      aria-label={`更多操作 ${entry.track.title}`}
+                      title="更多操作（右键菜单）"
+                      onClick={(event) => {
+                        openTrackMenuFromEvent(event, {
+                          track: entry.track,
+                          source: "history",
+                          onPlay: () => handlePlayTrack(entry.track),
+                        });
+                      }}
+                    >
+                      ⋯
+                    </button>
                   </div>
                 </div>
               );

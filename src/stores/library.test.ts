@@ -36,6 +36,40 @@ describe("library store (demo fallback)", () => {
     expect(s.playlistTracks[0]!.id).toBe(DEMO_TRACKS[16]!.id);
   });
 
+  it("loadPlaylist upserts a placeholder summary for an unknown demo playlist", async () => {
+    const before = useLibraryStore.getState().playlists.length;
+
+    await useLibraryStore.getState().loadPlaylist(4242);
+
+    let s = useLibraryStore.getState();
+    expect(s.activePlaylistId).toBe(4242);
+    expect(s.playlistTracks.length).toBe(DEMO_TRACKS.length);
+    expect(s.error).toBeNull();
+    // 头部按 id 回显需要命中：未收录的歌单补一条占位摘要。
+    expect(s.playlists.length).toBe(before + 1);
+    const placeholder = s.playlists.find((p) => p.id === 4242);
+    expect(placeholder?.name).toBe("演示歌单 4242");
+    expect(placeholder?.track_count).toBe(DEMO_TRACKS.length);
+    expect(placeholder?.subscribed).toBe(false);
+
+    // 重复进入同一个歌单不会继续叠加占位行。
+    await useLibraryStore.getState().loadPlaylist(4242);
+    s = useLibraryStore.getState();
+    expect(s.playlists.length).toBe(before + 1);
+  });
+
+  it("loadPlaylist keeps a known demo summary untouched instead of duplicating it", async () => {
+    const before = useLibraryStore.getState().playlists;
+    const original = before.find((p) => p.id === 9003);
+
+    await useLibraryStore.getState().loadPlaylist(9003);
+    await useLibraryStore.getState().loadPlaylist(9003);
+
+    const after = useLibraryStore.getState().playlists;
+    expect(after.length).toBe(before.length);
+    expect(after.find((p) => p.id === 9003)).toEqual(original);
+  });
+
   it("loadDaily(true) rotates the demo daily set", async () => {
     const before = useLibraryStore.getState().dailyTracks[0]!.id;
     await useLibraryStore.getState().loadDaily(true);

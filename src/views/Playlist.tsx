@@ -1,10 +1,22 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type WheelEvent } from "react";
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type WheelEvent,
+} from "react";
+import { createPortal } from "react-dom";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { AlbumLink } from "../components/AlbumLink";
 import { ArtistLinks } from "../components/ArtistLinks";
 import { FurinaEmptyState } from "../components/FurinaEmptyState";
 import { InlineCollapse } from "../components/InlineCollapse";
+import { LongPressHeartButton } from "../components/LongPressHeartButton";
 import { PlayingBars } from "../components/PlayingBars";
+import { openTrackMenuFromEvent } from "../components/TrackMenu";
 import { useAnimatedPresence } from "../hooks/useAnimatedPresence";
 import { useSlidingIndicator } from "../hooks/useSlidingIndicator";
 import { MOTION_DURATIONS } from "../lib/motion";
@@ -30,8 +42,9 @@ import {
   toggleIdInSet,
   type PlaylistFilterTab,
 } from "../lib/trackActions";
+import { PLAYLIST_NAME_MAX } from "../services/playlist";
 import { useDownloadsStore } from "../stores/downloads";
-import { useLibraryStore } from "../stores/library";
+import { canEditPlaylist, useLibraryStore } from "../stores/library";
 import { usePlayerStore } from "../stores/player";
 import { useUiStore } from "../stores/ui";
 import styles from "./Playlist.module.css";
@@ -67,15 +80,21 @@ export function Playlist({ mode }: PlaylistProps) {
   const likedIds = useLibraryStore((s) => s.likedIds);
   const demoMode = useLibraryStore((s) => s.demoMode);
   const authStatus = useLibraryStore((s) => s.authStatus);
+  const libraryError = useLibraryStore((s) => s.error);
   const openLoginModal = useLibraryStore((s) => s.openLoginModal);
   const loadPlaylist = useLibraryStore((s) => s.loadPlaylist);
   const toggleLike = useLibraryStore((s) => s.toggleLike);
+  const isPlaylistSubscribed = useLibraryStore((s) => s.isPlaylistSubscribed);
+  const togglePlaylistSubscribe = useLibraryStore((s) => s.togglePlaylistSubscribe);
+  const subscriptionPending = useLibraryStore((s) => s.subscriptionPending);
 
   const currentTrackId = usePlayerStore((s) => s.currentTrack.id);
   const playing = usePlayerStore((s) => s.playing);
+  const queueBusy = usePlayerStore((s) => s.queueBusy);
   const heartSourceNote = usePlayerStore((s) => s.heartSourceNote);
   const playQueue = usePlayerStore((s) => s.playQueue);
   const playHeart = usePlayerStore((s) => s.playHeart);
+  const insertNext = usePlayerStore((s) => s.insertNext);
 
   const downloadTasks = useDownloadsStore((s) => s.tasks);
   const enqueueDownloads = useDownloadsStore((s) => s.enqueue);
@@ -104,6 +123,18 @@ export function Playlist({ mode }: PlaylistProps) {
   if (downloadFeedback) lastFeedbackRef.current = downloadFeedback;
   const [backupOpen, setBackupOpen] = useState(false);
 
+  // 歌单管理（新建 / 重命名 / 简介 / 删除）
+  type PlaylistDialogState =
+    | { mode: "create" }
+    | { mode: "edit"; playlist: PlaylistSummary }
+    | { mode: "delete"; playlist: PlaylistSummary };
+  const [plDialog, setPlDialog] = useState<PlaylistDialogState | null>(null);
+  const [plNameDraft, setPlNameDraft] = useState("");
+  const [plDescDraft, setPlDescDraft] = useState("");
+  const [plPrivate, setPlPrivate] = useState(false);
+  const [plBusy, setPlBusy] = useState(false);
+  const [plDialogError, setPlDialogError] = useState<string | null>(null);
+
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const railRef = useRef<HTMLDivElement | null>(null);
   const filterPillsRef = useRef<HTMLDivElement | null>(null);
@@ -127,7 +158,7 @@ export function Playlist({ mode }: PlaylistProps) {
   useEffect(() => {
     if (mode !== "playlists") return;
     if (demoMode) return;
-    if (playlists.length > 0 && !playlists.some((p) => p.id === activePlaylistId)) {
+    if (playlists.length > 0 && activePlaylistId <= 0) {
       const first = playlists[0];
       if (first) void loadPlaylist(first.id);
     }
@@ -179,10 +210,17 @@ export function Playlist({ mode }: PlaylistProps) {
     return likedTracks;
   }, [demoMode, remoteLikedPlaylist, activePlaylistId, playlistTracks, likedTracks, likedIds]);
 
+  // 只认「activePlaylistId 对应的那张歌单」。此处**不能**回落到 playlists[0]：
+  // 回落会让头部封面 / 名称 / creator 指向另一个歌单，而下方列表来自
+  // `playlistTracks`（当前歌单的曲目），形成「头与列表错位」，并会让收藏按钮
+  // 作用到回落对象上。找不到就返回 undefined，由渲染处的占位分支
+  // （默认封面 / 「收藏歌单」）兜底。
   const activePlaylist = useMemo(
-    () => playlists.find((p) => p.id === activePlaylistId) ?? playlists[0],
+    () => playlists.find((p) => p.id === activePlaylistId) ?? undefined,
     [playlists, activePlaylistId]
   );
+  const activePlaylistCreator = activePlaylist?.creator?.trim() ?? "";
+  const isPlaylistUnready = mode === "playlists" && activePlaylist === undefined;
 
   const groupCounts = useMemo(() => countPlaylistGroups(playlists), [playlists]);
   const visiblePlaylists = useMemo(
@@ -284,6 +322,309 @@ export function Playlist({ mode }: PlaylistProps) {
     showDownloadNotice(`已加入下载队列：《${track.title}》`);
   };
 
+  const handlePlayNext = async (track: Track) => {
+    const ok = await insertNext([track]);
+    showDownloadNotice(ok ? `已加入下一首播放：《${track.title}》` : "播放队列操作繁忙，请稍后重试");
+  };
+
+  const openCreatePlaylistDialog = () => {
+    setPlNameDraft("");
+    setPlDescDraft("");
+    setPlPrivate(false);
+    setPlDialogError(null);
+    setPlDialog({ mode: "create" });
+  };
+
+  const openEditPlaylistDialog = (pl: PlaylistSummary) => {
+    if (!canEditPlaylist(pl)) {
+      showDownloadNotice("仅支持编辑自建歌单");
+      return;
+    }
+    setPlNameDraft(pl.name);
+    setPlDescDraft(pl.description ?? "");
+    setPlPrivate(false);
+    setPlDialogError(null);
+    setPlDialog({ mode: "edit", playlist: pl });
+  };
+
+  const openDeletePlaylistDialog = (pl: PlaylistSummary) => {
+    if (pl.subscribed || pl.special_type === 5 || !canEditPlaylist(pl)) {
+      showDownloadNotice("「我喜欢的音乐」与他人收藏歌单不可删除");
+      return;
+    }
+    setPlDialogError(null);
+    setPlDialog({ mode: "delete", playlist: pl });
+  };
+
+  const refreshAfterPlaylistWrite = async (targetId?: number) => {
+    const lib = useLibraryStore.getState();
+    await lib.refreshPlaylists();
+    const latest = useLibraryStore.getState();
+    if (targetId && targetId > 0 && latest.playlists.some((p) => p.id === targetId)) {
+      await latest.loadPlaylist(targetId, true);
+    } else if (latest.activePlaylistId > 0) {
+      await latest.loadPlaylist(latest.activePlaylistId, true);
+    }
+  };
+
+  const handlePlaylistDialogSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!plDialog || plBusy) return;
+    if (plDialog.mode === "delete") {
+      setPlBusy(true);
+      setPlDialogError(null);
+      const target = plDialog.playlist;
+      const ok = await useLibraryStore.getState().deletePlaylist(target.id);
+      setPlBusy(false);
+      if (!ok) {
+        setPlDialogError(useLibraryStore.getState().error || "删除歌单失败，请稍后重试");
+        return;
+      }
+      setPlDialog(null);
+      await refreshAfterPlaylistWrite();
+      showDownloadNotice(`已删除歌单「${target.name}」`);
+      return;
+    }
+    const name = plNameDraft.trim();
+    if (!name) {
+      setPlDialogError("歌单名不能为空");
+      return;
+    }
+    if (Array.from(name).length > PLAYLIST_NAME_MAX) {
+      setPlDialogError(`歌单名最多 ${PLAYLIST_NAME_MAX} 字`);
+      return;
+    }
+    setPlBusy(true);
+    setPlDialogError(null);
+    if (plDialog.mode === "create") {
+      const created = await useLibraryStore.getState().createPlaylist({
+        name,
+        privacy: plPrivate ? "private" : "public",
+      });
+      setPlBusy(false);
+      if (!created) {
+        setPlDialogError(useLibraryStore.getState().error || "新建歌单失败，请稍后重试");
+        return;
+      }
+      setPlDialog(null);
+      await refreshAfterPlaylistWrite(created.id);
+      showDownloadNotice(`已新建${plPrivate ? "私密" : "公开"}歌单「${created.name}」`);
+      return;
+    }
+    const target = plDialog.playlist;
+    const ok = await useLibraryStore.getState().updatePlaylist(target.id, {
+      name,
+      description: plDescDraft,
+    });
+    setPlBusy(false);
+    if (!ok) {
+      setPlDialogError(useLibraryStore.getState().error || "保存歌单失败，请稍后重试");
+      return;
+    }
+    setPlDialog(null);
+    await refreshAfterPlaylistWrite(target.id);
+    showDownloadNotice(`已更新歌单「${name}」`);
+  };
+
+  const canCreatePlaylist = !isTauri() || authStatus === "logged_in";
+
+  const playlistManagerDialog =
+    plDialog && typeof document !== "undefined"
+      ? createPortal(
+          <div
+            className={styles.plDialogOverlay}
+            role="presentation"
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget && !plBusy) setPlDialog(null);
+            }}
+          >
+            <form
+              className={styles.plDialog}
+              role="dialog"
+              aria-modal="true"
+              aria-label={
+                plDialog.mode === "create"
+                  ? "新建歌单"
+                  : plDialog.mode === "edit"
+                    ? "编辑歌单"
+                    : "删除歌单"
+              }
+              onSubmit={(event) => void handlePlaylistDialogSubmit(event)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && !plBusy) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setPlDialog(null);
+                }
+              }}
+            >
+              <header className={styles.plDialogHead}>
+                <h2 className={styles.plDialogTitle}>
+                  {plDialog.mode === "create"
+                    ? "新建歌单"
+                    : plDialog.mode === "edit"
+                      ? "编辑歌单"
+                      : "删除歌单"}
+                </h2>
+                <button
+                  type="button"
+                  className={styles.plDialogClose}
+                  aria-label="关闭"
+                  disabled={plBusy}
+                  onClick={() => setPlDialog(null)}
+                >
+                  ×
+                </button>
+              </header>
+
+              {plDialog.mode === "delete" ? (
+                <div className={styles.plDialogBody}>
+                  <p className={styles.plDialogDangerText}>
+                    确定要删除自建歌单「{plDialog.playlist.name}」吗？该操作不可恢复，歌单内的曲目不会从网易云曲库删除。
+                  </p>
+                  {plDialogError ? (
+                    <div className={styles.plDialogError} role="alert">
+                      {plDialogError}
+                    </div>
+                  ) : null}
+                  <div className={styles.plDialogActions}>
+                    <button
+                      type="button"
+                      className={styles.secondaryBtn}
+                      disabled={plBusy}
+                      onClick={() => setPlDialog(null)}
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="submit"
+                      className={styles.plDialogDanger}
+                      disabled={plBusy}
+                    >
+                      {plBusy ? "删除中…" : "确认删除"}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className={styles.plDialogBody}>
+                  <label className={styles.plDialogField}>
+                    <span className={styles.plDialogLabel}>
+                      歌单名称
+                      <span className={styles.plDialogCount} data-over={Array.from(plNameDraft.trim()).length > PLAYLIST_NAME_MAX ? "true" : "false"}>
+                        {Array.from(plNameDraft.trim()).length}/{PLAYLIST_NAME_MAX}
+                      </span>
+                    </span>
+                    <input
+                      className={styles.plDialogInput}
+                      type="text"
+                      value={plNameDraft}
+                      maxLength={PLAYLIST_NAME_MAX}
+                      placeholder={`输入歌单名称（最多 ${PLAYLIST_NAME_MAX} 字）`}
+                      autoFocus
+                      spellCheck={false}
+                      onChange={(event) => setPlNameDraft(event.target.value)}
+                    />
+                  </label>
+                  {plDialog.mode === "create" ? (
+                    <label className={styles.plDialogCheck}>
+                      <input
+                        type="checkbox"
+                        checked={plPrivate}
+                        onChange={(event) => setPlPrivate(event.target.checked)}
+                      />
+                      <span>设为私密歌单（仅自己可见）</span>
+                    </label>
+                  ) : (
+                    <label className={styles.plDialogField}>
+                      <span className={styles.plDialogLabel}>歌单简介</span>
+                      <textarea
+                        className={styles.plDialogTextarea}
+                        value={plDescDraft}
+                        rows={4}
+                        maxLength={1000}
+                        placeholder="填写歌单简介（可留空）"
+                        onChange={(event) => setPlDescDraft(event.target.value)}
+                      />
+                    </label>
+                  )}
+                  {plDialogError ? (
+                    <div className={styles.plDialogError} role="alert">
+                      {plDialogError}
+                    </div>
+                  ) : null}
+                  <div className={styles.plDialogActions}>
+                    {plDialog.mode === "edit" ? (
+                      <button
+                        type="button"
+                        className={styles.plDialogDangerGhost}
+                        disabled={plBusy}
+                        onClick={() => openDeletePlaylistDialog(plDialog.playlist)}
+                      >
+                        删除歌单
+                      </button>
+                    ) : null}
+                    <span className={styles.plDialogSpacer} />
+                    <button
+                      type="button"
+                      className={styles.secondaryBtn}
+                      disabled={plBusy}
+                      onClick={() => setPlDialog(null)}
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="submit"
+                      className={styles.headPlayBtn}
+                      disabled={plBusy || !plNameDraft.trim()}
+                    >
+                      {plBusy
+                        ? "保存中…"
+                        : plDialog.mode === "create"
+                          ? "创建歌单"
+                          : "保存修改"}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </form>
+          </div>,
+          document.body
+        )
+      : null;
+
+  const showPlaylistSubBtn =
+    mode === "playlists" &&
+    activePlaylist !== undefined &&
+    activePlaylist.id === activePlaylistId &&
+    activePlaylist.special_type !== 5 &&
+    !canEditPlaylist(activePlaylist);
+  const activePlaylistSubscribed = activePlaylist ? isPlaylistSubscribed(activePlaylist.id) : false;
+  const activePlaylistSubPending = activePlaylist
+    ? Boolean(subscriptionPending[`playlist:${activePlaylist.id}`])
+    : false;
+
+  const handleTogglePlaylistSub = async () => {
+    if (!activePlaylist || activePlaylistSubPending) return;
+    // 目标校验：收藏 / 取消收藏只能作用于「当前正在展示的那张歌单」，
+    // 任何情况下都不允许把写操作打到别的歌单上。
+    const latestActiveId = useLibraryStore.getState().activePlaylistId;
+    if (
+      activePlaylist.id !== activePlaylistId ||
+      activePlaylist.id !== latestActiveId ||
+      activePlaylist.special_type === 5 ||
+      canEditPlaylist(activePlaylist)
+    ) {
+      return;
+    }
+    const prev = activePlaylistSubscribed;
+    const ok = await togglePlaylistSubscribe(activePlaylist.id);
+    if (ok) {
+      showDownloadNotice(prev ? `已取消收藏歌单「${activePlaylist.name}」` : `已收藏歌单「${activePlaylist.name}」`);
+    } else {
+      showDownloadNotice(useLibraryStore.getState().error || "收藏歌单操作失败，请稍后重试");
+    }
+  };
+
   const handleBatchDownloadAll = () => {
     if (downloadableAll.length === 0) {
       showDownloadNotice("当前列表曲目已全部在离线曲库或下载队列中");
@@ -350,6 +691,19 @@ export function Playlist({ mode }: PlaylistProps) {
               </h1>
             </div>
             <div className={styles.headMeta}>
+              <button
+                type="button"
+                className={styles.headPlayBtn}
+                disabled={!canCreatePlaylist}
+                title={
+                  canCreatePlaylist
+                    ? "新建歌单（可设为公开 / 私密）"
+                    : "请先扫码登录网易云音乐"
+                }
+                onClick={openCreatePlaylistDialog}
+              >
+                ＋ 新建歌单
+              </button>
               {activePlaylist ? (
                 <button
                   type="button"
@@ -479,9 +833,25 @@ export function Playlist({ mode }: PlaylistProps) {
                           e.stopPropagation();
                           void openPlaylistDetail(pl, true);
                         }}
+                        onDoubleClick={(e) => e.stopPropagation()}
                       >
                         ▶
                       </button>
+                      {canEditPlaylist(pl) ? (
+                        <button
+                          type="button"
+                          className={styles.cardManageBtn}
+                          aria-label={`管理歌单 ${pl.name}`}
+                          title="重命名 / 修改简介 / 删除歌单"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openEditPlaylistDialog(pl);
+                          }}
+                          onDoubleClick={(e) => e.stopPropagation()}
+                        >
+                          ⋯
+                        </button>
+                      ) : null}
                     </div>
                     <div className={styles.cardInfo}>
                       <div className={styles.cardName} title={pl.name}>
@@ -502,6 +872,7 @@ export function Playlist({ mode }: PlaylistProps) {
             </div>
           )}
         </div>
+        {playlistManagerDialog}
       </div>
     );
   }
@@ -677,7 +1048,15 @@ export function Playlist({ mode }: PlaylistProps) {
               />
               <div className={styles.detailTitleBox}>
                 <h1 className={styles.compactTitle}>
-                  {activePlaylist?.name ?? "收藏歌单"}
+                  {activePlaylist
+                    ? activePlaylist.name
+                    : activePlaylistId > 0
+                      ? tracks.length > 0
+                        ? `歌单详情 #${activePlaylistId}`
+                        : libraryError
+                          ? "歌单暂不可用"
+                          : "正在载入歌单…"
+                      : "未选择歌单"}
                   <span className={styles.inlineCount}>
                     {trackQuery.trim()
                       ? `命中 ${visibleTracks.length} / ${tracks.length} 首`
@@ -686,10 +1065,21 @@ export function Playlist({ mode }: PlaylistProps) {
                 </h1>
                 <span className={styles.detailSub}>
                   {activePlaylist
-                    ? `${activePlaylist.subscribed ? "收藏歌单" : "自建歌单"} · ${activePlaylist.creator}`
-                    : demoMode
-                      ? "演示曲库 · 无需登录"
-                      : "网易云同步 · 本地缓存"}
+                    ? (() => {
+                        const kindLabel = activePlaylist.subscribed ? "收藏歌单" : "自建歌单";
+                        return activePlaylistCreator
+                          ? `${kindLabel} · ${activePlaylistCreator}`
+                          : kindLabel;
+                      })()
+                    : activePlaylistId > 0
+                      ? tracks.length > 0
+                        ? "外部歌单 · 曲目已就绪"
+                        : libraryError
+                          ? "加载失败，可重试或返回全部歌单"
+                          : "正在同步歌单信息与曲目…"
+                      : demoMode
+                        ? "演示曲库 · 请选择歌单"
+                        : "请从全部歌单中选择一张歌单"}
                 </span>
               </div>
             </div>
@@ -703,6 +1093,33 @@ export function Playlist({ mode }: PlaylistProps) {
                 <span aria-hidden="true">▶</span>
                 播放全部
               </button>
+              {mode === "playlists" && activePlaylist && canEditPlaylist(activePlaylist) ? (
+                <button
+                  type="button"
+                  className={styles.secondaryBtn}
+                  title="重命名 / 修改简介 / 删除歌单"
+                  onClick={() => openEditPlaylistDialog(activePlaylist)}
+                >
+                  编辑歌单
+                </button>
+              ) : null}
+              {showPlaylistSubBtn ? (
+                <button
+                  type="button"
+                  className={styles.secondaryBtn}
+                  data-active={activePlaylistSubscribed ? "true" : "false"}
+                  aria-pressed={activePlaylistSubscribed}
+                  disabled={activePlaylistSubPending}
+                  title={activePlaylistSubscribed ? "取消收藏此歌单" : "收藏此歌单到收藏夹"}
+                  onClick={() => void handleTogglePlaylistSub()}
+                >
+                  {activePlaylistSubPending
+                    ? "处理中…"
+                    : activePlaylistSubscribed
+                      ? "♥ 已收藏歌单"
+                      : "♡ 收藏歌单"}
+                </button>
+              ) : null}
               <button
                 type="button"
                 className={styles.secondaryBtn}
@@ -867,6 +1284,44 @@ export function Playlist({ mode }: PlaylistProps) {
                   ) : null
                 }
               />
+            ) : isPlaylistUnready ? (
+              <FurinaEmptyState
+                compact
+                title={
+                  activePlaylistId <= 0
+                    ? "尚未选择歌单"
+                    : libraryError
+                      ? "未能加载该歌单"
+                      : "正在载入歌单详情…"
+                }
+                description={
+                  activePlaylistId <= 0
+                    ? "请返回全部歌单或从每日推荐、排行榜选择一张歌单。"
+                    : libraryError
+                      ? libraryError
+                      : "正在获取歌单信息与曲目列表，请稍候片刻。"
+                }
+                action={
+                  <div className={styles.actionRow}>
+                    {activePlaylistId > 0 ? (
+                      <button
+                        type="button"
+                        className={styles.playAllBtn}
+                        onClick={() => void loadPlaylist(activePlaylistId, true)}
+                      >
+                        重新加载
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className={styles.secondaryBtn}
+                      onClick={() => setPlaylistView("grid")}
+                    >
+                      返回全部歌单
+                    </button>
+                  </div>
+                }
+              />
             ) : (
               <FurinaEmptyState
                 title={mode === "liked" ? "还没有喜欢的曲目" : "该歌单暂无曲目"}
@@ -920,6 +1375,14 @@ export function Playlist({ mode }: PlaylistProps) {
                   onDoubleClick={() => {
                     if (!batchMode) playFromIndex(vRow.index);
                   }}
+                  onContextMenu={(event) => {
+                    openTrackMenuFromEvent(event, {
+                      track,
+                      source: "playlist",
+                      playlist: mode === "playlists" ? (activePlaylist ?? null) : null,
+                      onPlay: () => playFromIndex(vRow.index),
+                    });
+                  }}
                   onKeyDown={(event) => {
                     // Ignore Enter bubbling from inner controls (play / artist /
                     // checkbox buttons) so one keypress never triggers two actions
@@ -943,6 +1406,7 @@ export function Playlist({ mode }: PlaylistProps) {
                         checked={checkedIds.has(track.id)}
                         aria-label={`选择 ${track.title}`}
                         onClick={(e) => e.stopPropagation()}
+                        onDoubleClick={(e) => e.stopPropagation()}
                         onChange={() => setCheckedIds((prev) => toggleIdInSet(prev, track.id))}
                       />
                     ) : (
@@ -963,6 +1427,7 @@ export function Playlist({ mode }: PlaylistProps) {
                             e.stopPropagation();
                             playFromIndex(vRow.index);
                           }}
+                          onDoubleClick={(e) => e.stopPropagation()}
                         >
                           ▶
                         </button>
@@ -991,7 +1456,25 @@ export function Playlist({ mode }: PlaylistProps) {
 
                   <span className={styles.rowDur}>{formatDuration(track.duration_ms)}</span>
 
-                  <span className={styles.rowOps}>
+                  <span
+                    className={styles.rowOps}
+                    onClick={(event) => event.stopPropagation()}
+                    onDoubleClick={(event) => event.stopPropagation()}
+                  >
+                    <button
+                      type="button"
+                      className={styles.nextBtn}
+                      disabled={queueBusy}
+                      aria-label={`下一首播放 ${track.title}`}
+                      title="下一首播放"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        void handlePlayNext(track);
+                      }}
+                      onDoubleClick={(event) => event.stopPropagation()}
+                    >
+                      +
+                    </button>
                     <button
                       type="button"
                       className={styles.dlBtn}
@@ -1014,21 +1497,32 @@ export function Playlist({ mode }: PlaylistProps) {
                         event.stopPropagation();
                         handleQuickDownload(track);
                       }}
+                      onDoubleClick={(event) => event.stopPropagation()}
                     >
                       {dlState === "done" ? "✓" : dlState === "active" ? "…" : "↓"}
                     </button>
+                    <LongPressHeartButton
+                      track={track}
+                      liked={liked}
+                      className={styles.heartBtn}
+                      onToggle={(id) => void toggleLike(id)}
+                    />
                     <button
                       type="button"
-                      className={styles.heartBtn}
-                      data-liked={liked ? "true" : "false"}
-                      aria-label={liked ? "取消喜欢" : "喜欢"}
-                      aria-pressed={liked}
+                      className={styles.moreBtn}
+                      aria-label={`更多操作 ${track.title}`}
+                      title="更多操作（右键菜单）"
                       onClick={(event) => {
-                        event.stopPropagation();
-                        void toggleLike(track.id);
+                        openTrackMenuFromEvent(event, {
+                          track,
+                          source: "playlist",
+                          playlist: mode === "playlists" ? (activePlaylist ?? null) : null,
+                          onPlay: () => playFromIndex(vRow.index),
+                        });
                       }}
+                      onDoubleClick={(event) => event.stopPropagation()}
                     >
-                      {liked ? "♥" : "♡"}
+                      ⋯
                     </button>
                   </span>
                 </div>
@@ -1071,6 +1565,7 @@ export function Playlist({ mode }: PlaylistProps) {
           />
         </Suspense>
       ) : null}
+      {playlistManagerDialog}
     </div>
   );
 }

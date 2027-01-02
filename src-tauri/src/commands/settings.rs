@@ -73,7 +73,11 @@ pub fn diff_settings(prev: Option<&AppSettings>, next: &AppSettings) -> Settings
         || prev.replaygain_prevent_clip != next.replaygain_prevent_clip
         || prev.playback_speed.to_bits() != next.playback_speed.to_bits()
         || prev.keep_speed_on_track_change != next.keep_speed_on_track_change
-        || prev.continuous_play != next.continuous_play;
+        || prev.continuous_play != next.continuous_play
+        || prev.fade_play_pause_enabled != next.fade_play_pause_enabled
+        || prev.fade_play_pause_ms != next.fade_play_pause_ms
+        || prev.fade_track_switch_enabled != next.fade_track_switch_enabled
+        || prev.fade_track_switch_ms != next.fade_track_switch_ms;
     let download_dir = resolve_download_dir(prev) != resolve_download_dir(next);
     let hotkeys = prev.hotkeys != next.hotkeys;
     let spectrum = prev.spectrum_mode != next.spectrum_mode
@@ -128,6 +132,7 @@ pub(crate) fn apply_effects(
         );
         engine.apply_settings_speed(settings.playback_speed, settings.keep_speed_on_track_change);
         engine.set_continuous_play(settings.continuous_play);
+        engine.set_fade_config(settings.fade_config());
         if let Some(host) = app.try_state::<Arc<AudioSpectrumHost>>() {
             host.retry_capture();
         }
@@ -240,6 +245,40 @@ pub fn save_settings(
         saved.spectrum_mode
     );
     Ok(saved)
+}
+
+/// Read the currently applied volume fade configuration.
+#[tauri::command]
+pub fn get_fade_config(engine: State<'_, Arc<PlayerEngine>>) -> crate::audio::fade::FadeConfig {
+    engine.fade_config()
+}
+
+/// Hot-update the volume fade configuration (clamped to `0..=3000` ms), apply it
+/// live to the engine and persist it into SQLite settings. Returns the sanitized
+/// values that were actually applied.
+#[tauri::command]
+pub fn set_fade_config(
+    state: State<'_, AppState>,
+    engine: State<'_, Arc<PlayerEngine>>,
+    play_pause_enabled: bool,
+    play_pause_ms: u32,
+    track_switch_enabled: bool,
+    track_switch_ms: u32,
+) -> Result<crate::audio::fade::FadeConfig, String> {
+    let applied = engine.set_fade_config(crate::audio::fade::FadeConfig {
+        play_pause_enabled,
+        play_pause_ms,
+        track_switch_enabled,
+        track_switch_ms,
+    });
+    let mut next = state.try_settings()?;
+    next.fade_play_pause_enabled = applied.play_pause_enabled;
+    next.fade_play_pause_ms = applied.play_pause_ms;
+    next.fade_track_switch_enabled = applied.track_switch_enabled;
+    next.fade_track_switch_ms = applied.track_switch_ms;
+    let saved = persist_settings(&state.db, next)?;
+    remember_applied_settings(&state, &saved);
+    Ok(applied)
 }
 
 /// Phase 25: report main-window visibility to the spectrum capture host so it parks

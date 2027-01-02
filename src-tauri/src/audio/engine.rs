@@ -16,6 +16,7 @@ use super::devices::{
 };
 use super::diagnostics::{build_audio_diagnostics, AudioDiagnosticsReport, DiagnosticsInput};
 use super::eq::{build_mpv_af_chain, describe_eq_for_signal_path, EqConfig};
+use super::fade::{cancel_generation, fade_volume, is_current, next_generation, FadeConfig};
 use super::mpv_ffi::{Mpv, MpvLoader};
 use super::queue::{PlayMode, PlayQueue, QueueKind};
 use super::signal_path::{build_audio_signal_path, AudioSignalPath, SignalPathInput};
@@ -66,6 +67,10 @@ pub struct PlayerSnapshot {
     pub mode: PlayMode,
     #[serde(default)]
     pub queue_kind: QueueKind,
+    /// 播完当前曲目后停止（一次性开关）：由 `player_set_stop_after_current` 置位，
+    /// 引擎在「自然播完」时消费并自动复位为 false。
+    #[serde(default)]
+    pub stop_after_current: bool,
     #[serde(default)]
     pub sleep_timer: SleepTimerSnapshot,
 }
@@ -96,6 +101,30 @@ fn normalize_replaygain_preamp(db: f64) -> f64 {
     (db.clamp(-12.0, 12.0) * 10.0).round() / 10.0
 }
 
+/// Resolve a relative seek into an absolute millisecond target.
+///
+/// - a `delta_sec` that is not finite (NaN / ±Inf) counts as 0, i.e. "stay where we are";
+/// - the result is clamped to `0..=duration_ms`, so an unknown duration (`0`) clamps to `0`
+///   and a bad delta can never hand an out-of-range position to libmpv.
+fn seek_delta_target_ms(position_ms: u64, duration_ms: u64, delta_sec: f64) -> u64 {
+    let upper = duration_ms;
+    let base = position_ms.min(upper) as i64;
+    let delta_ms = if delta_sec.is_finite() {
+        // Keep the addition far away from i64 overflow even for absurd inputs.
+        (delta_sec * 1000.0)
+            .round()
+            .clamp(-(u32::MAX as f64), u32::MAX as f64) as i64
+    } else {
+        0
+    };
+    let target = base.saturating_add(delta_ms);
+    if target <= 0 {
+        0
+    } else {
+        (target as u64).min(upper)
+    }
+}
+
 fn scale_elapsed_ms(elapsed_ms: u64, rate: f64) -> u64 {
     let r = normalize_playback_speed(rate);
     if (r - 1.0).abs() < 1e-6 {
@@ -110,6 +139,9 @@ pub struct PlayerQueueSnapshot {
     pub queue: Vec<Track>,
     pub queue_kind: QueueKind,
     pub mode: PlayMode,
+    /// 队列级「播完停止」开关（与 `PlayerSnapshot::stop_after_current` 同源）。
+    #[serde(default)]
+    pub stop_after_current: bool,
 }
 
 /// Persisted playback memory restored across app restarts (always restored paused).
@@ -199,6 +231,9 @@ struct CoreState {
     preload_done_for: Option<u64>,
     continuous_requested_for: Option<(u64, usize)>,
     sleep_timer: SleepTimerState,
+    /// Set by natural auto-advance inside `tick_locked`; consumed by the engine
+    /// to arm the fade-in on the newly loaded track.
+    track_change_fade_pending: bool,
 }
 
 enum Action {
@@ -259,8 +294,11 @@ impl Default for ReplayGainRuntimeState {
 
 pub struct PlayerEngine {
     loader: MpvLoader,
-    mpv: Mutex<Option<Mpv>>,
+    mpv: Arc<Mutex<Option<Mpv>>>,
     core: Mutex<CoreState>,
+    fade_generation: Arc<AtomicU64>,
+    fade_config: Mutex<FadeConfig>,
+    pending_track_fade_in: AtomicBool,
     events: Mutex<Option<Arc<dyn EngineEvents>>>,
     audio_exclusive: AtomicBool,
     exclusive_runtime_fallback: AtomicBool,
@@ -301,7 +339,7 @@ impl PlayerEngine {
         eprintln!("[engine] init: mpv_loaded={} dll={dll}", mpv.is_some());
         Self {
             loader,
-            mpv: Mutex::new(mpv),
+            mpv: Arc::new(Mutex::new(mpv)),
             core: Mutex::new(CoreState {
                 machine: PlaybackMachine {
                     state: PlaybackState::Idle,
@@ -327,7 +365,11 @@ impl PlayerEngine {
                 preload_done_for: None,
                 continuous_requested_for: None,
                 sleep_timer: SleepTimerState::default(),
+                track_change_fade_pending: false,
             }),
+            fade_generation: Arc::new(AtomicU64::new(0)),
+            fade_config: Mutex::new(FadeConfig::default()),
+            pending_track_fade_in: AtomicBool::new(false),
             events: Mutex::new(None),
             audio_exclusive: AtomicBool::new(false),
             exclusive_runtime_fallback: AtomicBool::new(false),
@@ -1284,6 +1326,14 @@ impl PlayerEngine {
                     )
                 }
             };
+            let advanced = self
+                .core
+                .lock()
+                .map(|mut c| std::mem::take(&mut c.track_change_fade_pending))
+                .unwrap_or(false);
+            if advanced {
+                self.arm_natural_advance_fade_in();
+            }
             if load_failed {
                 self.mpv_media_active.store(false, Ordering::SeqCst);
                 self.mpv_seen_pos.store(false, Ordering::SeqCst);
@@ -1465,11 +1515,13 @@ impl PlayerEngine {
                 queue: c.queue.active_tracks(),
                 queue_kind: c.queue.active_kind(),
                 mode: c.queue.mode(),
+                stop_after_current: c.queue.stop_after_current(),
             })
             .unwrap_or(PlayerQueueSnapshot {
                 queue: Vec::new(),
                 queue_kind: QueueKind::Normal,
                 mode: PlayMode::Sequential,
+                stop_after_current: false,
             })
     }
 
@@ -1488,6 +1540,64 @@ impl PlayerEngine {
             })
             .unwrap_or(0);
         (self.queue_snapshot(), added)
+    }
+
+    /// Insert tracks right after the currently playing one ("play next").
+    ///
+    /// Never interrupts playback: only the upcoming order changes, so the ~15s preload
+    /// bookkeeping is invalidated and recomputed on the next tick.
+    pub fn play_next(&self, tracks: Vec<Track>) -> (PlayerQueueSnapshot, usize) {
+        let added = self
+            .core
+            .lock()
+            .map(|mut c| {
+                let n = c.queue.insert_next(tracks);
+                if n > 0 {
+                    c.preload_done_for = None;
+                    c.continuous_requested_for = None;
+                }
+                n
+            })
+            .unwrap_or(0);
+        (self.queue_snapshot(), added)
+    }
+
+    /// Remove one track from the active queue (playback of the current track is untouched;
+    /// removing the current track simply advances the queue cursor to its successor).
+    pub fn remove_from_queue(&self, track_id: u64) -> PlayerQueueSnapshot {
+        if let Ok(mut c) = self.core.lock() {
+            if c.queue.remove_track(track_id) {
+                c.preload_done_for = None;
+                c.continuous_requested_for = None;
+            }
+        }
+        self.queue_snapshot()
+    }
+
+    /// Drop every track from the active queue. The current media keeps playing until it
+    /// reaches its natural end (there is nothing left to advance to).
+    pub fn clear_queue(&self) -> PlayerQueueSnapshot {
+        if let Ok(mut c) = self.core.lock() {
+            c.queue.clear();
+            c.preload_done_for = None;
+            c.continuous_requested_for = None;
+        }
+        self.queue_snapshot()
+    }
+
+    /// Arm / disarm "stop after the current track" (one-shot; consumed on natural finish).
+    pub fn set_stop_after_current(&self, on: bool) -> PlayerSnapshot {
+        let now = now_ms();
+        let Ok(mut core) = self.core.lock() else {
+            return self.fallback_snapshot();
+        };
+        core.queue.set_stop_after_current(on);
+        snapshot_from(&core, now, self.mpv_loaded())
+    }
+
+    /// Seek relative to the current position, clamped to `0..=duration_ms`.
+    pub fn seek_by(&self, delta_sec: f64) -> PlayerSnapshot {
+        self.seek_by_at(delta_sec, now_ms())
     }
 
     /// Flush the current active listen on app exit so local history records long listens
@@ -1636,6 +1746,8 @@ impl PlayerEngine {
             }
             snapshot_from(&core, now, self.mpv_loaded())
         };
+        self.cancel_fade();
+        self.pending_track_fade_in.store(false, Ordering::SeqCst);
         self.mpv_media_active.store(false, Ordering::SeqCst);
         self.mpv_seen_pos.store(false, Ordering::SeqCst);
         self.clear_pending_resume();
@@ -1671,6 +1783,8 @@ impl PlayerEngine {
 
     /// Release libmpv when the user explicitly quits the application.
     pub fn shutdown(&self) {
+        self.cancel_fade();
+        self.pending_track_fade_in.store(false, Ordering::SeqCst);
         if let Ok(mut guard) = self.mpv.lock() {
             if let Some(player) = guard.take() {
                 player.stop();
@@ -1718,12 +1832,20 @@ impl PlayerEngine {
             .unwrap_or((true, 0.85, 1.0, start_pos_ms));
         let mut rc = -1;
         let speed_str = format!("{:.2}", normalize_playback_speed(playback_rate));
+        // Track-switch fade-in: start the new stream at 0 then ramp up to the
+        // logical target; otherwise apply the target immediately.
+        let fade_cfg = self.fade_config();
+        let fade_in_ms = fade_cfg.effective_track_switch_ms();
+        let pending_fade_in = self.pending_track_fade_in.swap(false, Ordering::SeqCst);
+        let want_fade_in = pending_fade_in && fade_in_ms > 0 && playing && volume > 0.0;
+        self.cancel_fade();
+        let initial_volume = if want_fade_in { 0.0 } else { volume };
         // Reset per-load observation flags before issuing loadfile.
         self.mpv_file_loaded.store(false, Ordering::SeqCst);
         self.mpv_seen_pos.store(false, Ordering::SeqCst);
         self.with_mpv(|player| {
             let _ = player.set_property_string("mute", "no");
-            let _ = player.set_volume(volume);
+            let _ = player.set_volume(initial_volume);
             let _ = player.set_property_string("speed", &speed_str);
             // Always load from the beginning and let `tick()` issue one explicit absolute
             // seek once the file is actually loaded. Never rely on the legacy `start` option.
@@ -1736,6 +1858,9 @@ impl PlayerEngine {
         if rc >= 0 {
             self.mpv_media_active.store(true, Ordering::SeqCst);
             self.mpv_loaded_at_ms.store(now, Ordering::SeqCst);
+            if want_fade_in {
+                self.spawn_fade(0.0, volume, fade_in_ms, FadeEnd::Hold);
+            }
             self.ao_health_checked_for_load_ms
                 .store(0, Ordering::SeqCst);
             if effective_start_ms > 500 {
@@ -1808,6 +1933,8 @@ impl PlayerEngine {
             core.machine.stream_codec = None;
             snapshot_from(&core, now, self.mpv_loaded())
         };
+        self.cancel_fade();
+        self.pending_track_fade_in.store(false, Ordering::SeqCst);
         self.mpv_media_active.store(false, Ordering::SeqCst);
         self.mpv_seen_pos.store(false, Ordering::SeqCst);
         self.mpv_file_loaded.store(false, Ordering::SeqCst);
@@ -1823,13 +1950,22 @@ impl PlayerEngine {
     // ------------------------------------------------------------------
 
     fn snapshot_at(&self, now: u64) -> PlayerSnapshot {
-        let (snapshot, actions, sleep_paused) = {
+        let (snapshot, actions, sleep_paused, advanced) = {
             let Ok(mut core) = self.core.lock() else {
                 return self.fallback_snapshot();
             };
             let (actions, sleep_paused) = tick_locked(&mut core, now);
-            (snapshot_from(&core, now, self.mpv_loaded()), actions, sleep_paused)
+            let advanced = std::mem::take(&mut core.track_change_fade_pending);
+            (
+                snapshot_from(&core, now, self.mpv_loaded()),
+                actions,
+                sleep_paused,
+                advanced,
+            )
         };
+        if advanced {
+            self.arm_natural_advance_fade_in();
+        }
         if sleep_paused {
             self.sleep_timer_paused_dirty.store(true, Ordering::SeqCst);
             self.with_mpv(|p| {
@@ -1884,10 +2020,10 @@ impl PlayerEngine {
         if sleep_paused {
             self.sleep_timer_paused_dirty.store(true, Ordering::SeqCst);
         }
-        if let Some(pause) = mpv_pause {
-            self.with_mpv(|p| {
-                p.pause(pause);
-            });
+        match mpv_pause {
+            Some(true) => self.begin_pause_fade(),
+            Some(false) => self.begin_resume_fade(),
+            None => {}
         }
         self.dispatch(actions);
         snapshot
@@ -1901,15 +2037,19 @@ impl PlayerEngine {
             };
             let mut actions = Vec::new();
             flush_for_manual_switch(&mut core, now, &mut actions);
+            // 手动换歌等于取消「播完停止」这次语义（一次性开关）。
+            core.queue.set_stop_after_current(false);
             if !core.queue.select_track_in_active(track.id) {
                 core.queue.set_normal(vec![track.clone()], Some(0));
             }
             activate_locked(&mut core, track, now);
+            core.track_change_fade_pending = false;
             (snapshot_from(&core, now, self.mpv_loaded()), actions)
         };
         self.with_mpv(|p| {
             p.pause(false);
         });
+        self.begin_track_switch_out();
         self.dispatch(actions);
         snapshot
     }
@@ -1932,11 +2072,13 @@ impl PlayerEngine {
                 core.machine.duration_ms = 0;
                 core.machine.played_ms = 0;
             }
+            core.track_change_fade_pending = false;
             (snapshot_from(&core, now, self.mpv_loaded()), actions)
         };
         self.with_mpv(|p| {
             p.pause(false);
         });
+        self.begin_track_switch_out();
         self.dispatch(actions);
         snapshot
     }
@@ -1953,11 +2095,13 @@ impl PlayerEngine {
             if let Some(track) = core.queue.current().cloned() {
                 activate_locked(&mut core, track, now);
             }
+            core.track_change_fade_pending = false;
             (snapshot_from(&core, now, self.mpv_loaded()), actions)
         };
         self.with_mpv(|p| {
             p.pause(false);
         });
+        self.begin_track_switch_out();
         self.dispatch(actions);
         snapshot
     }
@@ -1970,17 +2114,21 @@ impl PlayerEngine {
             };
             let mut actions = Vec::new();
             flush_for_manual_switch(&mut core, now, &mut actions);
+            // 手动换歌等于取消「播完停止」这次语义（一次性开关）。
+            core.queue.set_stop_after_current(false);
             match core.queue.advance() {
                 Some(track) => activate_locked(&mut core, track, now),
                 None => {
                     core.machine.state = PlaybackState::Idle;
                 }
             }
+            core.track_change_fade_pending = false;
             (snapshot_from(&core, now, self.mpv_loaded()), actions)
         };
         self.with_mpv(|p| {
             p.pause(false);
         });
+        self.begin_track_switch_out();
         self.dispatch(actions);
         snapshot
     }
@@ -1993,17 +2141,21 @@ impl PlayerEngine {
             };
             let mut actions = Vec::new();
             flush_for_manual_switch(&mut core, now, &mut actions);
+            // 手动换歌等于取消「播完停止」这次语义（一次性开关）。
+            core.queue.set_stop_after_current(false);
             match core.queue.go_prev() {
                 Some(track) => activate_locked(&mut core, track, now),
                 None => {
                     core.machine.state = PlaybackState::Idle;
                 }
             }
+            core.track_change_fade_pending = false;
             (snapshot_from(&core, now, self.mpv_loaded()), actions)
         };
         self.with_mpv(|p| {
             p.pause(false);
         });
+        self.begin_track_switch_out();
         self.dispatch(actions);
         snapshot
     }
@@ -2040,27 +2192,192 @@ impl PlayerEngine {
         snapshot
     }
 
+    /// Relative seek: target = extrapolated position + `delta_sec * 1000`, clamped to
+    /// `0..=duration_ms`, then delegated to the absolute `seek_at` path so mpv sync,
+    /// `loading` semantics and pending-resume cancellation stay identical to a manual seek.
+    fn seek_by_at(&self, delta_sec: f64, now: u64) -> PlayerSnapshot {
+        let target_ms = {
+            let Ok(core) = self.core.lock() else {
+                return self.fallback_snapshot();
+            };
+            // Pure extrapolated snapshot (no tick side effects) so the delta is applied to a
+            // position that already advanced since the last anchor.
+            let position_ms = snapshot_from(&core, now, self.mpv_loaded()).position_ms;
+            seek_delta_target_ms(position_ms, core.machine.duration_ms, delta_sec)
+        };
+        self.seek_at(target_ms, now)
+    }
+
     fn set_volume_at(&self, volume: f32, now: u64) -> PlayerSnapshot {
         let v = volume.clamp(0.0, 1.0);
-        let (snapshot, actions, sleep_paused) = {
+        let (snapshot, actions, sleep_paused, paused) = {
             let Ok(mut core) = self.core.lock() else {
                 return self.fallback_snapshot();
             };
             core.machine.volume = v;
             let (actions, sleep_paused) = tick_locked(&mut core, now);
-            (snapshot_from(&core, now, self.mpv_loaded()), actions, sleep_paused)
+            let paused = core.machine.state == PlaybackState::Paused;
+            (
+                snapshot_from(&core, now, self.mpv_loaded()),
+                actions,
+                sleep_paused,
+                paused,
+            )
         };
+        // A manual volume change always cancels any in-flight fade so the new
+        // target takes effect immediately (never left stuck at 0).
+        self.cancel_fade();
+        self.pending_track_fade_in.store(false, Ordering::SeqCst);
         if sleep_paused {
             self.sleep_timer_paused_dirty.store(true, Ordering::SeqCst);
         }
         self.with_mpv(|p| {
             p.set_volume(v);
-            if sleep_paused {
+            if sleep_paused || paused {
                 p.pause(true);
             }
         });
         self.dispatch(actions);
         snapshot
+    }
+
+    // ------------------------------------------------------------------
+    // Volume fade controller
+    // ------------------------------------------------------------------
+
+    /// Update the runtime fade configuration (already sanitized here as well).
+    pub fn set_fade_config(&self, cfg: FadeConfig) -> FadeConfig {
+        let clean = cfg.sanitize();
+        if let Ok(mut guard) = self.fade_config.lock() {
+            *guard = clean;
+        }
+        clean
+    }
+
+    pub fn fade_config(&self) -> FadeConfig {
+        self.fade_config
+            .lock()
+            .map(|g| *g)
+            .unwrap_or_default()
+    }
+
+    /// Cancel any in-flight fade (a later generation wins).
+    fn cancel_fade(&self) {
+        cancel_generation(&self.fade_generation);
+    }
+
+    fn target_volume(&self) -> f32 {
+        self.core
+            .lock()
+            .map(|c| c.machine.volume.clamp(0.0, 1.0))
+            .unwrap_or(0.85)
+    }
+
+    fn current_mpv_volume(&self) -> f32 {
+        let mut read: Option<f32> = None;
+        self.with_mpv(|player| {
+            read = player
+                .get_property_f64("volume")
+                .map(|v| (v / 100.0) as f32)
+                .filter(|v| v.is_finite());
+        });
+        read.unwrap_or_else(|| self.target_volume())
+    }
+
+    /// Spawn a cancellable volume ramp on `mpv`. The thread exits as soon as the
+    /// generation token advances (new user action / newer fade).
+    fn spawn_fade(&self, from: f32, to: f32, duration_ms: u32, end: FadeEnd) {
+        // Without a live libmpv instance there is no audible volume to ramp.
+        if !self.mpv_loaded() {
+            return;
+        }
+        let token = next_generation(&self.fade_generation);
+        let gen = self.fade_generation.clone();
+        let mpv = self.mpv.clone();
+        let from = if from.is_finite() { from.clamp(0.0, 1.0) } else { 0.0 };
+        let to = if to.is_finite() { to.clamp(0.0, 1.0) } else { 0.0 };
+        set_mpv_volume(&mpv, from);
+        if duration_ms == 0 {
+            finish_fade(&mpv, to, end);
+            return;
+        }
+        let _ = std::thread::Builder::new()
+            .name("furina-fade".into())
+            .spawn(move || {
+                let start = std::time::Instant::now();
+                loop {
+                    if !is_current(&gen, token) {
+                        return;
+                    }
+                    let elapsed = start.elapsed().as_millis().min(u32::MAX as u128) as u32;
+                    let v = fade_volume(from, to, elapsed, duration_ms);
+                    set_mpv_volume(&mpv, v);
+                    if elapsed >= duration_ms {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(8));
+                }
+                if !is_current(&gen, token) {
+                    return;
+                }
+                finish_fade(&mpv, to, end);
+            });
+    }
+
+    /// Task 1: pause fades current volume to 0 then pauses mpv and restores the
+    /// logical target volume so resume/volume drags never stick at 0.
+    fn begin_pause_fade(&self) {
+        let cfg = self.fade_config();
+        let duration = cfg.effective_play_pause_ms();
+        let target = self.target_volume();
+        if duration == 0 || target <= 0.0 {
+            self.cancel_fade();
+            self.with_mpv(|p| {
+                p.pause(true);
+                let _ = p.set_volume(target);
+            });
+            return;
+        }
+        let from = self.current_mpv_volume();
+        self.spawn_fade(from, 0.0, duration, FadeEnd::PauseRestore(target));
+    }
+
+    /// Task 1: resume/play fades in from 0 to the logical target volume.
+    fn begin_resume_fade(&self) {
+        let cfg = self.fade_config();
+        let duration = cfg.effective_play_pause_ms();
+        let target = self.target_volume();
+        self.with_mpv(|p| {
+            let _ = p.pause(false);
+        });
+        if duration == 0 {
+            self.cancel_fade();
+            set_mpv_volume(&self.mpv, target);
+            return;
+        }
+        self.spawn_fade(0.0, target, duration, FadeEnd::Hold);
+    }
+
+    /// Task 1: track switch fades out the old track and arms the fade-in on the
+    /// next `open_url_at` load.
+    fn begin_track_switch_out(&self) {
+        let cfg = self.fade_config();
+        let duration = cfg.effective_track_switch_ms();
+        if duration == 0 {
+            self.pending_track_fade_in.store(false, Ordering::SeqCst);
+            self.cancel_fade();
+            return;
+        }
+        self.pending_track_fade_in.store(true, Ordering::SeqCst);
+        let from = self.current_mpv_volume();
+        self.spawn_fade(from, 0.0, duration, FadeEnd::Hold);
+    }
+
+    /// Natural auto-advance (old track already ended): only arm the fade-in.
+    fn arm_natural_advance_fade_in(&self) {
+        let cfg = self.fade_config();
+        let enabled = cfg.effective_track_switch_ms() > 0;
+        self.pending_track_fade_in.store(enabled, Ordering::SeqCst);
     }
 
     // ------------------------------------------------------------------
@@ -2136,6 +2453,7 @@ impl PlayerEngine {
             stream_codec: None,
             mode: PlayMode::Sequential,
             queue_kind: QueueKind::Normal,
+            stop_after_current: false,
             sleep_timer: SleepTimerSnapshot::default(),
         }
     }
@@ -2144,6 +2462,37 @@ impl PlayerEngine {
 impl Drop for PlayerEngine {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+#[derive(Clone, Copy)]
+enum FadeEnd {
+    /// Leave mpv volume at the fade target.
+    Hold,
+    /// Pause mpv then restore the logical target volume so playback never sticks at 0.
+    PauseRestore(f32),
+}
+
+fn set_mpv_volume(mpv: &Arc<Mutex<Option<Mpv>>>, volume: f32) {
+    let v = if volume.is_finite() { volume.clamp(0.0, 1.0) } else { 0.0 };
+    if let Ok(guard) = mpv.lock() {
+        if let Some(player) = guard.as_ref() {
+            let _ = player.set_volume(v);
+        }
+    }
+}
+
+fn finish_fade(mpv: &Arc<Mutex<Option<Mpv>>>, to: f32, end: FadeEnd) {
+    match end {
+        FadeEnd::Hold => set_mpv_volume(mpv, to),
+        FadeEnd::PauseRestore(restore) => {
+            if let Ok(guard) = mpv.lock() {
+                if let Some(player) = guard.as_ref() {
+                    let _ = player.pause(true);
+                    let _ = player.set_volume(restore.clamp(0.0, 1.0));
+                }
+            }
+        }
     }
 }
 
@@ -2266,12 +2615,15 @@ fn apply_loading_transition(
 }
 
 /// Advance clock for normal ticking; handles completion (scrobble + auto-next),
-/// sleep timer deadlines/end-of-track pause, and the ~15s preload trigger.
-/// Returns `(actions, paused_by_sleep_timer)`.
+/// sleep timer deadlines/end-of-track pause, 「播完停止」 (stop after current) and the
+/// ~15s preload trigger.
+/// Returns `(actions, wants_mpv_pause)`: the flag is true for both the sleep timer and
+/// 「播完停止」, i.e. whenever the clock stopped without the user asking for it.
 fn tick_locked(core: &mut CoreState, now: u64) -> (Vec<Action>, bool) {
     let mut actions = Vec::new();
     let mut finished = false;
     let mut paused_by_sleep = false;
+    let track_before = core.machine.current_track.as_ref().map(|t| t.id);
 
     let immediate_deadline = if core.machine.state == PlaybackState::Playing
         && core.machine.current_track.is_some()
@@ -2345,6 +2697,19 @@ fn tick_locked(core: &mut CoreState, now: u64) -> (Vec<Action>, bool) {
             return (actions, true);
         }
 
+        // 播完停止：自然播完后不切歌，停在曲末并让标记一次性失效（返回的 true 让调用方
+        // 交给 mpv 的 pause(true) 生效）。手动 next/prev/select_track 不走这里，那些入口
+        // 会主动清掉标记，所以两者语义互不干扰。
+        if core.queue.stop_after_current() {
+            core.queue.set_stop_after_current(false);
+            core.machine.state = PlaybackState::Paused;
+            core.machine.loading = false;
+            core.machine.position_ms = core.machine.duration_ms;
+            core.machine.anchor_ms = now;
+            core.preload_done_for = None;
+            return (actions, true);
+        }
+
         if core.queue.mode() == PlayMode::Single {
             if core.machine.current_track.is_some() {
                 core.machine.position_ms = 0;
@@ -2363,6 +2728,9 @@ fn tick_locked(core: &mut CoreState, now: u64) -> (Vec<Action>, bool) {
         } else {
             core.machine.state = PlaybackState::Idle;
             core.machine.loading = false;
+        }
+        if core.machine.current_track.as_ref().map(|t| t.id) != track_before {
+            core.track_change_fade_pending = true;
         }
         return (actions, false);
     }
@@ -2432,6 +2800,7 @@ fn snapshot_from(core: &CoreState, now: u64, mpv_loaded: bool) -> PlayerSnapshot
         stream_codec: m.stream_codec.clone(),
         mode: core.queue.mode(),
         queue_kind: core.queue.active_kind(),
+        stop_after_current: core.queue.stop_after_current(),
         sleep_timer: core.sleep_timer.snapshot(now),
     }
 }
@@ -3256,5 +3625,172 @@ mod tests {
             "standard"
         );
         assert_eq!(engine.quality(), "standard");
+    }
+
+    #[test]
+    fn seek_delta_target_clamps_to_track_bounds() {
+        // Negative deltas stop at the very beginning.
+        assert_eq!(seek_delta_target_ms(2_000, 60_000, -30.0), 0);
+        assert_eq!(seek_delta_target_ms(2_000, 60_000, -2.0), 0);
+        // Overshooting clamps to the duration.
+        assert_eq!(seek_delta_target_ms(2_000, 60_000, 900.0), 60_000);
+        // In-range deltas land exactly, fractional seconds included.
+        assert_eq!(seek_delta_target_ms(2_000, 60_000, 1.5), 3_500);
+        assert_eq!(seek_delta_target_ms(2_000, 60_000, 0.0), 2_000);
+        // NaN / ±Inf behave like a zero delta instead of poisoning the position.
+        assert_eq!(seek_delta_target_ms(7_000, 60_000, f64::NAN), 7_000);
+        assert_eq!(seek_delta_target_ms(7_000, 60_000, f64::INFINITY), 7_000);
+        assert_eq!(seek_delta_target_ms(7_000, 60_000, f64::NEG_INFINITY), 7_000);
+        // Absurd but finite deltas stay clamped instead of overflowing.
+        assert_eq!(seek_delta_target_ms(0, 60_000, 1e18), 60_000);
+        assert_eq!(seek_delta_target_ms(1_000, 60_000, -1e18), 0);
+        // Unknown duration (0) pins the target to 0 so libmpv never gets a stray position.
+        assert_eq!(seek_delta_target_ms(0, 0, 5.0), 0);
+        assert_eq!(seek_delta_target_ms(9_000, 0, 5.0), 0);
+    }
+
+    #[test]
+    fn seek_by_moves_relative_to_current_position_and_clamps() {
+        let engine = PlayerEngine::new();
+        let t = 6_000_000;
+        engine.play_tracks_at(vec![track(1, 60_000)], 0, t);
+        engine.test_mark_media_started_at(t);
+
+        let fwd = engine.seek_by_at(10.0, t + 5_000);
+        assert_eq!(fwd.position_ms, 15_000);
+        assert_eq!(fwd.duration_ms, 60_000);
+        assert_eq!(fwd.current_track.as_ref().unwrap().id, 1);
+
+        // NaN behaves like a no-op seek (stays at the extrapolated position).
+        let nan = engine.seek_by_at(f64::NAN, t + 5_000);
+        assert_eq!(nan.position_ms, 15_000);
+        assert_eq!(nan.current_track.as_ref().unwrap().id, 1);
+
+        // Rewinding past 0 clamps to 0.
+        let back = engine.seek_by_at(-30.0, t + 5_000);
+        assert_eq!(back.position_ms, 0);
+
+        // Forward past the end clamps to the duration and never goes beyond it.
+        // (Landing exactly on the duration then follows the normal end-of-track path.)
+        let far = engine.seek_by_at(600.0, t + 5_000);
+        assert_eq!(far.duration_ms, 60_000);
+        assert!(far.position_ms <= 60_000);
+    }
+
+    #[test]
+    fn seek_by_with_unknown_duration_pins_to_zero() {
+        let engine = PlayerEngine::new();
+        let t = 7_000_000;
+        engine.play_tracks_at(vec![track(1, 0)], 0, t);
+        engine.test_mark_media_started_at(t);
+        let snap = engine.seek_by_at(20.0, t + 3_000);
+        assert_eq!(snap.duration_ms, 0);
+        assert_eq!(snap.position_ms, 0);
+    }
+
+    #[test]
+    fn play_next_inserts_after_current_and_reports_added_count() {
+        let engine = PlayerEngine::new();
+        let t = 8_000_000;
+        engine.play_tracks_at(vec![track(1, 20_000), track(2, 20_000)], 0, t);
+        engine.test_mark_media_started_at(t);
+
+        let (q, added) = engine.play_next(vec![track(9, 20_000), track(2, 20_000)]);
+        assert_eq!(added, 1, "already queued track must be skipped");
+        assert_eq!(q.queue.iter().map(|x| x.id).collect::<Vec<_>>(), vec![1, 9, 2]);
+        assert_eq!(q.queue_kind, QueueKind::Normal);
+        // Playback is untouched: still on track 1.
+        assert_eq!(engine.current_track().map(|x| x.id), Some(1));
+
+        let next = engine.next_track_at(t + 1_000);
+        assert_eq!(next.current_track.as_ref().unwrap().id, 9);
+    }
+
+    #[test]
+    fn queue_remove_and_clear_keep_snapshot_consistent() {
+        let engine = PlayerEngine::new();
+        let t = 9_000_000;
+        engine.play_tracks_at(
+            vec![track(1, 20_000), track(2, 20_000), track(3, 20_000)],
+            0,
+            t,
+        );
+        engine.test_mark_media_started_at(t);
+
+        let q = engine.remove_from_queue(3);
+        assert_eq!(q.queue.iter().map(|x| x.id).collect::<Vec<_>>(), vec![1, 2]);
+        assert_eq!(engine.queue_snapshot().queue.len(), 2);
+        // Removing an unknown id changes nothing.
+        let q = engine.remove_from_queue(42);
+        assert_eq!(q.queue.len(), 2);
+        // The playing track keeps playing after its queue entry is gone.
+        let q = engine.remove_from_queue(1);
+        assert_eq!(q.queue.iter().map(|x| x.id).collect::<Vec<_>>(), vec![2]);
+        assert_eq!(
+            engine.snapshot_at(t + 500).current_track.as_ref().unwrap().id,
+            1
+        );
+
+        let q = engine.clear_queue();
+        assert!(q.queue.is_empty());
+        assert!(!q.stop_after_current);
+        assert_eq!(q.queue_kind, QueueKind::Normal);
+        assert!(engine.queue_snapshot().queue.is_empty());
+        // Nothing left to advance to.
+        let snap = engine.next_track_at(t + 1_000);
+        assert!(!snap.playing);
+    }
+
+    #[test]
+    fn stop_after_current_pauses_at_track_end_and_resets_once() {
+        let (engine, rec) = engine_with_recorder();
+        let t = 10_000_000;
+        engine.play_tracks_at(vec![track(1, 20_000), track(2, 30_000)], 0, t);
+        engine.test_mark_media_started_at(t);
+
+        let armed = engine.set_stop_after_current(true);
+        assert!(armed.stop_after_current);
+        assert!(engine.queue_snapshot().stop_after_current);
+
+        // Reaching the end pauses instead of auto-advancing.
+        let snap = engine.snapshot_at(t + 20_500);
+        assert_eq!(snap.current_track.as_ref().unwrap().id, 1);
+        assert!(!snap.playing);
+        assert_eq!(snap.position_ms, 20_000);
+        assert_eq!(snap.duration_ms, 20_000);
+        assert!(!snap.stop_after_current, "the switch is one-shot");
+        // The completed play is still scrobbled.
+        assert_eq!(rec.scrobbles.lock().unwrap().len(), 1);
+
+        // Resuming continues into the next track: the flag was already consumed.
+        let resumed = engine.toggle_play_at(t + 21_000);
+        assert!(resumed.playing);
+        engine.test_mark_media_started_at(t + 21_000);
+        let advanced = engine.snapshot_at(t + 22_000);
+        assert_eq!(advanced.current_track.as_ref().unwrap().id, 2);
+        assert!(advanced.playing);
+    }
+
+    #[test]
+    fn manual_next_and_select_cancel_stop_after_current() {
+        let engine = PlayerEngine::new();
+        let t = 11_000_000;
+        engine.play_tracks_at(vec![track(1, 20_000), track(2, 20_000)], 0, t);
+        engine.test_mark_media_started_at(t);
+
+        engine.set_stop_after_current(true);
+        let next = engine.next_track_at(t + 1_000);
+        assert_eq!(next.current_track.as_ref().unwrap().id, 2);
+        assert!(!next.stop_after_current);
+
+        engine.set_stop_after_current(true);
+        let picked = engine.select_track_at(track(1, 20_000), t + 2_000);
+        assert_eq!(picked.current_track.as_ref().unwrap().id, 1);
+        assert!(!picked.stop_after_current);
+
+        engine.set_stop_after_current(true);
+        let prev = engine.prev_track_at(t + 3_000);
+        assert_eq!(prev.current_track.as_ref().unwrap().id, 2);
+        assert!(!prev.stop_after_current);
     }
 }

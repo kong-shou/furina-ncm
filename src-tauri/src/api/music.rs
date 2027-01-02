@@ -9,13 +9,18 @@ use serde_json::{json, Value};
 
 use crate::api::client::ApiClient;
 pub use crate::api::models::{
-    account_membership, canonical_quality_level, highest_playable_level, quality_from_bitrate,
-    quality_rank, resolve_request_level, set_account_membership, MembershipTier, QUALITY_LEVELS,
+    account_membership, canonical_quality_level, quality_from_bitrate, quality_rank,
+    resolve_request_level, MembershipTier, QUALITY_LEVELS,
 };
+// 会员档位与可播档位的这两个入口只在测试里直接使用（正常构建经 models 内部路径调用），
+// 用 cfg(test) 门控，避免正常构建出现 unused_imports 警告。
+#[cfg(test)]
+use crate::api::models::{highest_playable_level, set_account_membership};
 use crate::api::models::{
     level_display, quality_label, AlbumDetail, AlbumPage, AlbumSummary, ArtistDetail, ArtistRef,
     ArtistSongsPage, ArtistSummary, FollowedUser, PlayHistoryEntry, PlayRecordRankItem,
-    PlayRecordRankPage, Playlist, PlaylistDetail, SearchResult, SuggestItem, Track, TrackUrl,
+    PlayRecordRankPage, Playlist, PlaylistDetail, SearchResult, SuggestItem, ToplistDetail,
+    ToplistEntry, Track, TrackUrl,
 };
 use crate::lyric::parser::{parse_lyric_full, LyricData};
 
@@ -44,6 +49,44 @@ fn as_i64(v: &Value) -> i64 {
 
 fn as_str(v: &Value) -> String {
     v.as_str().map(|s| s.to_string()).unwrap_or_default()
+}
+
+/// Count-style fields (`playCount`, `trackCount`, `size`, ...) tolerate plain
+/// integers, floats, integral strings and scientific-notation strings such as
+/// `"1.2E7"` (NetEase sends the latter for large play counts). Anything
+/// negative / non-finite / unparsable degrades to `0` instead of failing.
+fn as_count_u64(v: &Value) -> u64 {
+    if let Some(n) = v.as_u64() {
+        return n;
+    }
+    if let Some(n) = v.as_i64() {
+        return n.max(0) as u64;
+    }
+    if let Some(f) = v.as_f64() {
+        return count_from_f64(f);
+    }
+    if let Some(s) = v.as_str() {
+        let t = s.trim();
+        if let Ok(n) = t.parse::<u64>() {
+            return n;
+        }
+        if let Ok(f) = t.parse::<f64>() {
+            return count_from_f64(f);
+        }
+    }
+    0
+}
+
+fn count_from_f64(f: f64) -> u64 {
+    if f.is_finite() && f > 0.0 {
+        if f >= u64::MAX as f64 {
+            u64::MAX
+        } else {
+            f as u64
+        }
+    } else {
+        0
+    }
 }
 
 fn https_url(url: &str) -> String {
@@ -605,14 +648,7 @@ pub async fn playlist_detail(client: &ApiClient, id: u64) -> Result<PlaylistDeta
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct LikeFailure {
-    code: Option<i64>,
     message: String,
-}
-
-impl LikeFailure {
-    fn endpoint_missing(&self) -> bool {
-        matches!(self.code, Some(404))
-    }
 }
 
 impl std::fmt::Display for LikeFailure {
@@ -631,17 +667,6 @@ fn like_song_params(track_id: u64, like: bool) -> Value {
     })
 }
 
-/// Legacy `/weapi/radio/like` parameters, kept only as a fallback when the
-/// current `/weapi/song/like` endpoint itself is missing (HTTP-level 404).
-fn like_radio_params(track_id: u64, like: bool) -> Value {
-    json!({
-        "alg": "itembased",
-        "trackId": track_id,
-        "like": like,
-        "time": 3,
-    })
-}
-
 /// Strictly validate a red-heart write response. Only an explicit integer
 /// `code == 200` (and not `data == false`) confirms that NetEase persisted the
 /// change. Missing codes and business errors are surfaced as real failures.
@@ -650,14 +675,12 @@ fn validate_like_response(resp: &Value) -> Result<(), LikeFailure> {
         Some(v) => v,
         None => {
             return Err(LikeFailure {
-                code: None,
                 message: "网易云响应缺少 code，无法确认红心是否写入".to_string(),
             })
         }
     };
     let Some(code) = code_value.as_i64() else {
         return Err(LikeFailure {
-            code: None,
             message: format!("网易云响应 code 非整数：{code_value}"),
         });
     };
@@ -668,7 +691,6 @@ fn validate_like_response(resp: &Value) -> Result<(), LikeFailure> {
             .and_then(|v| v.as_str())
             .unwrap_or("");
         return Err(LikeFailure {
-            code: Some(code),
             message: if msg.is_empty() {
                 format!("网易云返回 code={code}")
             } else {
@@ -678,7 +700,6 @@ fn validate_like_response(resp: &Value) -> Result<(), LikeFailure> {
     }
     if resp.get("data").and_then(|v| v.as_bool()) == Some(false) {
         return Err(LikeFailure {
-            code: Some(200),
             message: "网易云返回 code=200 但 data=false，红心未确认".to_string(),
         });
     }
@@ -695,40 +716,29 @@ where
     Fut: std::future::Future<Output = Result<Value, String>>,
 {
     const PRIMARY: &str = "/weapi/song/like";
-    const FALLBACK: &str = "/weapi/radio/like";
-    let primary = match post(PRIMARY, like_song_params(track_id, like)).await {
-        Ok(resp) => validate_like_response(&resp),
-        Err(err) => Err(LikeFailure {
-            code: None,
-            message: err,
-        }),
+    // There is deliberately no second endpoint: the private-FM love endpoint
+    // has different semantics and its hearts get silently revoked, so a 404 on
+    // the web red-heart endpoint is reported as a real failure.
+    let failure = match post(PRIMARY, like_song_params(track_id, like)).await {
+        Ok(resp) => validate_like_response(&resp)
+            .err()
+            .map(|err| err.to_string()),
+        Err(err) => Some(err),
     };
-    match primary {
-        Ok(()) => Ok(like),
-        Err(err) if err.endpoint_missing() => {
-            let fallback = match post(FALLBACK, like_radio_params(track_id, like)).await {
-                Ok(resp) => validate_like_response(&resp),
-                Err(e) => Err(LikeFailure {
-                    code: None,
-                    message: e,
-                }),
-            };
-            match fallback {
-                Ok(()) => Ok(like),
-                Err(fb) => Err(format!(
-                    "红心同步失败（trackId={track_id}, like={like}）：{PRIMARY} -> {err}；备用 {FALLBACK} -> {fb}"
-                )),
-            }
-        }
-        Err(err) => Err(format!(
+    match failure {
+        None => Ok(like),
+        Some(err) => Err(format!(
             "红心同步失败（trackId={track_id}, like={like}）：{err}"
         )),
     }
 }
 
-/// `/song/like` — like / unlike a track. The web red-heart endpoint is used
-/// (the old `/radio/like` endpoint is private-FM legacy and its hearts can be
-/// silently revoked by NetEase). Success is only returned on strict code 200.
+/// `/song/like` — like / unlike a track.
+///
+/// Only the web red-heart endpoint is used; private-FM love is a different
+/// semantic (NetEase may silently drop those hearts), so a missing endpoint is
+/// surfaced as an error instead of being papered over by another write.
+/// Success is only returned on strict code 200.
 pub async fn like_track(client: &ApiClient, track_id: u64, like: bool) -> Result<bool, String> {
     like_track_with(track_id, like, |path, params| async move {
         client.post_weapi(path, params).await
@@ -2114,27 +2124,636 @@ pub fn track_quality_label(level: &str) -> String {
     level_display(level)
 }
 
+// ---------------------------------------------------------------------------
+// Playlist writes (P0) — docs/research-essential-music-apis.md §3.2 / §3.3
+// ---------------------------------------------------------------------------
+
+/// Longest playlist name NetEase accepts (about 40 characters). Longer input is
+/// **truncated** rather than rejected so a pasted paragraph still creates a
+/// playlist — this is the documented choice of the "truncate or reject" fork.
+pub const PLAYLIST_NAME_MAX_CHARS: usize = 40;
+
+/// Trim and validate a playlist name. `Err` only when it is all whitespace.
+pub fn normalize_playlist_name(name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("歌单名不能为空".to_string());
+    }
+    Ok(trimmed.chars().take(PLAYLIST_NAME_MAX_CHARS).collect())
+}
+
+/// `privacy` only knows `0` (public) and `10` (private) — **not** `1` / `0`.
+/// Any other value is normalized to `0`.
+pub fn normalize_playlist_privacy(privacy: u8) -> u8 {
+    if privacy == 10 {
+        10
+    } else {
+        0
+    }
+}
+
+/// `type` is `NORMAL` / `VIDEO` / `SHARED`; anything else becomes `NORMAL`.
+pub fn normalize_playlist_kind(kind: &str) -> &'static str {
+    match kind.trim().to_ascii_uppercase().as_str() {
+        "VIDEO" => "VIDEO",
+        "SHARED" => "SHARED",
+        _ => "NORMAL",
+    }
+}
+
+/// Body for `POST /weapi/playlist/create`. `privacy` is sent as a **string**
+/// (`"0"` / `"10"`), which is how the upstream proxy serializes the field.
+pub fn playlist_create_params(name: &str, privacy: u8, kind: &str) -> Value {
+    json!({
+        "name": name,
+        "privacy": normalize_playlist_privacy(privacy).to_string(),
+        "type": normalize_playlist_kind(kind),
+    })
+}
+
+/// Three-level fallback for the id of a freshly created playlist:
+/// `id` → `playlistId` → `playlist.id` (plus the same fields under `data`).
+pub fn extract_created_playlist_id(resp: &Value) -> Option<u64> {
+    [
+        resp.get("id"),
+        resp.get("playlistId"),
+        resp.get("playlist").and_then(|p| p.get("id")),
+        resp.get("data").and_then(|d| d.get("id")),
+        resp.get("data").and_then(|d| d.get("playlistId")),
+        resp
+            .get("data")
+            .and_then(|d| d.get("playlist"))
+            .and_then(|p| p.get("id")),
+    ]
+    .into_iter()
+    .flatten()
+    .map(as_u64)
+    .find(|id| *id > 0)
+}
+
+/// `POST /weapi/playlist/create` — create a playlist owned by the current user.
+///
+/// The response only echoes the new id, so the returned [`Playlist`] is
+/// partially hydrated: `name` is what we sent, `track_count` is `0`, and
+/// creator / cover / description stay empty until the caller re-reads it.
+/// [`Playlist`] has no `privacy` field, so the normalized privacy is not
+/// round-tripped to the frontend.
+pub async fn playlist_create(
+    client: &ApiClient,
+    name: &str,
+    privacy: u8,
+    kind: &str,
+) -> Result<Playlist, String> {
+    let name = normalize_playlist_name(name)?;
+    let privacy = normalize_playlist_privacy(privacy);
+    let kind = normalize_playlist_kind(kind);
+    let resp = client
+        .post_weapi(
+            "/weapi/playlist/create",
+            playlist_create_params(&name, privacy, kind),
+        )
+        .await?;
+    ensure_strict_ok(&resp, "playlist/create")?;
+    let id = extract_created_playlist_id(&resp).ok_or_else(|| {
+        format!(
+            "playlist/create 响应里取不到新歌单 id：{}",
+            truncate_json(&resp, 160)
+        )
+    })?;
+    let echoed = resp.get("playlist").filter(|p| p.is_object());
+    Ok(Playlist {
+        id,
+        name: echoed
+            .map(|p| as_str(p.get("name").unwrap_or(&Value::Null)))
+            .filter(|s| !s.is_empty())
+            .unwrap_or(name),
+        cover_url: echoed.map(pic_url).unwrap_or_default(),
+        track_count: 0,
+        creator: echoed
+            .and_then(|p| p.get("creator"))
+            .map(|c| {
+                c.get("nickname")
+                    .and_then(|n| n.as_str())
+                    .or_else(|| c.as_str())
+                    .unwrap_or("")
+                    .to_string()
+            })
+            .unwrap_or_default(),
+        description: String::new(),
+        subscribed: false,
+        special_type: 0,
+        update_time: 0,
+    })
+}
+
+/// Longest playlist description accepted by the edit endpoint (chars).
+pub const PLAYLIST_DESC_MAX_CHARS: usize = 1000;
+
+/// Trim and truncate a playlist description (empty string is allowed to clear it).
+pub fn normalize_playlist_desc(desc: &str) -> String {
+    desc.trim().chars().take(PLAYLIST_DESC_MAX_CHARS).collect()
+}
+
+/// `ids` for `/weapi/playlist/remove` is a **string** holding a JSON array of
+/// plain integers (`"[123]"`), not a JSON array value.
+pub fn playlist_remove_ids_string(ids: &[u64]) -> String {
+    let joined = ids
+        .iter()
+        .map(|id| id.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("[{joined}]")
+}
+
+/// Body for `POST /weapi/playlist/remove`.
+pub fn playlist_remove_params(ids: &[u64]) -> Value {
+    json!({ "ids": playlist_remove_ids_string(ids) })
+}
+
+/// `POST /weapi/playlist/remove` — delete playlists owned by the current user.
+///
+/// Deleting somebody else's playlist can still return `code = 200` without
+/// doing anything; the caller must gate ownership (`special_type != 5`, owned
+/// by the logged-in user) before calling.
+pub async fn playlist_delete(client: &ApiClient, pid: u64) -> Result<(), String> {
+    if pid == 0 {
+        return Err("歌单 id 无效".to_string());
+    }
+    let resp = client
+        .post_weapi_write("/weapi/playlist/remove", playlist_remove_params(&[pid]))
+        .await?;
+    ensure_strict_ok(&resp, "playlist/remove")
+}
+
+/// Body for `POST /weapi/playlist/update/name`.
+pub fn playlist_update_name_params(pid: u64, name: &str) -> Result<Value, String> {
+    if pid == 0 {
+        return Err("歌单 id 无效".to_string());
+    }
+    let name = normalize_playlist_name(name)?;
+    Ok(json!({ "id": pid, "name": name }))
+}
+
+/// `POST /weapi/playlist/update/name` — rename a playlist. Returns the
+/// normalized name that was sent.
+pub async fn playlist_update_name(
+    client: &ApiClient,
+    pid: u64,
+    name: &str,
+) -> Result<String, String> {
+    let params = playlist_update_name_params(pid, name)?;
+    let normalized = params
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let resp = client
+        .post_weapi_write("/weapi/playlist/update/name", params)
+        .await?;
+    ensure_strict_ok(&resp, "playlist/update/name")?;
+    Ok(normalized)
+}
+
+/// Body for `POST /weapi/playlist/desc/update`.
+pub fn playlist_update_desc_params(pid: u64, desc: &str) -> Result<Value, String> {
+    if pid == 0 {
+        return Err("歌单 id 无效".to_string());
+    }
+    Ok(json!({ "id": pid, "desc": normalize_playlist_desc(desc) }))
+}
+
+/// `POST /weapi/playlist/desc/update` — update a playlist's description.
+/// Returns the normalized description that was sent.
+pub async fn playlist_update_desc(
+    client: &ApiClient,
+    pid: u64,
+    desc: &str,
+) -> Result<String, String> {
+    let params = playlist_update_desc_params(pid, desc)?;
+    let normalized = params
+        .get("desc")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let resp = client
+        .post_weapi_write("/weapi/playlist/desc/update", params)
+        .await?;
+    ensure_strict_ok(&resp, "playlist/desc/update")?;
+    Ok(normalized)
+}
+
+/// Target operation for `/weapi/playlist/manipulate/tracks`.
+///
+/// The official client only accepts `add` / `del` / `update` and reads any
+/// other `op` value (including an empty string) as a delete, so the operation
+/// is a closed enum instead of a free-form string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaylistTrackOp {
+    Add,
+    Del,
+}
+
+impl PlaylistTrackOp {
+    /// Wire value (`add` / `del`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PlaylistTrackOp::Add => "add",
+            PlaylistTrackOp::Del => "del",
+        }
+    }
+
+    /// Parse a wire value. Unknown strings are rejected: a mistyped or empty
+    /// `op` must never reach the server, where it can be read as a delete.
+    pub fn from_wire(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "add" => Ok(PlaylistTrackOp::Add),
+            "del" => Ok(PlaylistTrackOp::Del),
+            other => Err(format!("未知的歌单曲目操作：{other}（只允许 add / del）")),
+        }
+    }
+}
+
+impl std::fmt::Display for PlaylistTrackOp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// `trackIds` is a **string** holding a JSON array of quoted ids
+/// (`"[\"347231\",\"347232\"]"`), never a JSON array value.
+pub fn track_ids_json_string(ids: &[u64]) -> String {
+    let joined = ids
+        .iter()
+        .map(|id| format!("\"{id}\""))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("[{joined}]")
+}
+
+/// Doubled form used for the single `code == 512` replay: every id appears
+/// twice while the value stays a valid JSON-array string.
+pub fn doubled_track_ids_json_string(ids: &[u64]) -> String {
+    let doubled = ids.iter().chain(ids.iter()).copied().collect::<Vec<_>>();
+    track_ids_json_string(&doubled)
+}
+
+/// Body for `POST /weapi/playlist/manipulate/tracks` (note `pid`, not `id`).
+pub fn playlist_manipulate_params(pid: u64, track_ids: &[u64], op: PlaylistTrackOp) -> Value {
+    json!({
+        "op": op.as_str(),
+        "pid": pid,
+        "trackIds": track_ids_json_string(track_ids),
+        "imme": "true",
+    })
+}
+
+/// The business `code` of a response, when it is a plain integer.
+fn response_code(resp: &Value) -> Option<i64> {
+    resp.get("code").and_then(|v| v.as_i64())
+}
+
+async fn playlist_tracks_with<F, Fut>(
+    pid: u64,
+    track_ids: &[u64],
+    op: PlaylistTrackOp,
+    mut post: F,
+) -> Result<(), String>
+where
+    F: FnMut(&'static str, Value) -> Fut,
+    Fut: std::future::Future<Output = Result<Value, String>>,
+{
+    const PATH: &str = "/weapi/playlist/manipulate/tracks";
+    const CONTEXT: &str = "playlist/manipulate/tracks";
+    if pid == 0 {
+        return Err("歌单 id 无效".to_string());
+    }
+    if track_ids.is_empty() {
+        return Err("曲目列表为空".to_string());
+    }
+    let resp = post(PATH, playlist_manipulate_params(pid, track_ids, op)).await?;
+    match response_code(&resp) {
+        // 512 asks for the request again with the ids doubled — retried once.
+        Some(512) => {
+            let retry = post(
+                PATH,
+                json!({
+                    "op": op.as_str(),
+                    "pid": pid,
+                    "trackIds": doubled_track_ids_json_string(track_ids),
+                    "imme": "true",
+                }),
+            )
+            .await?;
+            match response_code(&retry) {
+                // On add, 502 means the tracks are already there = desired state.
+                Some(502) if op == PlaylistTrackOp::Add => Ok(()),
+                _ => ensure_strict_ok(&retry, CONTEXT),
+            }
+        }
+        // 502 on add = "already exists", which is the state the caller wanted.
+        Some(502) if op == PlaylistTrackOp::Add => Ok(()),
+        _ => ensure_strict_ok(&resp, CONTEXT),
+    }
+}
+
+/// `POST /weapi/playlist/manipulate/tracks` — add / remove tracks.
+///
+/// * `code == 512` → exactly one replay with the doubled `trackIds` string.
+/// * `code == 502` on `add` → "already present", treated as success.
+/// * Removing an id that is not in the playlist returns `200` → also success
+///   (idempotent; the caller re-reads the playlist for authoritative state).
+pub async fn playlist_tracks(
+    client: &ApiClient,
+    pid: u64,
+    track_ids: &[u64],
+    op: PlaylistTrackOp,
+) -> Result<(), String> {
+    playlist_tracks_with(pid, track_ids, op, |path, params| async move {
+        client.post_weapi(path, params).await
+    })
+    .await
+}
+
+/// `/weapi/playlist/subscribe` (on) vs `/weapi/playlist/unsubscribe` (off).
+pub fn playlist_subscribe_path(on: bool) -> &'static str {
+    if on {
+        "/weapi/playlist/subscribe"
+    } else {
+        "/weapi/playlist/unsubscribe"
+    }
+}
+
+/// Body for the playlist subscribe / unsubscribe pair (`id` = playlist id).
+pub fn playlist_subscribe_params(pid: u64) -> Value {
+    json!({ "id": pid })
+}
+
+/// `POST /weapi/playlist/subscribe` + `/weapi/playlist/unsubscribe` — collect
+/// or drop somebody else's playlist. The path forks, there is no `t` parameter.
+pub async fn playlist_subscribe(client: &ApiClient, pid: u64, on: bool) -> Result<(), String> {
+    if pid == 0 {
+        return Err("歌单 id 无效".to_string());
+    }
+    let resp = client
+        .post_weapi(playlist_subscribe_path(on), playlist_subscribe_params(pid))
+        .await?;
+    ensure_strict_ok(
+        &resp,
+        if on {
+            "playlist/subscribe"
+        } else {
+            "playlist/unsubscribe"
+        },
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Album collection (P0) — §4.1
+// ---------------------------------------------------------------------------
+
+/// `/weapi/album/sub` (on) vs `/weapi/album/unsub` (off) — a path fork, **not**
+/// a `t` parameter.
+pub fn album_sub_path(on: bool) -> &'static str {
+    if on {
+        "/weapi/album/sub"
+    } else {
+        "/weapi/album/unsub"
+    }
+}
+
+/// Body for the album subscribe pair. `id` is the **album** id (same domain as
+/// `/weapi/v1/album/{id}`), not a song id.
+pub fn album_sub_params(album_id: u64) -> Value {
+    json!({ "id": album_id })
+}
+
+/// `POST /weapi/album/sub` + `/weapi/album/unsub` — collect / drop an album.
+/// The response carries no `subscribed` echo, only `code`.
+pub async fn album_sub(client: &ApiClient, album_id: u64, on: bool) -> Result<(), String> {
+    if album_id == 0 {
+        return Err("专辑 id 无效".to_string());
+    }
+    let resp = client
+        .post_weapi(album_sub_path(on), album_sub_params(album_id))
+        .await?;
+    ensure_strict_ok(&resp, if on { "album/sub" } else { "album/unsub" })
+}
+
+/// Map `/weapi/album/sublist` → `subs[]` (reuses [`map_album`]).
+pub fn map_album_sublist(resp: &Value) -> Vec<AlbumSummary> {
+    let subs = resp
+        .get("subs")
+        .or_else(|| resp.get("data"))
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    subs.iter().map(map_album).collect()
+}
+
+/// `POST /weapi/album/sublist` — albums the current user has collected.
+/// `limit` is clamped to `1..=100`.
+pub async fn album_sublist(
+    client: &ApiClient,
+    limit: u32,
+    offset: u32,
+) -> Result<Vec<AlbumSummary>, String> {
+    let limit = limit.clamp(1, 100);
+    let resp = client
+        .post_weapi(
+            "/weapi/album/sublist",
+            json!({ "limit": limit, "offset": offset, "total": true }),
+        )
+        .await?;
+    ensure_ok(&resp, "album/sublist")?;
+    Ok(map_album_sublist(&resp))
+}
+
+// ---------------------------------------------------------------------------
+// Discovery: daily recommended playlists + toplists (P0) — §4.4 / §4.5
+// ---------------------------------------------------------------------------
+
+/// Map `/weapi/v1/discovery/recommend/resource` → the daily recommended
+/// playlists. The container is `data`, with `recommend` as the fallback.
+pub fn map_recommend_resource(resp: &Value) -> Vec<Playlist> {
+    let list = ["data", "recommend"]
+        .iter()
+        .find_map(|key| {
+            resp.get(*key)
+                .and_then(|v| v.as_array())
+                .filter(|arr| !arr.is_empty())
+        })
+        .cloned()
+        .unwrap_or_default();
+    list.iter().map(map_playlist).collect()
+}
+
+/// `POST /weapi/v1/discovery/recommend/resource` — the 30 daily recommended
+/// playlists. Empty body: the server fixes the count (no limit / offset).
+pub async fn daily_recommend_resource(client: &ApiClient) -> Result<Vec<Playlist>, String> {
+    let resp = client
+        .post_weapi("/weapi/v1/discovery/recommend/resource", json!({}))
+        .await?;
+    ensure_ok(&resp, "discovery/recommend/resource")?;
+    Ok(map_recommend_resource(&resp))
+}
+
+/// Entries of `/weapi/toplist` and `/weapi/toplist/detail`: container `list`,
+/// falling back to `data.list` then `data`.
+fn toplist_items(resp: &Value) -> Vec<Value> {
+    resp.get("list")
+        .or_else(|| resp.get("data").and_then(|d| d.get("list")))
+        .or_else(|| resp.get("data"))
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Preview tracks of a toplist entry. `first` / `second` may each be a single
+/// track object or an array of tracks; `third` / `tracks` act as fallbacks. At
+/// most three previews are kept, deduplicated by track id.
+fn toplist_preview_tracks(item: &Value) -> Vec<Track> {
+    let mut out: Vec<Track> = Vec::new();
+    let mut seen: HashSet<u64> = HashSet::new();
+    for key in ["first", "second", "third", "tracks"] {
+        let Some(value) = item.get(key) else {
+            continue;
+        };
+        let candidates: Vec<&Value> = if let Some(arr) = value.as_array() {
+            arr.iter().collect()
+        } else if value.is_object() {
+            vec![value]
+        } else {
+            Vec::new()
+        };
+        for raw in candidates {
+            let track = map_track(raw, None, false);
+            if track.id == 0 || !seen.insert(track.id) {
+                continue;
+            }
+            out.push(track);
+            if out.len() == 3 {
+                return out;
+            }
+        }
+    }
+    out
+}
+
+/// Tolerant mapper for one toplist entry. Every numeric field is optional and
+/// may arrive as a string (`playCount` is often scientific notation).
+pub fn map_toplist_entry(raw: &Value) -> ToplistEntry {
+    ToplistEntry {
+        id: as_u64(raw.get("id").unwrap_or(&Value::Null)),
+        name: as_str(raw.get("name").unwrap_or(&Value::Null)),
+        cover_url: pic_url(raw),
+        update_frequency: raw
+            .get("updateFrequency")
+            .map(as_str)
+            .unwrap_or_default(),
+        track_count: raw.get("trackCount").map(as_count_u64).unwrap_or(0),
+        play_count: raw.get("playCount").map(as_count_u64).unwrap_or(0),
+        preview_tracks: toplist_preview_tracks(raw),
+    }
+}
+
+/// Map a `/weapi/toplist` body into entries.
+pub fn map_toplists(resp: &Value) -> Vec<ToplistEntry> {
+    toplist_items(resp).iter().map(map_toplist_entry).collect()
+}
+
+/// Map one raw toplist object into a [`ToplistDetail`]. `tracks` only carries
+/// the server preview (`first` / `second`), never a full `trackIds` expansion.
+pub fn map_toplist_detail(raw: &Value) -> ToplistDetail {
+    let entry = map_toplist_entry(raw);
+    ToplistDetail {
+        id: entry.id,
+        name: entry.name,
+        cover_url: entry.cover_url,
+        update_frequency: entry.update_frequency,
+        description: raw.get("description").map(as_str).unwrap_or_default(),
+        track_count: entry.track_count,
+        play_count: entry.play_count,
+        tracks: entry.preview_tracks,
+    }
+}
+
+/// `POST /weapi/toplist` — the public toplist directory (anonymous read).
+///
+/// The plaintext `/api/toplist` channel is deliberately **not** implemented:
+/// this repo never rewrites paths and adds no plaintext transport. Only if the
+/// weapi variant is proven dead during live testing should that channel be
+/// added as a fallback.
+pub async fn toplists(client: &ApiClient) -> Result<Vec<ToplistEntry>, String> {
+    let resp = client.post_weapi("/weapi/toplist", json!({})).await?;
+    ensure_ok(&resp, "toplist")?;
+    Ok(map_toplists(&resp))
+}
+
+/// `POST /weapi/toplist/detail` — metadata plus preview tracks of one toplist.
+///
+/// A toplist **is** a playlist: `id` is the playlist id, so the complete track
+/// list is resolved by the existing `playlist_detail` /
+/// `library_playlist_detail(id)` path. This function therefore never expands
+/// `trackIds`; it returns the server-provided preview only.
+pub async fn toplist_detail(client: &ApiClient, id: u64) -> Result<ToplistDetail, String> {
+    if id == 0 {
+        return Err("榜单 id 无效".to_string());
+    }
+    let resp = client
+        .post_weapi("/weapi/toplist/detail", json!({}))
+        .await?;
+    ensure_ok(&resp, "toplist/detail")?;
+    let items = toplist_items(&resp);
+    let raw = items
+        .iter()
+        .find(|item| as_u64(item.get("id").unwrap_or(&Value::Null)) == id)
+        .ok_or_else(|| {
+            format!("榜单列表里没有 id={id} 的榜单（榜单 id 会随改版变化，请重新拉取榜单列表）")
+        })?;
+    let mut detail = map_toplist_detail(raw);
+    detail.id = id;
+    Ok(detail)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::{Mutex, MutexGuard};
 
-    /// Serializes tests that exercise the process-wide account membership tier.
-    static TIER_LOCK: Mutex<()> = Mutex::new(());
+    /// Serializes every test that reads or writes the process-wide account
+    /// membership tier (`set_account_membership` / `account_membership`).
+    ///
+    /// `cargo test` runs tests in parallel threads, and the tier is a global, so
+    /// without this lock `maps_album_detail_fields_and_complete_tracks` and
+    /// friends fail intermittently when a neighbouring test flips the tier.
+    /// Writers hold the lock for their whole body **and** restore `Free` before
+    /// releasing it, which makes it a read lock too: any test that takes it is
+    /// guaranteed to observe the default `Free` tier.
+    static TIER_TEST_LOCK: Mutex<()> = Mutex::new(());
 
+    /// Lock the tier without changing it. A poisoned mutex (some other test
+    /// already panicked while holding it) is recovered instead of failing every
+    /// later test.
+    fn tier_test_lock() -> MutexGuard<'static, ()> {
+        TIER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Holds [`TIER_TEST_LOCK`] for the lifetime of the guard and restores the
+    /// default tier on drop, so `let _tier = tier_scope(...)` is correct as is.
     struct TierScope {
         _guard: MutexGuard<'static, ()>,
     }
 
     impl Drop for TierScope {
         fn drop(&mut self) {
-            // Leave the process in the same state as a logged-out app.
+            // Leave the process in the same state as a logged-out app; this runs
+            // *before* `_guard` is released, so readers never see a stale tier.
             set_account_membership(0, 0);
         }
     }
 
     fn tier_scope(tier: MembershipTier) -> TierScope {
-        let guard = TIER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = tier_test_lock();
         match tier {
             MembershipTier::Free => set_account_membership(0, 0),
             MembershipTier::Vip => set_account_membership(11, 0),
@@ -2596,6 +3215,9 @@ mod tests {
 
     #[test]
     fn maps_artist_detail_top_songs_songs_and_albums() {
+        // Reads the global membership tier through `map_track`, so it must run
+        // while no other test holds a non-Free tier.
+        let _tier = tier_test_lock();
         let detail_resp = json!({
             "code": 200,
             "data": {
@@ -3638,42 +4260,405 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn like_falls_back_to_radio_like_only_when_song_like_is_missing_and_reports_both_failures()
-    {
+    async fn like_404_is_a_real_error_and_issues_no_second_request() {
         let calls: std::cell::RefCell<Vec<(String, Value)>> =
             std::cell::RefCell::new(Vec::new());
         let result = like_track_with(7, false, |path, params| {
             calls.borrow_mut().push((path.to_string(), params));
-            let resp = if path == "/weapi/song/like" {
-                json!({"code": 404, "message": "接口未找到！"})
-            } else {
-                json!({"code": 200})
-            };
-            async move { Ok::<Value, String>(resp) }
+            async move { Ok::<Value, String>(json!({"code": 404, "message": "接口未找到！"})) }
         })
         .await;
-        assert_eq!(result.unwrap(), false);
+        let err = result.expect_err("a missing red-heart endpoint must be reported");
+        assert!(err.contains("404"), "{err}");
+        assert!(err.contains("红心同步失败"), "{err}");
         let calls = calls.into_inner();
-        assert_eq!(calls.len(), 2);
+        assert_eq!(calls.len(), 1, "no degraded endpoint may be written to");
         assert_eq!(calls[0].0, "/weapi/song/like");
-        assert_eq!(calls[1].0, "/weapi/radio/like");
+    }
+
+    // -----------------------------------------------------------------------
+    // P0 playlist writes / album collection / discovery mappers
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn playlist_create_params_normalize_privacy_kind_and_name() {
+        // privacy only knows 0 / 10 — never 1 / 2 / 255.
+        assert_eq!(normalize_playlist_privacy(0), 0);
+        assert_eq!(normalize_playlist_privacy(10), 10);
+        for other in [1, 2, 9, 11, 255] {
+            assert_eq!(normalize_playlist_privacy(other), 0, "{other}");
+        }
+
+        // type is closed to NORMAL / VIDEO / SHARED, default NORMAL.
+        assert_eq!(normalize_playlist_kind("NORMAL"), "NORMAL");
+        assert_eq!(normalize_playlist_kind(" video "), "VIDEO");
+        assert_eq!(normalize_playlist_kind("Shared"), "SHARED");
+        assert_eq!(normalize_playlist_kind(""), "NORMAL");
+        assert_eq!(normalize_playlist_kind("playlist"), "NORMAL");
+
+        // name: trimmed, blank rejected, longer than 40 chars truncated.
+        assert_eq!(normalize_playlist_name("  我的歌单  ").unwrap(), "我的歌单");
+        assert!(normalize_playlist_name("   ").is_err());
+        let long = "字".repeat(55);
+        let cut = normalize_playlist_name(&long).unwrap();
+        assert_eq!(cut.chars().count(), PLAYLIST_NAME_MAX_CHARS);
+
+        let params = playlist_create_params("夜跑", 10, "video");
+        assert_eq!(params["name"], json!("夜跑"));
+        assert_eq!(params["privacy"], json!("10"));
+        assert_eq!(params["privacy"].as_str(), Some("10"), "privacy is a string");
+        assert_eq!(params["type"], json!("VIDEO"));
+        assert_eq!(playlist_create_params("x", 1, "")["privacy"], json!("0"));
+    }
+
+    #[test]
+    fn playlist_remove_and_update_params_are_strings_and_validated() {
+        // /weapi/playlist/remove: ids is a JSON-array string of plain integers.
+        let remove = playlist_remove_params(&[123]);
+        assert_eq!(remove["ids"], json!("[123]"));
+        assert!(remove["ids"].is_string());
+        let multi = playlist_remove_params(&[1, 2]);
+        assert_eq!(multi["ids"], json!("[1,2]"));
+
+        // Rename: id + normalized name.
+        assert!(playlist_update_name_params(0, "x").is_err());
+        assert!(playlist_update_name_params(5, "   ").is_err());
+        let name_params = playlist_update_name_params(5, "  新名字  ").unwrap();
+        assert_eq!(name_params["id"], json!(5));
+        assert_eq!(name_params["name"], json!("新名字"));
+
+        // Description: trimmed, truncated to 1000 chars, empty allowed to clear.
+        assert!(playlist_update_desc_params(0, "desc").is_err());
+        let desc_params = playlist_update_desc_params(5, "  简介  ").unwrap();
+        assert_eq!(desc_params["id"], json!(5));
+        assert_eq!(desc_params["desc"], json!("简介"));
         assert_eq!(
-            calls[1].1,
-            json!({"alg": "itembased", "trackId": 7, "like": false, "time": 3})
+            playlist_update_desc_params(5, "   ").unwrap()["desc"],
+            json!("")
+        );
+        let long = "字".repeat(1200);
+        assert_eq!(
+            normalize_playlist_desc(&long).chars().count(),
+            PLAYLIST_DESC_MAX_CHARS
+        );
+    }
+
+    #[test]
+    fn created_playlist_id_has_three_level_fallback() {
+        assert_eq!(extract_created_playlist_id(&json!({"id": 7})), Some(7));
+        assert_eq!(extract_created_playlist_id(&json!({"playlistId": 8})), Some(8));
+        assert_eq!(
+            extract_created_playlist_id(&json!({"playlist": {"id": 9}})),
+            Some(9)
+        );
+        assert_eq!(extract_created_playlist_id(&json!({"id": "10"})), Some(10));
+        assert_eq!(
+            extract_created_playlist_id(&json!({"data": {"playlist": {"id": 11}}})),
+            Some(11)
+        );
+        assert_eq!(extract_created_playlist_id(&json!({"code": 200})), None);
+        assert_eq!(extract_created_playlist_id(&json!({"id": 0})), None);
+    }
+
+    #[test]
+    fn playlist_manipulate_params_use_pid_and_string_track_ids() {
+        let params = playlist_manipulate_params(502173, &[347231, 347232], PlaylistTrackOp::Add);
+        assert_eq!(params["op"], json!("add"));
+        assert_eq!(params["pid"], json!(502173), "the field is pid, not id");
+        assert!(params.get("id").is_none());
+        assert_eq!(params["imme"], json!("true"));
+        assert!(
+            params["trackIds"].is_string(),
+            "trackIds must be a string, not a JSON array"
+        );
+        assert_eq!(params["trackIds"], json!("[\"347231\",\"347232\"]"));
+
+        assert_eq!(
+            playlist_manipulate_params(1, &[9], PlaylistTrackOp::Del)["op"],
+            json!("del")
+        );
+        assert_eq!(
+            doubled_track_ids_json_string(&[347231, 347232]),
+            "[\"347231\",\"347232\",\"347231\",\"347232\"]"
         );
 
-        // Both endpoints failing: the returned error carries both real codes.
-        let result = like_track_with(7, true, |path, _params| {
-            let resp = if path == "/weapi/song/like" {
-                json!({"code": 404})
-            } else {
-                json!({"code": -460, "message": "risk"})
-            };
-            async move { Ok::<Value, String>(resp) }
+        // op is a closed enum: unknown values never reach the server.
+        assert_eq!(PlaylistTrackOp::from_wire("add").unwrap(), PlaylistTrackOp::Add);
+        assert_eq!(PlaylistTrackOp::from_wire(" DEL ").unwrap(), PlaylistTrackOp::Del);
+        assert!(PlaylistTrackOp::from_wire("update").is_err());
+        assert!(PlaylistTrackOp::from_wire("").is_err());
+        assert_eq!(PlaylistTrackOp::Add.as_str(), "add");
+        assert_eq!(PlaylistTrackOp::Del.to_string(), "del");
+    }
+
+    #[tokio::test]
+    async fn playlist_tracks_512_replays_once_with_doubled_ids() {
+        let calls: std::cell::RefCell<Vec<(String, Value)>> =
+            std::cell::RefCell::new(Vec::new());
+        let result = playlist_tracks_with(
+            9,
+            &[347231, 347232],
+            PlaylistTrackOp::Add,
+            |path, params| {
+                let is_first = {
+                    let mut calls = calls.borrow_mut();
+                    calls.push((path.to_string(), params.clone()));
+                    calls.len() == 1
+                };
+                let resp = if is_first {
+                    json!({"code": 512})
+                } else {
+                    json!({"code": 200})
+                };
+                async move { Ok::<Value, String>(resp) }
+            },
+        )
+        .await;
+        assert!(result.is_ok(), "{result:?}");
+        let calls = calls.into_inner();
+        assert_eq!(calls.len(), 2, "512 is replayed exactly once");
+        assert_eq!(calls[0].0, "/weapi/playlist/manipulate/tracks");
+        assert_eq!(calls[0].1["trackIds"], json!("[\"347231\",\"347232\"]"));
+        assert_eq!(calls[0].1["pid"], json!(9));
+        assert_eq!(
+            calls[1].1["trackIds"],
+            json!("[\"347231\",\"347232\",\"347231\",\"347232\"]"),
+            "the replay doubles the ids"
+        );
+        assert_eq!(calls[1].1["op"], json!("add"));
+    }
+
+    #[tokio::test]
+    async fn playlist_tracks_512_does_not_retry_a_third_time() {
+        let calls = std::cell::RefCell::new(0usize);
+        let result = playlist_tracks_with(9, &[1], PlaylistTrackOp::Add, |_path, _params| {
+            *calls.borrow_mut() += 1;
+            async move { Ok::<Value, String>(json!({"code": 512})) }
         })
         .await;
-        let err = result.expect_err("both endpoints failed");
-        assert!(err.contains("404"), "{err}");
-        assert!(err.contains("-460"), "{err}");
+        assert!(result.is_err(), "a second 512 must fail, not loop");
+        assert_eq!(*calls.borrow(), 2);
+    }
+
+    #[tokio::test]
+    async fn playlist_tracks_treats_502_as_success_only_for_add() {
+        let added = playlist_tracks_with(9, &[1], PlaylistTrackOp::Add, |_path, _params| async move {
+            Ok::<Value, String>(json!({"code": 502, "message": "已存在"}))
+        })
+        .await;
+        assert!(added.is_ok(), "502 on add = already present = success");
+
+        let removed =
+            playlist_tracks_with(9, &[1], PlaylistTrackOp::Del, |_path, _params| async move {
+                Ok::<Value, String>(json!({"code": 502, "message": "参数错误"}))
+            })
+            .await;
+        let err = removed.expect_err("502 on del is a real failure");
+        assert!(err.contains("502"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn playlist_tracks_validates_inputs_and_accepts_idempotent_del() {
+        let hits = std::cell::RefCell::new(0usize);
+        let zero_pid = playlist_tracks_with(0, &[1], PlaylistTrackOp::Del, |_path, _params| {
+            *hits.borrow_mut() += 1;
+            async move { Ok::<Value, String>(json!({"code": 200})) }
+        })
+        .await;
+        assert!(zero_pid.is_err());
+
+        let empty = playlist_tracks_with(9, &[], PlaylistTrackOp::Del, |_path, _params| {
+            *hits.borrow_mut() += 1;
+            async move { Ok::<Value, String>(json!({"code": 200})) }
+        })
+        .await;
+        assert!(empty.is_err());
+        assert_eq!(
+            *hits.borrow(),
+            0,
+            "rejected inputs must never reach the network"
+        );
+
+        let idempotent =
+            playlist_tracks_with(9, &[123], PlaylistTrackOp::Del, |_path, _params| async move {
+                Ok::<Value, String>(json!({"code": 200}))
+            })
+            .await;
+        assert!(
+            idempotent.is_ok(),
+            "removing an absent id answers 200 and counts as success"
+        );
+    }
+
+    #[test]
+    fn subscribe_endpoints_fork_on_path_not_on_a_t_parameter() {
+        assert_eq!(album_sub_path(true), "/weapi/album/sub");
+        assert_eq!(album_sub_path(false), "/weapi/album/unsub");
+        assert_eq!(album_sub_params(1234), json!({"id": 1234}));
+
+        assert_eq!(playlist_subscribe_path(true), "/weapi/playlist/subscribe");
+        assert_eq!(playlist_subscribe_path(false), "/weapi/playlist/unsubscribe");
+        assert_eq!(playlist_subscribe_params(88), json!({"id": 88}));
+    }
+
+    #[test]
+    fn album_sublist_maps_subs_and_tolerates_missing_fields() {
+        let resp = json!({
+            "code": 200,
+            "subs": [
+                {"id": 1, "name": "A", "picUrl": "http://p1.music.126.net/a.jpg", "size": 12},
+                {"id": 2, "subTime": 1700000000000u64}
+            ]
+        });
+        let albums = map_album_sublist(&resp);
+        assert_eq!(albums.len(), 2);
+        assert_eq!(albums[0].id, 1);
+        assert_eq!(albums[0].name, "A");
+        assert!(albums[0].cover_url.ends_with("a.jpg"));
+        assert_eq!(albums[0].size, 12);
+        assert_eq!(albums[1].id, 2);
+        assert_eq!(albums[1].name, "");
+
+        // Container fallback to `data` and a missing container both stay empty.
+        assert_eq!(
+            map_album_sublist(&json!({"data": [{"id": 3, "name": "C"}]}))
+                .first()
+                .map(|a| a.id),
+            Some(3)
+        );
+        assert!(map_album_sublist(&json!({"code": 200})).is_empty());
+    }
+
+    #[test]
+    fn recommend_resource_reads_data_then_recommend() {
+        let from_data = map_recommend_resource(&json!({
+            "code": 200,
+            "data": [{"id": 1, "name": "晨间", "trackCount": 30}]
+        }));
+        assert_eq!(from_data.len(), 1);
+        assert_eq!(from_data[0].id, 1);
+        assert_eq!(from_data[0].name, "晨间");
+        assert_eq!(from_data[0].track_count, 30);
+
+        let from_recommend = map_recommend_resource(&json!({
+            "code": 200,
+            "recommend": [{"id": 2, "name": "夜间"}]
+        }));
+        assert_eq!(from_recommend.len(), 1);
+        assert_eq!(from_recommend[0].id, 2);
+
+        // An empty `data` still lets `recommend` through.
+        let empty_data = map_recommend_resource(&json!({
+            "data": [],
+            "recommend": [{"id": 3, "name": "通勤"}]
+        }));
+        assert_eq!(empty_data.len(), 1);
+        assert_eq!(empty_data[0].id, 3);
+
+        assert!(map_recommend_resource(&json!({"code": 200, "data": []})).is_empty());
+    }
+
+    #[test]
+    fn count_fields_tolerate_scientific_and_string_numbers() {
+        assert_eq!(as_count_u64(&json!(1200)), 1200);
+        assert_eq!(as_count_u64(&json!("1200")), 1200);
+        assert_eq!(as_count_u64(&json!(" 1200 ")), 1200);
+        assert_eq!(as_count_u64(&json!("1.2E7")), 12_000_000);
+        assert_eq!(as_count_u64(&json!("1.2e7")), 12_000_000);
+        assert_eq!(as_count_u64(&json!(1.5e3)), 1500);
+        assert_eq!(as_count_u64(&json!(3.9)), 3);
+        assert_eq!(as_count_u64(&json!(-5)), 0);
+        assert_eq!(as_count_u64(&json!("-5")), 0);
+        assert_eq!(as_count_u64(&json!(null)), 0);
+        assert_eq!(as_count_u64(&json!("abc")), 0);
+    }
+
+    #[test]
+    fn toplist_entry_mapper_tolerates_missing_and_string_fields() {
+        let entry = map_toplist_entry(&json!({
+            "id": "3778678",
+            "name": "热歌榜",
+            "coverImgUrl": "http://p1.music.126.net/top.jpg",
+            "updateFrequency": "每周更新",
+            "trackCount": "200",
+            "playCount": "1.2E7"
+        }));
+        assert_eq!(entry.id, 3778678);
+        assert_eq!(entry.name, "热歌榜");
+        assert!(entry.cover_url.ends_with("top.jpg"));
+        assert_eq!(entry.update_frequency, "每周更新");
+        assert_eq!(entry.track_count, 200);
+        assert_eq!(entry.play_count, 12_000_000);
+        assert!(entry.preview_tracks.is_empty());
+
+        // Every field missing: defaults, no panic.
+        let bare = map_toplist_entry(&json!({}));
+        assert_eq!(bare.id, 0);
+        assert_eq!(bare.name, "");
+        assert_eq!(bare.cover_url, "");
+        assert_eq!(bare.update_frequency, "");
+        assert_eq!(bare.track_count, 0);
+        assert_eq!(bare.play_count, 0);
+        assert!(bare.preview_tracks.is_empty());
+
+        // picUrl wins over coverImgUrl.
+        let both = map_toplist_entry(&json!({
+            "picUrl": "http://p1.music.126.net/pic.jpg",
+            "coverImgUrl": "http://p1.music.126.net/cover.jpg"
+        }));
+        assert!(both.cover_url.ends_with("pic.jpg"));
+    }
+
+    #[test]
+    fn toplists_read_list_then_data_container() {
+        let from_list = map_toplists(&json!({
+            "code": 200,
+            "list": [{"id": 1, "name": "飙升榜"}, {"id": 2, "name": "新歌榜"}]
+        }));
+        assert_eq!(
+            from_list.iter().map(|e| e.id).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+
+        let from_data_list = map_toplists(&json!({
+            "data": {"list": [{"id": 3, "name": "原创榜"}]}
+        }));
+        assert_eq!(from_data_list.len(), 1);
+        assert_eq!(from_data_list[0].name, "原创榜");
+
+        // Top-level `data` array is the last resort.
+        assert_eq!(map_toplists(&json!({"data": [{"id": 4}]}))[0].id, 4);
+        assert!(map_toplists(&json!({"code": 200})).is_empty());
+    }
+
+    #[test]
+    fn toplist_detail_collects_preview_tracks_from_first_and_second() {
+        let detail = map_toplist_detail(&json!({
+            "id": 19723756,
+            "name": "飙升榜",
+            "coverImgUrl": "http://p1.music.126.net/soar.jpg",
+            "updateFrequency": "每天更新",
+            "description": "每天更新 100 首",
+            "trackCount": 100,
+            "playCount": "999999",
+            "first": {"id": 101, "name": "曲一", "ar": [{"name": "歌手A"}]},
+            "second": [{"id": 102, "name": "曲二", "ar": [{"name": "歌手B"}]}]
+        }));
+        assert_eq!(detail.id, 19723756);
+        assert_eq!(detail.name, "飙升榜");
+        assert!(detail.cover_url.ends_with("soar.jpg"));
+        assert_eq!(detail.update_frequency, "每天更新");
+        assert_eq!(detail.description, "每天更新 100 首");
+        assert_eq!(detail.track_count, 100);
+        assert_eq!(detail.play_count, 999_999);
+        assert_eq!(
+            detail.tracks.iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![101, 102]
+        );
+
+        // No preview at all: still a valid detail payload.
+        let bare = map_toplist_detail(&json!({"id": 5, "name": "空榜"}));
+        assert_eq!(bare.id, 5);
+        assert!(bare.tracks.is_empty());
     }
 }

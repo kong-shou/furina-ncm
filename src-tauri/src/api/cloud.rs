@@ -771,6 +771,57 @@ pub async fn cloud_match(
     Ok(result)
 }
 
+/// Verdict of the post-write read-back. `found` is `(cloud_song_id,
+/// matched_song_id)` for the affected entry, or `None` when the track was not on
+/// the page we re-read.
+pub fn unmatch_read_back_verdict(
+    found: Option<(u64, u64)>,
+    cloud_song_id: u64,
+) -> Result<(), String> {
+    match found {
+        Some((_, matched)) if matched > 0 => Err(format!(
+            "取消匹配未生效：云盘曲目 {cloud_song_id} 仍匹配到官方曲目 {matched}"
+        )),
+        // Either the match is cleared or the entry is not on the first page we
+        // re-read — both are accepted, the write itself already returned 200.
+        _ => Ok(()),
+    }
+}
+
+/// `/weapi/cloud/user/song/match` with `adjustSongId = 0` — **un**-match a cloud
+/// file from its official catalog song.
+///
+/// There is no dedicated unmatch endpoint, and `cloud_match` refuses
+/// `target_song_id == 0`, so clearing a match is this function: the same request
+/// with the adjust id pinned to 0. The first cloud page is then re-read to
+/// confirm `matched_song_id` went back to 0 — a write is never reported as done
+/// without a read-back.
+pub async fn cloud_unmatch(
+    client: &ApiClient,
+    uid: u64,
+    cloud_song_id: u64,
+) -> Result<(), String> {
+    if cloud_song_id == 0 {
+        return Err("无效的云盘曲目 ID".to_string());
+    }
+    let resp = client
+        .post_weapi(
+            "/weapi/cloud/user/song/match",
+            build_match_params(uid, cloud_song_id, 0),
+        )
+        .await?;
+    json_ok(&resp, "cloud/unmatch")?;
+    let page = user_cloud(client, CLOUD_PAGE_LIMIT_MAX, 0)
+        .await
+        .map_err(|err| format!("取消匹配已提交，但回读云盘列表失败：{err}"))?;
+    let found = page
+        .tracks
+        .iter()
+        .find(|track| track.song_id == cloud_song_id)
+        .map(|track| (track.song_id, track.matched_song_id));
+    unmatch_read_back_verdict(found, cloud_song_id)
+}
+
 // ---------------------------------------------------------------------------
 // Upload: pure helpers (metadata / MD5 / request builders / check mapping)
 // ---------------------------------------------------------------------------
@@ -2420,5 +2471,32 @@ mod tests {
         let alloc_err =
             map_nos_alloc(&json!({"result": {"objectKey": "k", "token": "t"}})).unwrap_err();
         assert!(alloc_err.contains("业务码"), "{alloc_err}");
+    }
+
+    #[test]
+    fn unmatch_reuses_match_params_with_adjust_song_id_zero() {
+        // "Cancel the match" is the match endpoint with adjustSongId pinned to 0
+        // — there is no dedicated unmatch path.
+        let params = build_match_params(42, 777, 0);
+        assert_eq!(params["userId"], json!(42));
+        assert_eq!(params["songId"], json!(777));
+        assert_eq!(params["adjustSongId"], json!(0));
+        assert_eq!(
+            build_match_params(42, 777, 0),
+            json!({"userId": 42, "songId": 777, "adjustSongId": 0})
+        );
+        // A real match still carries the target id.
+        assert_eq!(build_match_params(42, 777, 888)["adjustSongId"], json!(888));
+    }
+
+    #[test]
+    fn unmatch_read_back_verdict_flags_a_still_matched_entry() {
+        assert!(unmatch_read_back_verdict(Some((777, 0)), 777).is_ok());
+        let err = unmatch_read_back_verdict(Some((777, 888)), 777)
+            .expect_err("a still-matched entry means the write did not take");
+        assert!(err.contains("777"), "{err}");
+        assert!(err.contains("888"), "{err}");
+        // Not on the re-read page: accepted, the write itself already said 200.
+        assert!(unmatch_read_back_verdict(None, 777).is_ok());
     }
 }

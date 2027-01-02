@@ -3,6 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { AlbumLink } from "../components/AlbumLink";
 import { ArtistLinks } from "../components/ArtistLinks";
 import { PlayingBars } from "../components/PlayingBars";
+import { LongPressHeartButton } from "../components/LongPressHeartButton";
+import { openTrackMenuFromEvent } from "../components/TrackMenu";
 import {
   demoArtistAlbums,
   demoArtistDetail,
@@ -374,6 +376,7 @@ export function Artist({ id, seedName }: ArtistProps) {
               <span className={styles.right}>时长</span>
               <span />
               <span />
+              <span />
             </div>
             <div className={styles.list}>
               {activeList.map((track, index) => {
@@ -394,6 +397,13 @@ export function Artist({ id, seedName }: ArtistProps) {
                     tabIndex={0}
                     onClick={() => setSelectedTrackId(track.id)}
                     onDoubleClick={() => void playQueue(activeList, index, "normal")}
+                    onContextMenu={(event) => {
+                      openTrackMenuFromEvent(event, {
+                        track,
+                        source: "artist",
+                        onPlay: () => void playQueue(activeList, index, "normal"),
+                      });
+                    }}
                     onKeyDown={(event) => {
                       if (event.key === "Enter") {
                         event.preventDefault();
@@ -445,21 +455,31 @@ export function Artist({ id, seedName }: ArtistProps) {
                         event.stopPropagation();
                         if (dlState === "idle") void enqueue([track]);
                       }}
+                      onDoubleClick={(event) => event.stopPropagation()}
                     >
                       {dlState === "done" ? "✓" : dlState === "active" ? "…" : "↓"}
                     </button>
+                    <LongPressHeartButton
+                      track={track}
+                      liked={isLiked}
+                      className={styles.heartBtn}
+                      onToggle={(id) => void toggleLike(id)}
+                    />
                     <button
                       type="button"
-                      className={styles.heartBtn}
-                      data-liked={isLiked ? "true" : "false"}
-                      aria-label={isLiked ? "取消喜欢" : "喜欢"}
-                      aria-pressed={isLiked}
+                      className={styles.moreBtn}
+                      aria-label={`更多操作 ${track.title}`}
+                      title="更多操作（右键菜单）"
                       onClick={(event) => {
-                        event.stopPropagation();
-                        void toggleLike(track.id);
+                        openTrackMenuFromEvent(event, {
+                          track,
+                          source: "artist",
+                          onPlay: () => void playQueue(activeList, index, "normal"),
+                        });
                       }}
+                      onDoubleClick={(event) => event.stopPropagation()}
                     >
-                      {isLiked ? "♥" : "♡"}
+                      ⋯
                     </button>
                   </div>
                 );

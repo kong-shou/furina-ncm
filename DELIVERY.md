@@ -2126,3 +2126,16 @@
   4. **歌单 1000+ 同步与红心缓存修复**: `trackIds` 全量按 500/批 串行拉取并严格还原顺序（1005 首不再截断）、`save_playlist_snapshot` 单事务原子重写、`cached_playlist_detail` 不完整缓存判定、`loadPlaylist` stale-while-revalidate、`/weapi/song/like` 严格 `code == 200` 校验与失败零写库。
   5. **动效全面打磨**: `useAnimatedPresence` 单 rAF 进场 + `useInert` + 精确卸载，`AnchoredPopoverPortal` 首帧 `visibility:hidden` 防跳位与锚点缩放，抽屉/全部模态统一 `document.body` Portal + `--bg-scrim` + `::after` 香槟金细边，`InlineCollapse` 视图内轻展开，沉浸页与主题切换水阻过渡，`calm/ripple/vivid` 三档 + `prefers-reduced-motion` 全覆盖，全仓实时 `backdrop-filter` 归零。
 - 测试与质量数据: TypeScript **0 error**；前端 **37 files / 368 tests passed**；Rust **315 passed / 0 failed / 3 ignored**。
+
+### 7. 发版结果回填（提交 / 推送 / GitHub Pre-release）
+
+- **commit**: `d1e0a9d742fee59a28030b3f5720c5e58190ae63`（短 hash `d1e0a9d`）—— `feat: v0.1.5-demo readonly comments, cloud fetch P0, playback loading & real audio quality, playlist 1000+ sync, and motion polish`；**88 files changed, 17243 insertions(+), 1465 deletions(-)**，父提交 `2ce45ac`。
+- **标签**: 注释标签 `v0.1.5-demo`（`FurinaNCM v0.1.5 Demo`）已创建。
+- **推送**: `git push origin main v0.1.5-demo` → `2ce45ac..d1e0a9d main -> main`，`* [new tag] v0.1.5-demo -> v0.1.5-demo`。
+- **GitHub Pre-release**: <https://github.com/kong-shou/furina-ncm/releases/tag/v0.1.5-demo>
+  - `isPrerelease = true`、`isDraft = false`、`name = FurinaNCM v0.1.5 Demo`、`targetCommitish = main`、publishedAt `2027-01-01T08:31:46Z`
+  - 资产 `FurinaNCM-Setup-0.1.0-x64.exe` —— 43,473,183 字节，GitHub 侧 digest `sha256:f117f0f0bb1030cdd106ed4f5e3f3f6533e17e375a204bd2c5511ecc19edad83`（与本地一致）
+  - 资产 `FurinaNCM-Setup-0.1.0-x64.exe.sha256` —— 95 字节
+- **排除项确认**: `docs/research-essential-music-apis.md`（并行只读任务产出，104,936 字节）**未进入本 commit**，仍为工作树未跟踪文件。
+- **收尾状态**: 新版进程持续单实例运行（PID 48416，`Responding = True`）；`src-tauri\target\test-tmp` 无残留；仓库根目录构建日志（`build-tauri.log` / `installer-build.log` / `cargo-test.log`，均被 `.gitignore` 覆盖）已清理。
+- **遗留**: 本节由发版完成后追加，因此不包含在 `d1e0a9d` 内（本文件为持续追加的记录流）；如需纳入版本库，可随下一批提交一起带上。

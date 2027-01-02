@@ -3,9 +3,11 @@ import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { FurinaEmptyState } from "../components/FurinaEmptyState";
 import { PlayingBars } from "../components/PlayingBars";
+import { openTrackMenuFromEvent } from "../components/TrackMenu";
 import { useAnimatedPresence, useInert } from "../hooks/useAnimatedPresence";
 import { MOTION_DURATIONS } from "../lib/motion";
 import {
+  cloudTrackToTrack,
   cloudUploadModeLabel,
   cloudUploadStatusLine,
   demoMatchCandidates,
@@ -101,6 +103,7 @@ export function Cloud() {
   const cancelUpload = useCloudStore((s) => s.cancelUpload);
   const retryUpload = useCloudStore((s) => s.retryUpload);
   const matchCloudTrack = useCloudStore((s) => s.matchCloudTrack);
+  const unmatchCloudSong = useCloudStore((s) => s.unmatchCloudSong);
   const deleteCloudTrack = useCloudStore((s) => s.deleteCloudTrack);
   const playCloudTrack = useCloudStore((s) => s.playCloudTrack);
 
@@ -108,6 +111,7 @@ export function Cloud() {
   const playing = usePlayerStore((s) => s.playing);
 
   const [toast, setToast] = useState<string | null>(null);
+  const [unmatchBusyId, setUnmatchBusyId] = useState<number | null>(null);
 
   // Match modal state
   const [matchTarget, setMatchTarget] = useState<CloudTrack | null>(null);
@@ -296,6 +300,21 @@ export function Cloud() {
   const handleUpload = () => {
     setToast(null);
     void pickAndEnqueue();
+  };
+
+  const handleUnmatch = async (track: CloudTrack) => {
+    if (track.matched_song_id <= 0 || unmatchBusyId === track.song_id) return;
+    setUnmatchBusyId(track.song_id);
+    try {
+      const ok = await unmatchCloudSong(track.song_id);
+      if (ok) {
+        setToast(`已取消「${track.title}」的官方曲库匹配`);
+      } else {
+        setToast(useCloudStore.getState().error || "取消匹配失败，请稍后重试");
+      }
+    } finally {
+      setUnmatchBusyId((prev) => (prev === track.song_id ? null : prev));
+    }
   };
 
   const heroNote =
@@ -544,6 +563,16 @@ export function Cloud() {
                     className={styles.trackRow}
                     data-current={isCurrent ? "true" : "false"}
                     onDoubleClick={() => void playCloudTrack(t.song_id)}
+                    onContextMenu={(event) => {
+                      openTrackMenuFromEvent(event, {
+                        track: cloudTrackToTrack(t),
+                        source: "cloud",
+                        cloudSongId: t.song_id,
+                        matchedSongId: t.matched_song_id,
+                        onPlay: () => void playCloudTrack(t.song_id),
+                        onAfterUnmatch: () => setToast(`已取消「${t.title}」的官方曲库匹配`),
+                      });
+                    }}
                   >
                     <span className={styles.rowIdx}>
                       {isCurrent && playing ? (
@@ -564,6 +593,7 @@ export function Cloud() {
                           event.stopPropagation();
                           void playCloudTrack(t.song_id);
                         }}
+                        onDoubleClick={(event) => event.stopPropagation()}
                       >
                         {t.title}
                       </button>
@@ -587,7 +617,11 @@ export function Cloud() {
                     <span className={styles.matchBadge} data-matched={matched ? "true" : "false"}>
                       {matched ? `已匹配 #${t.matched_song_id}` : "未匹配"}
                     </span>
-                    <div className={styles.rowActions}>
+                    <div
+                      className={styles.rowActions}
+                      onClick={(event) => event.stopPropagation()}
+                      onDoubleClick={(event) => event.stopPropagation()}
+                    >
                       <button
                         type="button"
                         className={styles.rowAccentBtn}
@@ -596,9 +630,26 @@ export function Cloud() {
                           event.stopPropagation();
                           openMatch(t);
                         }}
+                        onDoubleClick={(event) => event.stopPropagation()}
                       >
                         匹配曲库
                       </button>
+                      {matched ? (
+                        <button
+                          type="button"
+                          className={styles.rowUnmatchBtn}
+                          disabled={unmatchBusyId === t.song_id}
+                          aria-label={`取消匹配 ${t.title}`}
+                          title="解除官方曲库关联（adjustSongId=0）"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            void handleUnmatch(t);
+                          }}
+                          onDoubleClick={(event) => event.stopPropagation()}
+                        >
+                          {unmatchBusyId === t.song_id ? "取消中…" : "取消匹配"}
+                        </button>
+                      ) : null}
                       <button
                         type="button"
                         className={styles.rowGhostBtn}
@@ -607,8 +658,28 @@ export function Cloud() {
                           event.stopPropagation();
                           openDelete(t);
                         }}
+                        onDoubleClick={(event) => event.stopPropagation()}
                       >
                         删除
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.rowMoreBtn}
+                        aria-label={`更多操作 ${t.title}`}
+                        title="更多操作（右键菜单）"
+                        onClick={(event) => {
+                          openTrackMenuFromEvent(event, {
+                            track: cloudTrackToTrack(t),
+                            source: "cloud",
+                            cloudSongId: t.song_id,
+                            matchedSongId: t.matched_song_id,
+                            onPlay: () => void playCloudTrack(t.song_id),
+                            onAfterUnmatch: () => setToast(`已取消「${t.title}」的官方曲库匹配`),
+                          });
+                        }}
+                        onDoubleClick={(event) => event.stopPropagation()}
+                      >
+                        ⋯
                       </button>
                     </div>
                   </div>

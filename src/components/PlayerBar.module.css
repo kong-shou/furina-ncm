@@ -1762,6 +1762,12 @@
   color: var(--accent);
 }
 
+.queueBtn[data-stop-after="true"] {
+  border-color: var(--gold-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
 .queueBtn:active {
   transform: scale(0.92);
 }
@@ -1771,14 +1777,14 @@
   right: 18px;
   bottom: 84px;
   z-index: 115;
-  width: 300px;
+  width: 316px;
   max-width: calc(100vw - 24px);
-  max-height: min(340px, calc(100vh - 96px));
+  max-height: min(368px, calc(100vh - 96px));
   display: flex;
   flex-direction: column;
   padding: 1px;
   border-radius: 14px;
-  border: none;
+  border: 1px solid var(--gold-border);
   background: var(--bg-popover);
   box-shadow: var(--shadow-subtle);
   overflow: hidden;
@@ -1847,6 +1853,103 @@
 .queueEngine {
   font-family: var(--font-mono);
   font-size: 10px;
+  color: var(--text-muted);
+}
+
+.queueCtrlBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.queueStopBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-subtle);
+  background: var(--pill-bg);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    color var(--dur-micro) ease,
+    border-color var(--dur-micro) ease,
+    background var(--dur-micro) ease;
+}
+
+.queueStopBtn:hover {
+  color: var(--text-primary);
+  border-color: var(--gold-border);
+}
+
+.queueStopBtn[data-active="true"] {
+  border-color: var(--gold-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.queueStopDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.45;
+  flex-shrink: 0;
+}
+
+.queueStopBtn[data-active="true"] .queueStopDot {
+  opacity: 1;
+}
+
+.queueClearBtn {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    color var(--dur-micro) ease,
+    border-color var(--dur-micro) ease,
+    background var(--dur-micro) ease;
+}
+
+.queueClearBtn:hover:not(:disabled) {
+  color: var(--heart-active);
+  border-color: color-mix(in srgb, var(--heart-active) 48%, transparent);
+  background: color-mix(in srgb, var(--heart-active) 10%, transparent);
+}
+
+.queueClearBtn[data-confirm="true"] {
+  color: var(--heart-active);
+  border-color: color-mix(in srgb, var(--heart-active) 58%, transparent);
+  background: color-mix(in srgb, var(--heart-active) 14%, transparent);
+}
+
+.queueClearBtn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.queueEmpty {
+  padding: 24px 12px;
+  text-align: center;
+  font-size: 11.5px;
   color: var(--text-muted);
 }
 
@@ -1941,12 +2044,49 @@
 
 .queueArtist {
   flex-shrink: 0;
-  max-width: 96px;
+  max-width: 82px;
   font-size: 11px;
   color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.queueRemoveBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0.35;
+  transition:
+    opacity var(--dur-micro) ease,
+    color var(--dur-micro) ease,
+    background var(--dur-micro) ease,
+    border-color var(--dur-micro) ease;
+}
+
+.queueRow:hover .queueRemoveBtn,
+.queueRow:focus-within .queueRemoveBtn {
+  opacity: 1;
+}
+
+.queueRemoveBtn:hover:not(:disabled) {
+  color: var(--heart-active);
+  border-color: color-mix(in srgb, var(--heart-active) 40%, transparent);
+  background: color-mix(in srgb, var(--heart-active) 12%, transparent);
+}
+
+.queueRemoveBtn:disabled {
+  opacity: 0.25;
+  cursor: not-allowed;
 }
 
 @media (max-width: 1120px) {

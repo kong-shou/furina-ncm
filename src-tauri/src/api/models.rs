@@ -235,6 +235,44 @@ pub struct AlbumDetail {
     pub tracks: Vec<Track>,
 }
 
+/// One entry of the public toplist directory (`/weapi/toplist`).
+///
+/// A toplist *is* a playlist: `id` can be fed straight to
+/// `library_playlist_detail` / `playlist_detail` for the full track list, so no
+/// dedicated track pipeline exists for toplists.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct ToplistEntry {
+    /// Playlist id of the toplist (`0` when NetEase omits it).
+    pub id: u64,
+    pub name: String,
+    pub cover_url: String,
+    /// Human-readable refresh cadence, e.g. `"每天更新"`.
+    pub update_frequency: String,
+    pub track_count: u64,
+    /// `playCount` may arrive as a scientific-notation string (`"1.2E7"`).
+    pub play_count: u64,
+    /// Preview tracks taken from `first` / `second` (may be empty).
+    pub preview_tracks: Vec<Track>,
+}
+
+/// One toplist with its metadata and preview tracks (`/weapi/toplist/detail`).
+///
+/// `tracks` only holds the server-provided preview (`first` / `second`), never a
+/// full `trackIds` expansion — the UI resolves the complete list through
+/// `library_playlist_detail(id)`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct ToplistDetail {
+    pub id: u64,
+    pub name: String,
+    pub cover_url: String,
+    pub update_frequency: String,
+    pub description: String,
+    pub track_count: u64,
+    pub play_count: u64,
+    /// Server-provided preview tracks (up to 3).
+    pub tracks: Vec<Track>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct SearchResult {
     pub keyword: String,
@@ -383,6 +421,18 @@ pub struct AppSettings {
     /// Frontend 30fps power-saving frame cap (`fps_cap_30`, default `false`).
     #[serde(default)]
     pub fps_cap_30: bool,
+    /// Enable play/resume fade-in and pause fade-out (default `true`).
+    #[serde(default = "default_fade_enabled")]
+    pub fade_play_pause_enabled: bool,
+    /// Play/pause fade duration in ms (`0..=3000`, default `250`).
+    #[serde(default = "default_fade_play_pause_ms")]
+    pub fade_play_pause_ms: u32,
+    /// Enable track-switch fade-out + fade-in (default `true`).
+    #[serde(default = "default_fade_enabled")]
+    pub fade_track_switch_enabled: bool,
+    /// Track-switch fade duration in ms (`0..=3000`, default `400`).
+    #[serde(default = "default_fade_track_switch_ms")]
+    pub fade_track_switch_ms: u32,
 }
 
 impl Default for AppSettings {
@@ -423,8 +473,24 @@ impl Default for AppSettings {
             spectrum_gain: 1.25,
             spectrum_smooth3tap: false,
             fps_cap_30: false,
+            fade_play_pause_enabled: true,
+            fade_play_pause_ms: crate::audio::fade::FADE_PLAY_PAUSE_DEFAULT_MS,
+            fade_track_switch_enabled: true,
+            fade_track_switch_ms: crate::audio::fade::FADE_TRACK_SWITCH_DEFAULT_MS,
         }
     }
+}
+
+fn default_fade_enabled() -> bool {
+    true
+}
+
+fn default_fade_play_pause_ms() -> u32 {
+    crate::audio::fade::FADE_PLAY_PAUSE_DEFAULT_MS
+}
+
+fn default_fade_track_switch_ms() -> u32 {
+    crate::audio::fade::FADE_TRACK_SWITCH_DEFAULT_MS
 }
 
 fn default_spectrum_mode() -> String {
@@ -532,7 +598,19 @@ impl AppSettings {
         self.spectrum_bass_boost = clamp_f64(self.spectrum_bass_boost, 7.0, 0.0, 14.0);
         self.spectrum_release_ms = clamp_f64(self.spectrum_release_ms, 75.0, 30.0, 220.0);
         self.spectrum_gain = clamp_f64(self.spectrum_gain, 1.25, 0.6, 2.4);
+        self.fade_play_pause_ms = crate::audio::fade::clamp_fade_ms(self.fade_play_pause_ms);
+        self.fade_track_switch_ms = crate::audio::fade::clamp_fade_ms(self.fade_track_switch_ms);
         self
+    }
+
+    /// Fade configuration snapshot derived from persisted settings.
+    pub fn fade_config(&self) -> crate::audio::fade::FadeConfig {
+        crate::audio::fade::FadeConfig {
+            play_pause_enabled: self.fade_play_pause_enabled,
+            play_pause_ms: crate::audio::fade::clamp_fade_ms(self.fade_play_pause_ms),
+            track_switch_enabled: self.fade_track_switch_enabled,
+            track_switch_ms: crate::audio::fade::clamp_fade_ms(self.fade_track_switch_ms),
+        }
     }
 
     /// Typed DSP params for boot-time / hot-apply wiring.

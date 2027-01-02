@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD as B64;
@@ -27,6 +27,27 @@ const APP_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.
 const SESSION_FILE: &str = "session.enc";
 const COOKIE_SALT: &[u8] = b"FurinaNCM::cookie-v1";
 
+// ---------------------------------------------------------------------------
+// Write-path guardrail parameters (single source of truth; see docs §2.3 / §3.3)
+// ---------------------------------------------------------------------------
+
+/// Same write key debounce window: a second identical write inside this window is
+/// rejected locally and never reaches the network.
+pub const WRITE_DEBOUNCE_MS: u64 = 800;
+/// Minimum spacing between two *different* write operations.
+pub const WRITE_MIN_INTERVAL_MS: u64 = 2_000;
+/// Consecutive write failures that trip the breaker.
+pub const WRITE_BREAKER_FAILURES: u32 = 2;
+/// Breaker cooldown once tripped; the state resets itself when it expires.
+pub const WRITE_BREAKER_COOLDOWN_MS: u64 = 60_000;
+/// Maximum automatic retries (so at most `MAX_WRITE_RETRIES + 1` attempts in total).
+pub const MAX_WRITE_RETRIES: u32 = 2;
+/// Backoff applied before retry #1 and retry #2.
+pub const WRITE_RETRY_BACKOFF_MS: [u64; 2] = [1_000, 3_000];
+
+/// Local preflight failure: the caller must log in again before any write.
+const MSG_LOGIN_EXPIRED: &str = "登录已过期，请重新登录";
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Session {
     cookies: BTreeMap<String, String>,
@@ -41,6 +62,9 @@ pub struct ApiClient {
     min_interval: Duration,
     /// Random device id generated once per client instance for eapi `header.deviceId`.
     device_id: String,
+    /// Write-channel guard state (debounce / cross-write spacing / breaker).
+    /// Only ever touched by `post_weapi_write`; read paths are unaffected.
+    write_gate: Mutex<WriteGuardState>,
 }
 
 impl ApiClient {
@@ -89,6 +113,7 @@ impl ApiClient {
             rate_gate: tokio::sync::Mutex::new(Instant::now() - Duration::from_secs(2)),
             min_interval: Duration::from_millis(320),
             device_id: random_hex(16),
+            write_gate: Mutex::new(WriteGuardState::default()),
         }
     }
 
@@ -270,6 +295,148 @@ impl ApiClient {
         serde_json::from_str(&text).map_err(|e| format!("invalid json: {e}"))
     }
 
+    /// Read the current `__csrf` cookie (may be empty). Never logs the value.
+    fn csrf_token(&self) -> String {
+        self.session
+            .read()
+            .ok()
+            .and_then(|s| s.cookies.get("__csrf").cloned())
+            .unwrap_or_default()
+    }
+
+    /// Write-path preflight: logged in **and** a non-empty `__csrf`.
+    ///
+    /// Pure local check — no network, no disk, no state mutation. Any write entry
+    /// point must call this before touching the network, otherwise the request
+    /// would be silently killed by the server (see docs §2.2).
+    pub fn write_preflight(&self) -> Result<(), String> {
+        if !self.is_logged_in() {
+            return Err(MSG_LOGIN_EXPIRED.to_string());
+        }
+        if self.csrf_token().trim().is_empty() {
+            return Err(MSG_LOGIN_EXPIRED.to_string());
+        }
+        Ok(())
+    }
+
+    /// Lock the write guard, recovering from a poisoned mutex instead of panicking.
+    fn write_guard(&self) -> std::sync::MutexGuard<'_, WriteGuardState> {
+        match self.write_gate.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    /// Guarded write channel (playlist / subscription / favourite style writes).
+    ///
+    /// Order of operations:
+    /// 1. `write_preflight` — no request is sent when login or csrf is missing.
+    /// 2. Guard: breaker → same-key debounce → cross-write spacing.
+    /// 3. Send (same weapi encryption / cookie / csrf injection as `post_weapi`).
+    /// 4. Classify with [`evaluate_write_response`]; transient classes retry per
+    ///    [`retry_decision`] (1s, then 3s, at most [`MAX_WRITE_RETRIES`] retries).
+    /// 5. Success clears both the failure counter and the breaker. The breaker counts
+    ///    failed *operations* (one per call, after retries are exhausted), so a single
+    ///    flaky call cannot open the 60s cooldown on its own retries.
+    ///
+    /// `post_weapi` keeps its original semantics; the guardrails live only here.
+    pub async fn post_weapi_write(&self, url: &str, params: Value) -> Result<Value, String> {
+        self.write_preflight()?;
+        let key = write_key_for(url, &params);
+        {
+            let mut gate = self.write_guard();
+            let now = Instant::now();
+            let decision = gate.evaluate(&key, now);
+            if !decision.is_allowed() {
+                return Err(decision.message().unwrap_or("操作被拒绝").to_string());
+            }
+            gate.on_write_allowed(&key, now);
+        }
+
+        let mut attempt: u32 = 0;
+        loop {
+            attempt += 1;
+            self.wait_rate_gate().await;
+            match self.send_weapi_write_once(url, &params).await {
+                Ok(resp) => match evaluate_write_response(&resp) {
+                    Ok(()) => {
+                        self.write_guard().on_success();
+                        return Ok(resp);
+                    }
+                    Err(err) => {
+                        let class = retry_class_for_error(&err);
+                        match retry_decision(attempt, class) {
+                            RetryDecision::Retry { backoff, .. } => {
+                                tokio::time::sleep(backoff).await;
+                            }
+                            RetryDecision::GiveUp { reason } => {
+                                self.write_guard().on_failure(Instant::now());
+                                return Err(write_error_string(&err, &reason));
+                            }
+                        }
+                    }
+                },
+                Err(failure) => {
+                    let (err, class) = failure.describe();
+                    match retry_decision(attempt, class) {
+                        RetryDecision::Retry { backoff, .. } => {
+                            tokio::time::sleep(backoff).await;
+                        }
+                        RetryDecision::GiveUp { reason } => {
+                            self.write_guard().on_failure(Instant::now());
+                            return Err(write_error_string(&err, &reason));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// One single write attempt (no rate gate, no retry): weapi encrypt → post →
+    /// merge cookies → parse JSON. Failures are classified for the retry policy.
+    async fn send_weapi_write_once(
+        &self,
+        url: &str,
+        params: &Value,
+    ) -> Result<Value, WriteHttpFailure> {
+        let csrf = self.csrf_token();
+        let payload: WeapiPayload = crypto::weapi_encrypt(&self.weapi_params(params.clone()));
+        let base_target = if url.starts_with("http") {
+            url.to_string()
+        } else {
+            format!("https://music.163.com{url}")
+        };
+        let target = if base_target.contains("csrf_token=") {
+            base_target
+        } else if base_target.contains('?') {
+            format!("{base_target}&csrf_token={csrf}")
+        } else {
+            format!("{base_target}?csrf_token={csrf}")
+        };
+        let cookie = self.cookie_header();
+        let response = self
+            .http
+            .post(&target)
+            .header(COOKIE, cookie)
+            .form(&[
+                ("params", payload.params.as_str()),
+                ("encSecKey", payload.enc_sec_key.as_str()),
+            ])
+            .send()
+            .await
+            .map_err(|e| WriteHttpFailure::Transport(format!("network error: {e}")))?;
+        self.merge_set_cookie(response.headers());
+        let status = response.status();
+        let text = response
+            .text()
+            .await
+            .map_err(|e| WriteHttpFailure::Transport(format!("read body: {e}")))?;
+        if !status.is_success() {
+            return Err(WriteHttpFailure::Status(status.as_u16(), text));
+        }
+        serde_json::from_str(&text).map_err(|e| WriteHttpFailure::Decode(format!("invalid json: {e}")))
+    }
+
     pub async fn post_eapi(&self, url: &str, params: Value) -> Result<Value, String> {
         self.wait_rate_gate().await;
         let payload: EapiPayload = crypto::eapi_encrypt(url, &params);
@@ -384,6 +551,454 @@ impl ApiClient {
         self.merge_set_cookie(response.headers());
         let text = response.text().await.map_err(|e| format!("read body: {e}"))?;
         serde_json::from_str(&text).map_err(|e| format!("invalid json: {e}"))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Global NetEase error-code table (shared by every module, incl. the write guard)
+// `code -> 处置文案 -> 客户端动作 -> 是否可自动重试`
+// ---------------------------------------------------------------------------
+
+/// What the caller should do after a reply with a given `code`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorAction {
+    /// Request succeeded.
+    Ok,
+    /// Session is dead: clear it and send the user back to the login page.
+    Logout,
+    /// Rate limited: disable the control for 60s.
+    Cooldown60s,
+    /// Risk control: cool down for 5 minutes, never retry automatically.
+    Cooldown5min,
+    /// Permanent failure for this request: do not retry, do not optimistically update.
+    NoRetry,
+    /// "Already exists / illegal parameter": re-read server state to confirm.
+    ConfirmByReadback,
+    /// The exact request must be replayed once (idempotent-by-protocol endpoints).
+    ReplayDoubled,
+    /// Transient: back off and retry.
+    Backoff,
+}
+
+/// A normalised NetEase reply error with the suggested handling.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NeteaseError {
+    pub code: Option<i64>,
+    pub message: String,
+    pub action: ErrorAction,
+    pub retryable: bool,
+}
+
+impl NeteaseError {
+    pub fn new(code: Option<i64>, message: &str, action: ErrorAction, retryable: bool) -> Self {
+        Self { code, message: message.to_string(), action, retryable }
+    }
+
+    /// `502` semantics: the write may already have landed, confirm by reading back.
+    pub fn needs_readback(&self) -> bool {
+        self.action == ErrorAction::ConfirmByReadback
+    }
+
+    /// `512` semantics: replay the identical request once.
+    pub fn needs_replay(&self) -> bool {
+        self.action == ErrorAction::ReplayDoubled
+    }
+
+    /// Cooldown the UI should honour for this error, if any.
+    pub fn cooldown(&self) -> Option<Duration> {
+        match self.action {
+            ErrorAction::Cooldown60s => Some(Duration::from_secs(60)),
+            ErrorAction::Cooldown5min => Some(Duration::from_secs(300)),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for NeteaseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let code = match self.code {
+            Some(c) => c.to_string(),
+            None => "none".to_string(),
+        };
+        write!(f, "{}（code={code}）", self.message)
+    }
+}
+
+/// Full **business** `code -> 文案/动作/可重试` table (the `code` field inside the
+/// JSON body). HTTP status codes go through [`describe_http_status`] instead: the two
+/// channels are decided separately, so `503` is retryable as a *status* but not as a
+/// *business code* (docs §2.2 策略行 vs §2.3 失败码表 的两行因此都成立).
+pub fn describe_netease_code(code: i64) -> NeteaseError {
+    match code {
+        200 => NeteaseError::new(Some(200), "操作成功", ErrorAction::Ok, false),
+        301 => NeteaseError::new(Some(301), "登录已过期，请重新扫码", ErrorAction::Logout, false),
+        250 | 405 => {
+            NeteaseError::new(Some(code), "操作太频繁，请稍后", ErrorAction::Cooldown60s, false)
+        }
+        -460 | 460 => NeteaseError::new(
+            Some(code),
+            "操作被风控拦截，请稍后再试",
+            ErrorAction::Cooldown5min,
+            false,
+        ),
+        -447 => NeteaseError::new(Some(-447), "参数不合法", ErrorAction::NoRetry, false),
+        400 => NeteaseError::new(Some(400), "内容不可用", ErrorAction::NoRetry, false),
+        403 => NeteaseError::new(Some(403), "没有权限", ErrorAction::NoRetry, false),
+        404 => NeteaseError::new(Some(404), "内容不可用", ErrorAction::NoRetry, false),
+        502 => NeteaseError::new(
+            Some(502),
+            "目标已存在或参数非法，需回读确认",
+            ErrorAction::ConfirmByReadback,
+            false,
+        ),
+        512 => NeteaseError::new(Some(512), "需重放一次请求", ErrorAction::ReplayDoubled, false),
+        // 业务层 503 = 服务繁忙：按文档 §2.3 不自动重试（与传输层 HTTP 503 相反）。
+        503 => NeteaseError::new(Some(503), "服务繁忙，请稍后手动重试", ErrorAction::NoRetry, false),
+        c if (500..=599).contains(&c) => {
+            NeteaseError::new(Some(c), "服务异常，请稍后手动重试", ErrorAction::Backoff, true)
+        }
+        c => NeteaseError::new(Some(c), "请求失败", ErrorAction::NoRetry, false),
+    }
+}
+
+/// **Transport** `HTTP status -> 文案/动作/可重试` table.
+///
+/// 5xx statuses are retryable per docs §2.2, except `502` (gateway error — the request
+/// may already have been forwarded, so retrying could double-apply a write).
+/// Non-5xx statuses fall back to the business-code wording (4xx are terminal anyway).
+pub fn describe_http_status(status: u16) -> NeteaseError {
+    match status {
+        502 => NeteaseError::new(Some(502), "网关错误，请稍后手动重试", ErrorAction::NoRetry, false),
+        500..=599 => NeteaseError::new(
+            Some(i64::from(status)),
+            "服务异常，请稍后手动重试",
+            ErrorAction::Backoff,
+            true,
+        ),
+        other => describe_netease_code(i64::from(other)),
+    }
+}
+
+/// Transport-level failure (DNS / connect / TLS / timeout / truncated body).
+pub fn describe_transport_error(err: &str) -> NeteaseError {
+    let detail = truncate(err.trim(), 120);
+    let message = if detail.is_empty() {
+        "网络异常，请稍后重试".to_string()
+    } else {
+        format!("网络异常，请稍后重试（{detail}）")
+    };
+    NeteaseError { code: None, message, action: ErrorAction::Backoff, retryable: true }
+}
+
+/// Read the `code` field from a decoded reply (accepts number or numeric string).
+pub fn response_code(resp: &Value) -> Option<i64> {
+    match resp.get("code") {
+        Some(Value::Number(n)) => n.as_i64(),
+        Some(Value::String(s)) => s.trim().parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
+/// `code = 200` with `data = false` — the classic silent write failure.
+pub fn write_response_data_false(resp: &Value) -> bool {
+    matches!(resp.get("data"), Some(Value::Bool(false)))
+}
+
+/// Judge a write reply: `Ok(())` only for "code 200 and not `data == false`".
+pub fn evaluate_write_response(resp: &Value) -> Result<(), NeteaseError> {
+    let code = response_code(resp);
+    // `data == false` is the silent write failure — it must lose regardless of `code`.
+    if write_response_data_false(resp) {
+        return Err(NeteaseError::new(code, "操作未生效，请重试", ErrorAction::NoRetry, false));
+    }
+    let Some(code) = code else {
+        // Endpoints answering without a `code` field are treated as accepted; the
+        // caller still re-reads server state for write-after confirmation.
+        return Ok(());
+    };
+    let described = describe_netease_code(code);
+    if described.action == ErrorAction::Ok {
+        return Ok(());
+    }
+    Err(described)
+}
+
+// ---------------------------------------------------------------------------
+// Retry policy (pure: no clock, no network)
+// ---------------------------------------------------------------------------
+
+/// Classification of one attempt, feeding the retry policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryClass {
+    Success,
+    /// Network error / HTTP 5xx status (502 excepted) — eligible for backoff + retry.
+    Transient,
+    /// Everything else (301 / 250 / 405 / -460 / 460 / -447 / 502 / 512 / 400 / 403,
+    /// and the **business** code 503).
+    Fatal,
+}
+
+/// Outcome of the retry policy for one attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RetryDecision {
+    Retry { next_attempt: u32, backoff: Duration },
+    GiveUp { reason: String },
+}
+
+/// `attempt` = number of attempts already made (1-based).
+///
+/// Transient: attempt 1 → retry after 1s, attempt 2 → retry after 3s, attempt 3 →
+/// give up. Fatal never retries.
+pub fn retry_decision(attempt: u32, class: RetryClass) -> RetryDecision {
+    let attempt = attempt.max(1);
+    match class {
+        RetryClass::Success => RetryDecision::GiveUp { reason: "请求已成功，无需重试".to_string() },
+        RetryClass::Fatal => RetryDecision::GiveUp { reason: "该错误不可重试".to_string() },
+        RetryClass::Transient => {
+            if attempt > MAX_WRITE_RETRIES {
+                RetryDecision::GiveUp {
+                    reason: format!("已重试 {MAX_WRITE_RETRIES} 次仍失败，请稍后手动重试"),
+                }
+            } else {
+                let backoff = Duration::from_millis(WRITE_RETRY_BACKOFF_MS[(attempt - 1) as usize]);
+                RetryDecision::Retry { next_attempt: attempt + 1, backoff }
+            }
+        }
+    }
+}
+
+/// **Business** `code -> RetryClass` (body `code` field). `503` is `Fatal` here.
+pub fn retry_class_for_business_code(code: i64) -> RetryClass {
+    let described = describe_netease_code(code);
+    match described.action {
+        ErrorAction::Ok => RetryClass::Success,
+        _ if described.retryable => RetryClass::Transient,
+        _ => RetryClass::Fatal,
+    }
+}
+
+/// **Transport** `HTTP status -> RetryClass`. `503`/`500`/`504` are `Transient` here;
+/// `502` stays `Fatal` (see [`describe_http_status`]).
+pub fn retry_class_for_http_status(status: u16) -> RetryClass {
+    let described = describe_http_status(status);
+    match described.action {
+        ErrorAction::Ok => RetryClass::Success,
+        _ if described.retryable => RetryClass::Transient,
+        _ => RetryClass::Fatal,
+    }
+}
+
+/// Business-code alias kept for existing callers: identical to
+/// [`retry_class_for_business_code`]. Use the explicit entry points in new code.
+pub fn retry_class_for_code(code: i64) -> RetryClass {
+    retry_class_for_business_code(code)
+}
+
+/// `NeteaseError -> RetryClass`.
+pub fn retry_class_for_error(err: &NeteaseError) -> RetryClass {
+    match err.action {
+        ErrorAction::Ok => RetryClass::Success,
+        _ if err.retryable => RetryClass::Transient,
+        _ => RetryClass::Fatal,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Write guard (debounce / cross-write spacing / breaker) — a pure state machine
+// ---------------------------------------------------------------------------
+
+/// Guard verdict for a write key at a given instant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteGuardDecision {
+    Allow,
+    /// The same key already wrote inside [`WRITE_DEBOUNCE_MS`].
+    RejectDebounce,
+    /// A *different* write happened inside [`WRITE_MIN_INTERVAL_MS`].
+    RejectMinInterval,
+    /// Breaker is open (2 consecutive failures → 60s).
+    RejectCooldown,
+}
+
+impl WriteGuardDecision {
+    pub fn is_allowed(self) -> bool {
+        self == WriteGuardDecision::Allow
+    }
+
+    /// User-facing refusal text (`None` when allowed).
+    pub fn message(self) -> Option<&'static str> {
+        match self {
+            WriteGuardDecision::Allow => None,
+            WriteGuardDecision::RejectDebounce | WriteGuardDecision::RejectMinInterval => {
+                Some("操作太频繁，请稍后")
+            }
+            WriteGuardDecision::RejectCooldown => Some("操作被风控拦截，请稍后再试"),
+        }
+    }
+}
+
+/// Write-channel guard state. Every method is pure: the caller injects `now`, so the
+/// whole decision table is unit-testable without a clock or a socket.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WriteGuardState {
+    /// Breaker open until this instant (`None` = closed).
+    pub breaker_until: Option<Instant>,
+    /// Consecutive write failures since the last success / breaker reset.
+    pub consecutive_failures: u32,
+    /// Start instant of the most recent accepted write.
+    pub last_write_at: Option<Instant>,
+    /// Key of the most recent accepted write.
+    pub last_key: Option<String>,
+}
+
+impl WriteGuardState {
+    /// Decide whether `key` may be written at `now`; an expired cooldown resets itself.
+    pub fn evaluate(&mut self, key: &str, now: Instant) -> WriteGuardDecision {
+        if let Some(until) = self.breaker_until {
+            if now < until {
+                return WriteGuardDecision::RejectCooldown;
+            }
+            // Cooldown elapsed → full reset (breaker + failure streak).
+            self.breaker_until = None;
+            self.consecutive_failures = 0;
+        }
+        if let Some(last) = self.last_write_at {
+            let same_key = self.last_key.as_deref() == Some(key);
+            let window = if same_key {
+                Duration::from_millis(WRITE_DEBOUNCE_MS)
+            } else {
+                Duration::from_millis(WRITE_MIN_INTERVAL_MS)
+            };
+            if now.saturating_duration_since(last) < window {
+                return if same_key {
+                    WriteGuardDecision::RejectDebounce
+                } else {
+                    WriteGuardDecision::RejectMinInterval
+                };
+            }
+        }
+        WriteGuardDecision::Allow
+    }
+
+    /// Record an accepted write (only after [`Self::evaluate`] returned `Allow`).
+    pub fn on_write_allowed(&mut self, key: &str, now: Instant) {
+        self.last_write_at = Some(now);
+        self.last_key = Some(key.to_string());
+    }
+
+    /// Successful write → clear failure streak and close the breaker.
+    pub fn on_success(&mut self) {
+        self.consecutive_failures = 0;
+        self.breaker_until = None;
+    }
+
+    /// Failed write → count it, and open the breaker on the 2nd consecutive failure.
+    pub fn on_failure(&mut self, now: Instant) {
+        self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+        if self.consecutive_failures >= WRITE_BREAKER_FAILURES {
+            self.breaker_until = Some(now + Duration::from_millis(WRITE_BREAKER_COOLDOWN_MS));
+        }
+    }
+}
+
+/// Stable write key for debouncing: `/weapi/playlist/manipulate/tracks` with `pid=42`
+/// becomes `manipulate_tracks:42`.
+pub fn write_key_for(url: &str, params: &Value) -> String {
+    let op = write_op_name(url);
+    for field in ["pid", "playlistId", "id", "trackId", "albumId", "artistId", "songId"] {
+        if let Some(key) = params.get(field).and_then(value_to_key) {
+            return format!("{op}:{key}");
+        }
+    }
+    op
+}
+
+fn value_to_key(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Array(items) => {
+            let mut ids = Vec::new();
+            for item in items {
+                ids.push(value_to_key(item)?);
+            }
+            if ids.is_empty() {
+                None
+            } else {
+                Some(ids.join(","))
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Last two meaningful path segments joined by `_` — the operation half of a write key.
+/// The `weapi` marker and host-like segments are dropped.
+fn write_op_name(url: &str) -> String {
+    let path = url.split('?').next().unwrap_or(url);
+    let parts: Vec<&str> = path
+        .split('/')
+        .filter(|seg| {
+            !seg.is_empty()
+                && *seg != "weapi"
+                && !seg.contains('.')
+                && *seg != "https:"
+                && *seg != "http:"
+        })
+        .collect();
+    match parts.len() {
+        0 => "write".to_string(),
+        1 => parts[0].to_string(),
+        n => format!("{}_{}", parts[n - 2], parts[n - 1]),
+    }
+}
+
+/// Final user-facing error string for the write channel.
+fn write_error_string(err: &NeteaseError, reason: &str) -> String {
+    match err.action {
+        ErrorAction::Backoff => format!("{err}；{reason}"),
+        ErrorAction::Logout => format!("{err}；需重新登录"),
+        _ => err.to_string(),
+    }
+}
+
+/// Classified failure of one write attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum WriteHttpFailure {
+    /// DNS / connect / TLS / timeout / body read failure.
+    Transport(String),
+    /// Non-2xx HTTP status.
+    Status(u16, String),
+    /// 2xx but the body is not decodable JSON.
+    Decode(String),
+}
+
+impl WriteHttpFailure {
+    fn describe(&self) -> (NeteaseError, RetryClass) {
+        match self {
+            WriteHttpFailure::Transport(msg) => {
+                (describe_transport_error(msg), RetryClass::Transient)
+            }
+            WriteHttpFailure::Status(status, body) => {
+                // 传输层状态码走 describe_http_status：HTTP 503 可重试，业务码 503 不可。
+                let mut err = describe_http_status(*status);
+                let detail = truncate(body.trim(), 80);
+                err.message = if *status >= 500 && !detail.is_empty() {
+                    format!("{}（http {status}：{detail}）", err.message)
+                } else {
+                    format!("{}（http {status}）", err.message)
+                };
+                (err, retry_class_for_http_status(*status))
+            }
+            WriteHttpFailure::Decode(msg) => (
+                NeteaseError::new(
+                    None,
+                    &format!("响应解析失败（{}）", truncate(msg, 100)),
+                    ErrorAction::NoRetry,
+                    false,
+                ),
+                RetryClass::Fatal,
+            ),
+        }
     }
 }
 
@@ -883,5 +1498,391 @@ mod tests {
         let header = client.build_eapi_app_header("dev", "req");
         assert!(header.get("MUSIC_U").is_none());
         let _ = std::fs::remove_file(dir.join(SESSION_FILE));
+    }
+
+    // -----------------------------------------------------------------
+    // Write-path guardrails: preflight / debounce / spacing / breaker
+    // -----------------------------------------------------------------
+
+    /// Client with an empty in-memory session: nothing is written to disk.
+    fn bare_client(tag: &str) -> ApiClient {
+        let dir = std::env::temp_dir().join(format!(
+            "furina-ncm-{tag}-{}-{}",
+            std::process::id(),
+            rand_u64()
+        ));
+        ApiClient::new(&dir)
+    }
+
+    /// Seed cookies directly into the in-memory session (never persists to disk).
+    fn seed_cookies(client: &ApiClient, pairs: &[(&str, &str)]) {
+        let mut session = client.session.write().unwrap();
+        for (name, value) in pairs {
+            session.cookies.insert((*name).to_string(), (*value).to_string());
+        }
+    }
+
+    #[test]
+    fn write_preflight_rejects_logged_out() {
+        let client = bare_client("preflight-anon");
+        assert_eq!(client.write_preflight(), Err(MSG_LOGIN_EXPIRED.to_string()));
+    }
+
+    #[test]
+    fn write_preflight_rejects_missing_or_blank_csrf() {
+        let client = bare_client("preflight-csrf");
+        seed_cookies(&client, &[("MUSIC_U", "token")]);
+        assert!(client.is_logged_in());
+        assert_eq!(client.write_preflight(), Err(MSG_LOGIN_EXPIRED.to_string()));
+
+        seed_cookies(&client, &[("__csrf", "   ")]);
+        assert_eq!(client.write_preflight(), Err(MSG_LOGIN_EXPIRED.to_string()));
+    }
+
+    #[test]
+    fn write_preflight_ok_when_logged_in_with_csrf() {
+        let client = bare_client("preflight-ok");
+        seed_cookies(&client, &[("MUSIC_U", "token"), ("__csrf", "csrf-value")]);
+        assert_eq!(client.write_preflight(), Ok(()));
+    }
+
+    #[test]
+    fn write_guard_debounces_same_key_for_800ms() {
+        let t0 = Instant::now();
+        let mut state = WriteGuardState::default();
+        let key = "manipulate_tracks:42";
+        assert_eq!(state.evaluate(key, t0), WriteGuardDecision::Allow);
+        state.on_write_allowed(key, t0);
+
+        assert_eq!(
+            state.evaluate(key, t0 + Duration::from_millis(799)),
+            WriteGuardDecision::RejectDebounce
+        );
+        assert_eq!(
+            state.evaluate(key, t0 + Duration::from_millis(800)),
+            WriteGuardDecision::Allow
+        );
+        assert_eq!(
+            WriteGuardDecision::RejectDebounce.message(),
+            Some("操作太频繁，请稍后")
+        );
+        assert!(!WriteGuardDecision::RejectDebounce.is_allowed());
+    }
+
+    #[test]
+    fn write_guard_requires_2000ms_between_different_keys() {
+        let t0 = Instant::now();
+        let mut state = WriteGuardState::default();
+        state.on_write_allowed("playlist_create", t0);
+
+        assert_eq!(
+            state.evaluate("album_sub:9", t0 + Duration::from_millis(1_999)),
+            WriteGuardDecision::RejectMinInterval
+        );
+        assert_eq!(
+            state.evaluate("album_sub:9", t0 + Duration::from_millis(2_000)),
+            WriteGuardDecision::Allow
+        );
+        // 同一个 key 只受 800ms 去抖约束，不被 2000ms 跨写间隔误伤
+        assert_eq!(
+            state.evaluate("playlist_create", t0 + Duration::from_millis(1_000)),
+            WriteGuardDecision::Allow
+        );
+    }
+
+    #[test]
+    fn write_guard_breaker_trips_after_two_failures_and_resets_after_cooldown() {
+        let t0 = Instant::now();
+        let mut state = WriteGuardState::default();
+
+        state.on_failure(t0);
+        assert_eq!(state.consecutive_failures, 1);
+        assert!(
+            state.breaker_until.is_none(),
+            "a single failure must not open the breaker"
+        );
+
+        state.on_failure(t0 + Duration::from_millis(1_000));
+        assert_eq!(state.consecutive_failures, WRITE_BREAKER_FAILURES);
+        let open_at = t0 + Duration::from_millis(1_000);
+        let close_at = open_at + Duration::from_millis(WRITE_BREAKER_COOLDOWN_MS);
+        assert_eq!(state.breaker_until, Some(close_at));
+
+        // 冷却期内任何 key 都被拒
+        assert_eq!(
+            state.evaluate("any_write:1", t0 + Duration::from_secs(30)),
+            WriteGuardDecision::RejectCooldown
+        );
+        assert_eq!(
+            WriteGuardDecision::RejectCooldown.message(),
+            Some("操作被风控拦截，请稍后再试")
+        );
+
+        // 冷却结束自动复位（失败计数一起清零）
+        assert_eq!(
+            state.evaluate("any_write:1", close_at + Duration::from_millis(1)),
+            WriteGuardDecision::Allow
+        );
+        assert_eq!(state.consecutive_failures, 0);
+        assert!(state.breaker_until.is_none());
+    }
+
+    #[test]
+    fn write_guard_success_clears_failure_streak() {
+        let t0 = Instant::now();
+        let mut state = WriteGuardState::default();
+        state.on_failure(t0);
+        state.on_success();
+        assert_eq!(state.consecutive_failures, 0);
+        state.on_failure(t0 + Duration::from_millis(10));
+        assert!(
+            state.breaker_until.is_none(),
+            "the streak restarts after a successful write"
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // Retry policy
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn retry_policy_backs_off_transient_twice_then_gives_up() {
+        assert_eq!(
+            retry_decision(1, RetryClass::Transient),
+            RetryDecision::Retry {
+                next_attempt: 2,
+                backoff: Duration::from_millis(1_000)
+            }
+        );
+        assert_eq!(
+            retry_decision(2, RetryClass::Transient),
+            RetryDecision::Retry {
+                next_attempt: 3,
+                backoff: Duration::from_millis(3_000)
+            }
+        );
+        for attempt in [3u32, 4, 9] {
+            assert!(matches!(
+                retry_decision(attempt, RetryClass::Transient),
+                RetryDecision::GiveUp { .. }
+            ));
+        }
+        // attempt 0 按第 1 次处理
+        assert_eq!(
+            retry_decision(0, RetryClass::Transient),
+            retry_decision(1, RetryClass::Transient)
+        );
+    }
+
+    #[test]
+    fn retry_policy_never_retries_the_hard_codes() {
+        // 业务层 503 也在此列：业务层 503 = 服务繁忙，不自动重试（与 HTTP 503 相反）
+        for code in [301i64, 250, 405, -460, 460, -447, 502, 512, 400, 403, 404, 503] {
+            let class = retry_class_for_code(code);
+            assert_eq!(class, RetryClass::Fatal, "code {code} must be fatal");
+            for attempt in [1u32, 2, 3] {
+                assert!(
+                    matches!(retry_decision(attempt, class), RetryDecision::GiveUp { .. }),
+                    "code {code} attempt {attempt} must not retry"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn retry_policy_retries_network_and_generic_5xx_business_codes() {
+        for code in [500i64, 504, 599] {
+            assert_eq!(retry_class_for_code(code), RetryClass::Transient, "code {code}");
+            assert!(matches!(
+                retry_decision(1, retry_class_for_code(code)),
+                RetryDecision::Retry { .. }
+            ));
+        }
+        assert_eq!(retry_class_for_code(200), RetryClass::Success);
+
+        let transport = describe_transport_error("network error: dns failure");
+        assert_eq!(transport.action, ErrorAction::Backoff);
+        assert!(transport.retryable);
+        assert_eq!(retry_class_for_error(&transport), RetryClass::Transient);
+    }
+
+    #[test]
+    fn business_503_is_not_retried_while_http_503_is() {
+        // 业务层：响应体 code=503 → 服务繁忙，不自动重试
+        let business = describe_netease_code(503);
+        assert_eq!(business.action, ErrorAction::NoRetry);
+        assert!(!business.retryable);
+        assert_eq!(business.message, "服务繁忙，请稍后手动重试");
+        assert_eq!(retry_class_for_business_code(503), RetryClass::Fatal);
+        assert!(matches!(
+            retry_decision(1, retry_class_for_business_code(503)),
+            RetryDecision::GiveUp { .. }
+        ));
+
+        // 传输层：HTTP 503 / 500 / 504 → 可退避重试，与业务层结论相反
+        for status in [500u16, 503, 504, 599] {
+            assert_eq!(
+                retry_class_for_http_status(status),
+                RetryClass::Transient,
+                "http {status}"
+            );
+            assert!(matches!(
+                retry_decision(1, retry_class_for_http_status(status)),
+                RetryDecision::Retry { .. }
+            ));
+            let err = describe_http_status(status);
+            assert_eq!(err.action, ErrorAction::Backoff, "http {status}");
+            assert_eq!(err.code, Some(i64::from(status)));
+            assert!(err.retryable, "http {status}");
+        }
+
+        // HTTP 502 例外：网关错误，不重试
+        assert_eq!(retry_class_for_http_status(502), RetryClass::Fatal);
+        assert!(!describe_http_status(502).retryable);
+        assert_eq!(describe_http_status(502).message, "网关错误，请稍后手动重试");
+        // 4xx 状态沿用业务码文案
+        assert_eq!(describe_http_status(403), describe_netease_code(403));
+        assert_eq!(retry_class_for_http_status(403), RetryClass::Fatal);
+    }
+
+    // -----------------------------------------------------------------
+    // Global error-code table
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn error_code_table_matches_contract() {
+        let cases: &[(i64, ErrorAction, bool)] = &[
+            (200, ErrorAction::Ok, false),
+            (301, ErrorAction::Logout, false),
+            (250, ErrorAction::Cooldown60s, false),
+            (405, ErrorAction::Cooldown60s, false),
+            (-460, ErrorAction::Cooldown5min, false),
+            (460, ErrorAction::Cooldown5min, false),
+            (-447, ErrorAction::NoRetry, false),
+            (400, ErrorAction::NoRetry, false),
+            (403, ErrorAction::NoRetry, false),
+            (404, ErrorAction::NoRetry, false),
+            (502, ErrorAction::ConfirmByReadback, false),
+            (512, ErrorAction::ReplayDoubled, false),
+            (503, ErrorAction::NoRetry, false),
+            (500, ErrorAction::Backoff, true),
+            (599, ErrorAction::Backoff, true),
+            (12_345, ErrorAction::NoRetry, false),
+            (-1, ErrorAction::NoRetry, false),
+        ];
+        for (code, action, retryable) in cases {
+            let described = describe_netease_code(*code);
+            assert_eq!(described.code, Some(*code));
+            assert_eq!(described.action, *action, "code {code} action");
+            assert_eq!(described.retryable, *retryable, "code {code} retryable");
+            assert!(!described.message.trim().is_empty(), "code {code} message");
+        }
+
+        assert_eq!(describe_netease_code(301).message, "登录已过期，请重新扫码");
+        assert_eq!(describe_netease_code(250).message, "操作太频繁，请稍后");
+        assert_eq!(describe_netease_code(405).message, "操作太频繁，请稍后");
+        assert_eq!(describe_netease_code(-460).message, "操作被风控拦截，请稍后再试");
+        assert_eq!(describe_netease_code(460).message, "操作被风控拦截，请稍后再试");
+        assert_eq!(describe_netease_code(-447).message, "参数不合法");
+        assert_eq!(describe_netease_code(403).message, "没有权限");
+        assert_eq!(describe_netease_code(400).message, "内容不可用");
+        assert_eq!(describe_netease_code(404).message, "内容不可用");
+        assert_eq!(describe_netease_code(503).message, "服务繁忙，请稍后手动重试");
+        assert_eq!(
+            describe_netease_code(502).message,
+            "目标已存在或参数非法，需回读确认"
+        );
+        assert_eq!(describe_netease_code(512).message, "需重放一次请求");
+
+        assert!(!describe_netease_code(200).needs_readback());
+        assert!(describe_netease_code(502).needs_readback());
+        assert!(describe_netease_code(512).needs_replay());
+        assert_eq!(
+            describe_netease_code(250).cooldown(),
+            Some(Duration::from_secs(60))
+        );
+        assert_eq!(
+            describe_netease_code(-460).cooldown(),
+            Some(Duration::from_secs(300))
+        );
+        assert_eq!(describe_netease_code(200).cooldown(), None);
+    }
+
+    #[test]
+    fn error_display_carries_code() {
+        assert_eq!(
+            format!("{}", describe_netease_code(-460)),
+            "操作被风控拦截，请稍后再试（code=-460）"
+        );
+        let transport = describe_transport_error("network error: dns");
+        let rendered = format!("{transport}");
+        assert!(rendered.contains("code=none"), "got {rendered}");
+        assert!(rendered.contains("网络异常"), "got {rendered}");
+        assert_eq!(describe_transport_error("").message, "网络异常，请稍后重试");
+        assert!(transport.code.is_none());
+    }
+
+    // -----------------------------------------------------------------
+    // Write reply judgement + key derivation
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn write_response_ok_requires_200_and_no_data_false() {
+        assert!(evaluate_write_response(&json!({"code": 200, "data": {"done": true}})).is_ok());
+        assert!(evaluate_write_response(&json!({"code": 200, "data": {"trackIds": []}})).is_ok());
+        // 无 code 字段按已受理处理
+        assert!(evaluate_write_response(&json!({"data": {}})).is_ok());
+
+        let silent = json!({"code": 200, "data": false});
+        assert!(write_response_data_false(&silent));
+        let err = evaluate_write_response(&silent).unwrap_err();
+        assert_eq!(err.code, Some(200));
+        assert_eq!(err.message, "操作未生效，请重试");
+        assert!(!err.retryable);
+        assert_eq!(retry_class_for_error(&err), RetryClass::Fatal);
+
+        assert!(!write_response_data_false(&json!({"code": 200, "data": 0})));
+        assert!(!write_response_data_false(&json!({"code": 200})));
+        // data=false 即使没有 code 字段也算失败（静默失败优先于兜底成功）
+        let no_code_silent = evaluate_write_response(&json!({"data": false})).unwrap_err();
+        assert_eq!(no_code_silent.code, None);
+        assert!(!no_code_silent.retryable);
+
+        let denied = evaluate_write_response(&json!({"code": 301})).unwrap_err();
+        assert_eq!(denied.action, ErrorAction::Logout);
+        let suspect = evaluate_write_response(&json!({"code": 502})).unwrap_err();
+        assert!(suspect.needs_readback());
+        let replay = evaluate_write_response(&json!({"code": 512})).unwrap_err();
+        assert!(replay.needs_replay());
+
+        // 字符串形态的 code 同样能读
+        assert_eq!(response_code(&json!({"code": "301"})), Some(301));
+        assert_eq!(response_code(&json!({"code": "not-a-number"})), None);
+        assert_eq!(response_code(&json!({"data": {}})), None);
+    }
+
+    #[test]
+    fn write_key_includes_operation_and_resource() {
+        assert_eq!(
+            write_key_for("/weapi/playlist/manipulate/tracks", &json!({"pid": 42, "op": "add"})),
+            "manipulate_tracks:42"
+        );
+        assert_eq!(
+            write_key_for("/weapi/playlist/create", &json!({"name": "demo"})),
+            "playlist_create"
+        );
+        // 绝对 URL 与 query 不影响 key 形态
+        assert_eq!(
+            write_key_for(
+                "https://music.163.com/weapi/album/sub?csrf_token=abc",
+                &json!({"id": 7})
+            ),
+            "album_sub:7"
+        );
+        // 数组型 id 展开成逗号列表
+        assert_eq!(
+            write_key_for("/weapi/playlist/manipulate/tracks", &json!({"pid": 1, "trackIds": [3, 4]})),
+            "manipulate_tracks:1"
+        );
     }
 }

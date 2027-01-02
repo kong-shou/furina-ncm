@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { invoke } from "@tauri-apps/api/core";
 import QRCode from "qrcode";
 import {
+  DEFAULT_COVER_URL,
   DEMO_DAILY_TRACKS,
   DEMO_LIKED_TRACKS,
   DEMO_PLAYLISTS,
@@ -16,13 +17,28 @@ import {
   todayISO,
   type DailyRec,
   type LyricData,
+  type Playlist,
+  type PlaylistCreateInput,
   type PlaylistDetail,
   type PlaylistSummary,
+  type PlaylistTrackOp,
   type QrSession,
   type QrStatus,
   type Track,
   type UserProfile,
 } from "../lib/models";
+import {
+  addTracksToPlaylist,
+  createPlaylist as createPlaylistRemote,
+  deletePlaylistRemote,
+  listPlaylists,
+  loadAlbumSubscriptions as loadAlbumSubscriptionsRemote,
+  reloadPlaylistDetail,
+  removeTracksFromPlaylist,
+  setAlbumSubscribed,
+  setPlaylistSubscribed,
+  updatePlaylistRemote,
+} from "../services/playlist";
 import { usePlayerStore } from "./player";
 import { useUiStore } from "./ui";
 
@@ -64,6 +80,12 @@ interface LibraryState {
   qrStatus: QrStatus | null;
   qrLoading: boolean;
   error: string | null;
+  /** playlistId → 是否正有一次曲目写入进行中（同歌单写入串行化）。 */
+  playlistWritePending: Record<number, boolean>;
+  /** 已收藏专辑 id 列表（服务端不回传单条状态，本地自维护）。 */
+  albumSubscribedIds: number[];
+  /** `playlist:<id>` / `album:<id>` → 收藏类请求是否在飞。 */
+  subscriptionPending: Record<string, boolean>;
 
   hydrate: () => Promise<void>;
   loadDaily: (force?: boolean) => Promise<void>;
@@ -77,6 +99,20 @@ interface LibraryState {
   closeLoginModal: () => void;
   createQr: () => Promise<void>;
   pollQr: () => Promise<void>;
+  createPlaylist: (input: PlaylistCreateInput) => Promise<Playlist | null>;
+  updatePlaylist: (
+    playlistId: number,
+    patch: { name?: string; description?: string }
+  ) => Promise<boolean>;
+  deletePlaylist: (playlistId: number) => Promise<boolean>;
+  refreshPlaylists: () => Promise<boolean>;
+  addToPlaylist: (playlistId: number, trackIds: number[]) => Promise<boolean>;
+  removeFromPlaylist: (playlistId: number, trackIds: number[]) => Promise<boolean>;
+  togglePlaylistSubscribe: (playlistId: number) => Promise<boolean>;
+  toggleAlbumSubscribe: (albumId: number) => Promise<boolean>;
+  loadAlbumSubscriptions: () => Promise<void>;
+  isPlaylistSubscribed: (playlistId: number) => boolean;
+  isAlbumSubscribed: (albumId: number) => boolean;
   logout: () => Promise<void>;
 }
 
@@ -102,6 +138,91 @@ function restoreTrackIndex<T extends { id: number }>(
   const [item] = next.splice(current, 1);
   if (item) next.splice(Math.min(previousIndex, next.length), 0, item);
   return next;
+}
+
+/** 歌单曲目写入前的本地快照：失败时按原索引恢复，而不是简单增删。 */
+interface PlaylistTrackSnapshot {
+  /** 目标歌单是否正被展示（只有被展示时才动 `playlistTracks`）。 */
+  active: boolean;
+  /** 原曲目顺序（含 liked 标记）。 */
+  tracks: Track[];
+  /** 原 `track_count`。 */
+  trackCount: number;
+  /** 原曲目 id 顺序；非展示中的歌单拿不到全量时为 null。 */
+  beforeIds: number[] | null;
+}
+
+function upsertPlaylistSummary(
+  list: PlaylistSummary[],
+  next: PlaylistSummary
+): PlaylistSummary[] {
+  return list.some((p) => p.id === next.id)
+    ? list.map((p) => (p.id === next.id ? { ...p, ...next } : p))
+    : [...list, next];
+}
+
+/** 入参防御：非正整数丢弃、重复按首次出现去重。 */
+function normalizePlaylistTrackIds(trackIds: number[]): number[] {
+  if (!Array.isArray(trackIds)) return [];
+  const seen = new Set<number>();
+  const out: number[] = [];
+  for (const id of trackIds) {
+    if (!Number.isInteger(id) || id <= 0) continue;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+/**
+ * 按原索引回滚：快照里有、当前列表里没有的曲目插回它原来的位置，
+ * 乐观新增进来的曲目被丢弃，其余曲目的相对顺序保持不变。
+ */
+function restorePlaylistTracks(current: Track[], snapshot: Track[]): Track[] {
+  const keep = new Set(snapshot.map((t) => t.id));
+  const next = current.filter((t) => keep.has(t.id));
+  snapshot.forEach((track, index) => {
+    if (next.some((t) => t.id === track.id)) return;
+    next.splice(Math.min(index, next.length), 0, { ...track });
+  });
+  return next;
+}
+
+function sameIdOrder(a: number[], b: number[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+// Monotonic per-key write sequence: a newer write on the same key supersedes the
+// response of an older one, so a slow failure can never roll back a fresher edit.
+let writeSeqCounter = 0;
+const writeSeqByKey = new Map<string, number>();
+
+/** 取该 key 的写入代次（导出以便单测直接验证取代规则）。 */
+export function nextWriteSeq(key: string): number {
+  writeSeqCounter += 1;
+  writeSeqByKey.set(key, writeSeqCounter);
+  return writeSeqCounter;
+}
+
+/** 该代次是否已被同 key 的更新写入取代（导出以便单测）。 */
+export function isWriteSeqStale(key: string, seq: number): boolean {
+  return writeSeqByKey.get(key) !== seq;
+}
+
+/**
+ * 歌单可编辑判定（UI 用 selector 做前置禁用，数据层不硬拒）：
+ * 「我喜欢的音乐」（`special_type === 5`，旧后端按名字兜底）与已收藏的他人歌单不可编辑。
+ */
+export function canEditPlaylist(playlist: PlaylistSummary | null | undefined): boolean {
+  if (!playlist) return false;
+  if (playlist.special_type === 5) return false;
+  if (playlist.subscribed) return false;
+  return !isLikedPlaylist(playlist);
 }
 
 const DESKTOP = isTauri();
@@ -246,6 +367,199 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
     }
   };
 
+  /** 从已加载的各路列表里找一首歌的完整信息（找不到就交给写后回读补齐）。 */
+  const resolveKnownTrack = (trackId: number): Track | undefined => {
+    const s = get();
+    const player = usePlayerStore.getState();
+    return (
+      s.dailyTracks.find((t) => t.id === trackId) ??
+      s.playlistTracks.find((t) => t.id === trackId) ??
+      s.likedTracks.find((t) => t.id === trackId) ??
+      player.queue.find((t) => t.id === trackId) ??
+      (player.currentTrack.id === trackId ? player.currentTrack : undefined)
+    );
+  };
+
+  /** 本地乐观增删：返回回滚所需的快照。 */
+  const applyPlaylistTrackOpLocal = (
+    op: PlaylistTrackOp,
+    playlistId: number,
+    trackIds: number[]
+  ): PlaylistTrackSnapshot => {
+    const s = get();
+    const target = s.playlists.find((p) => p.id === playlistId);
+    const trackCount = target?.track_count ?? 0;
+    const active = s.activePlaylistId === playlistId;
+    const tracks = s.playlistTracks.slice();
+    const beforeIds = active ? tracks.map((t) => t.id) : null;
+    const snapshot: PlaylistTrackSnapshot = { active, tracks, trackCount, beforeIds };
+    const withCount = (count: number) =>
+      s.playlists.map((p) => (p.id === playlistId ? { ...p, track_count: count } : p));
+
+    if (op === "add") {
+      if (!active) {
+        set({ playlists: withCount(trackCount + trackIds.length) });
+        return snapshot;
+      }
+      const present = new Set<number>(beforeIds ?? []);
+      const liked = s.likedIds;
+      const added: Track[] = [];
+      for (const id of trackIds) {
+        if (present.has(id)) continue;
+        present.add(id);
+        const known = resolveKnownTrack(id);
+        // 本地没有这首歌的信息时先不上屏，写后回读会把它带回来。
+        if (!known) continue;
+        added.push({ ...known, liked: liked.has(id) });
+      }
+      const nextTracks = [...tracks, ...added];
+      set({ playlistTracks: nextTracks, playlists: withCount(nextTracks.length) });
+      return snapshot;
+    }
+
+    if (!active) {
+      set({ playlists: withCount(Math.max(0, trackCount - trackIds.length)) });
+      return snapshot;
+    }
+    const drop = new Set(trackIds);
+    const nextTracks = tracks.filter((t) => !drop.has(t.id));
+    set({ playlistTracks: nextTracks, playlists: withCount(nextTracks.length) });
+    return snapshot;
+  };
+
+  const rollbackPlaylistTrackOp = (playlistId: number, snapshot: PlaylistTrackSnapshot) => {
+    set((s) => ({
+      ...(snapshot.active && s.activePlaylistId === playlistId
+        ? { playlistTracks: restorePlaylistTracks(s.playlistTracks, snapshot.tracks) }
+        : {}),
+      playlists: s.playlists.map((p) =>
+        p.id === playlistId ? { ...p, track_count: snapshot.trackCount } : p
+      ),
+    }));
+  };
+
+  /** 写后回读：远端为准，静默失败则按原索引回滚。 */
+  const reconcilePlaylistWrite = (
+    op: PlaylistTrackOp,
+    playlistId: number,
+    requestedIds: number[],
+    snapshot: PlaylistTrackSnapshot,
+    expectedIds: number[] | null,
+    remote: PlaylistDetail
+  ): boolean => {
+    const remoteIds = remote.tracks.map((t) => t.id);
+    const remoteSet = new Set(remoteIds);
+    const applied =
+      op === "add"
+        ? requestedIds.every((id) => remoteSet.has(id))
+        : requestedIds.every((id) => !remoteSet.has(id));
+    if (!applied) {
+      // 200 但远端未变（del 不存在的曲目也会返回 200）：按失败回滚，不留假成功。
+      rollbackPlaylistTrackOp(playlistId, snapshot);
+      set({ error: "歌单写入未生效：写后回读与本地结果不一致，已回滚" });
+      return false;
+    }
+    const summary = remote.playlist;
+    const trackCount = summary.track_count > 0 ? summary.track_count : remote.tracks.length;
+    const drifted = expectedIds !== null && !sameIdOrder(remoteIds, expectedIds);
+    const tracks = withLikes(remote.tracks, get().likedIds);
+    set((s) => ({
+      ...(s.activePlaylistId === playlistId ? { playlistTracks: tracks } : {}),
+      playlists: upsertPlaylistSummary(s.playlists, { ...summary, track_count: trackCount }),
+      error: drifted ? "歌单已在远端变化：已按远端结果刷新列表" : null,
+    }));
+    return true;
+  };
+
+  const applyPlaylistTrackWrite = async (
+    op: PlaylistTrackOp,
+    playlistId: number,
+    trackIds: number[]
+  ): Promise<boolean> => {
+    if (!Number.isInteger(playlistId) || playlistId <= 0) {
+      set({ error: "歌单 ID 无效：需要正整数" });
+      return false;
+    }
+    const ids = normalizePlaylistTrackIds(trackIds);
+    if (ids.length === 0) {
+      set({ error: "曲目列表为空：至少需要选择 1 首歌" });
+      return false;
+    }
+    if (!isTauri()) {
+      // 演示环境：只在本地做乐观增删，不触达后端。
+      applyPlaylistTrackOpLocal(op, playlistId, ids);
+      set({ error: null });
+      return true;
+    }
+    const s = get();
+    if (s.authStatus !== "logged_in") {
+      set({ error: "请先扫码登录网易云音乐以同步歌单" });
+      return false;
+    }
+    if (s.playlistWritePending[playlistId]) {
+      set({ error: "该歌单正有一次写入进行中，请稍后再试" });
+      return false;
+    }
+    const seqKey = `playlist:${playlistId}`;
+    const snapshot = applyPlaylistTrackOpLocal(op, playlistId, ids);
+    const beforeIds = snapshot.beforeIds;
+    const expectedIds = beforeIds
+      ? op === "add"
+        ? [...beforeIds, ...ids.filter((id) => !beforeIds.includes(id))]
+        : beforeIds.filter((id) => !ids.includes(id))
+      : null;
+    const seq = nextWriteSeq(seqKey);
+    set((st) => ({
+      playlistWritePending: { ...st.playlistWritePending, [playlistId]: true },
+    }));
+    try {
+      if (op === "add") await addTracksToPlaylist(playlistId, ids);
+      else await removeTracksFromPlaylist(playlistId, ids);
+      if (isWriteSeqStale(seqKey, seq)) return false;
+      let remote: PlaylistDetail;
+      try {
+        // 必须绕过本地快照：缓存里是写入前的落库结果。
+        remote = await reloadPlaylistDetail(playlistId);
+      } catch (err) {
+        if (isWriteSeqStale(seqKey, seq)) return false;
+        // 写已提交但无法确认远端：保留乐观结果，如实说明未校验。
+        set({ error: `歌单已提交，但回读校验失败：${safeUnrefError(err)}` });
+        return true;
+      }
+      if (isWriteSeqStale(seqKey, seq)) return false;
+      return reconcilePlaylistWrite(op, playlistId, ids, snapshot, expectedIds, remote);
+    } catch (err) {
+      if (isWriteSeqStale(seqKey, seq)) return false;
+      rollbackPlaylistTrackOp(playlistId, snapshot);
+      set({ error: `歌单写入失败：${safeUnrefError(err)}` });
+      return false;
+    } finally {
+      set((st) => {
+        const next = { ...st.playlistWritePending };
+        delete next[playlistId];
+        return { playlistWritePending: next };
+      });
+    }
+  };
+
+  const isSubscriptionInFlight = (key: string): boolean =>
+    get().subscriptionPending[key] === true;
+
+  const setSubscriptionPending = (key: string, pending: boolean) => {
+    set((s) => {
+      const next = { ...s.subscriptionPending };
+      if (pending) next[key] = true;
+      else delete next[key];
+      return { subscriptionPending: next };
+    });
+  };
+
+  /** 演示环境用的自增歌单 id，避开演示曲库里已有的一段。 */
+  const nextDemoPlaylistId = (list: readonly PlaylistSummary[]): number => {
+    const maxId = list.reduce((max, p) => (p.id > max ? p.id : max), 9000);
+    return maxId + 1;
+  };
+
   const loadRemoteLibrary = async () => {
     try {
       const playlists = await invoke<PlaylistSummary[]>("library_playlists");
@@ -332,6 +646,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
     qrStatus: null,
     qrLoading: false,
     error: null,
+    playlistWritePending: {},
+    albumSubscribedIds: [],
+    subscriptionPending: {},
 
     hydrate: async () => {
       if (!isTauri()) {
@@ -399,6 +716,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
         dailyFromCache: false,
         likedIds: new Set<number>(),
         likedTracks: [],
+        playlistWritePending: {},
+        albumSubscribedIds: [],
+        subscriptionPending: {},
         error: null,
       });
       usePlayerStore.getState().setLikedIds(get().likedIds);
@@ -461,9 +781,37 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
 
     loadPlaylist: async (id, force = false) => {
       const requestId = (playlistRequestId += 1);
+      // 本次 load 是否已经成功上屏过（缓存快照或云端快照）。
+      // 只有「一次都没上屏」时才允许在失败分支清空列表，避免离线/重验失败
+      // 把已经渲染好的缓存曲目擦掉。
+      let applied = false;
       set({ activePlaylistId: id });
       if (!isTauri() && get().demoMode) {
-        set({ playlistTracks: demoPlaylistTracks(id) });
+        const tracks = demoPlaylistTracks(id);
+        const s = get();
+        const known = s.playlists.some((p) => p.id === id);
+        // 演示环境没有真实歌单详情：未收录的歌单补一条占位摘要进 playlists，
+        // 让「收藏 / 取消收藏」与头部回显都能按 id 命中，而不是回落到别的歌单。
+        set({
+          playlistTracks: tracks,
+          error: null,
+          ...(known
+            ? {}
+            : {
+                playlists: [
+                  ...s.playlists,
+                  {
+                    id,
+                    name: `演示歌单 ${id}`,
+                    cover_url: DEFAULT_COVER_URL,
+                    track_count: tracks.length,
+                    creator: "演示曲库",
+                    description: "演示环境占位歌单（未收藏）",
+                    subscribed: false,
+                  },
+                ],
+              }),
+        });
         return;
       }
       try {
@@ -475,6 +823,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
           });
           if (requestId !== playlistRequestId) return;
           applyPlaylistDetail(cached, requestId);
+          applied = true;
           // Cache is only a placeholder: whenever it was actually served from
           // SQLite, immediately revalidate against the cloud in the background
           // of this same load (latest response still guarded by requestId).
@@ -486,9 +835,14 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
         });
         if (requestId !== playlistRequestId) return;
         applyPlaylistDetail(fresh, requestId);
+        applied = true;
       } catch (err) {
         if (requestId !== playlistRequestId) return;
-        set({ error: safeUnrefError(err) });
+        // 一次都没上屏却失败了：清掉上一个歌单的曲目，避免头部占位与列表张冠李戴。
+        set({
+          error: safeUnrefError(err),
+          ...(applied ? {} : { playlistTracks: [] }),
+        });
       }
     },
 
@@ -670,6 +1024,298 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
       }
     },
 
+    createPlaylist: async (input) => {
+      const name = typeof input?.name === "string" ? input.name.trim() : "";
+      if (!name) {
+        set({ error: "歌单名称不能为空" });
+        return null;
+      }
+      const s = get();
+      if (!isTauri()) {
+        // 演示环境：本地建一个占位歌单，让「新建并加入」流程在预览里也能走通。
+        const created: Playlist = {
+          id: nextDemoPlaylistId(s.playlists),
+          name,
+          cover_url: "",
+          track_count: 0,
+          creator: s.profile?.nickname || "我",
+          description: "",
+          subscribed: false,
+        };
+        set((st) => ({ playlists: [...st.playlists, created], error: null }));
+        return created;
+      }
+      if (s.authStatus !== "logged_in") {
+        set({ error: "请先扫码登录网易云音乐以新建歌单" });
+        return null;
+      }
+      try {
+        const created = await createPlaylistRemote({ ...input, name });
+        // 本地 upsert 优先：避免为了一个新歌单整表重拉。
+        set((st) => ({
+          playlists: upsertPlaylistSummary(st.playlists, created),
+          error: null,
+        }));
+        return created;
+      } catch (err) {
+        set({ error: `新建歌单失败：${safeUnrefError(err)}` });
+        return null;
+      }
+    },
+
+    updatePlaylist: async (playlistId, patch) => {
+      if (!Number.isInteger(playlistId) || playlistId <= 0) {
+        set({ error: "歌单 ID 无效：需要正整数" });
+        return false;
+      }
+      const payload: { name?: string; description?: string } = {};
+      if (typeof patch.name === "string") {
+        const name = patch.name.trim();
+        if (!name) {
+          set({ error: "歌单名不能为空" });
+          return false;
+        }
+        payload.name = Array.from(name).slice(0, 40).join("");
+      }
+      if (typeof patch.description === "string") {
+        payload.description = Array.from(patch.description.trim()).slice(0, 1000).join("");
+      }
+      if (payload.name === undefined && payload.description === undefined) {
+        set({ error: "没有需要更新的字段（name / description 至少提供一个）" });
+        return false;
+      }
+      const s = get();
+      if (!isTauri()) {
+        set((st) => ({
+          playlists: st.playlists.map((p) =>
+            p.id === playlistId
+              ? {
+                  ...p,
+                  ...(payload.name !== undefined ? { name: payload.name } : {}),
+                  ...(payload.description !== undefined
+                    ? { description: payload.description }
+                    : {}),
+                }
+              : p
+          ),
+          error: null,
+        }));
+        return true;
+      }
+      if (s.authStatus !== "logged_in") {
+        set({ error: "请先扫码登录网易云音乐" });
+        return false;
+      }
+      try {
+        const res = await updatePlaylistRemote(playlistId, payload);
+        set((st) => ({
+          playlists: st.playlists.map((p) =>
+            p.id === playlistId
+              ? {
+                  ...p,
+                  ...(res.name !== null ? { name: res.name } : {}),
+                  ...(res.description !== null ? { description: res.description } : {}),
+                }
+              : p
+          ),
+          error: null,
+        }));
+        await get().refreshPlaylists();
+        return true;
+      } catch (err) {
+        set({ error: `更新歌单失败：${safeUnrefError(err)}` });
+        return false;
+      }
+    },
+
+    deletePlaylist: async (playlistId) => {
+      if (!Number.isInteger(playlistId) || playlistId <= 0) {
+        set({ error: "歌单 ID 无效：需要正整数" });
+        return false;
+      }
+      const s = get();
+      const target = s.playlists.find((p) => p.id === playlistId);
+      if (!target) {
+        set({ error: "歌单不存在，无法删除" });
+        return false;
+      }
+      if (
+        target.subscribed ||
+        target.special_type === 5 ||
+        isLikedPlaylist(target, s.playlists) ||
+        !canEditPlaylist(target)
+      ) {
+        set({ error: "仅支持删除自建歌单（「我喜欢的音乐」与他人收藏歌单不可删除）" });
+        return false;
+      }
+      if (!isTauri()) {
+        const remaining = s.playlists.filter((p) => p.id !== playlistId);
+        set({ playlists: remaining, error: null });
+        if (s.activePlaylistId === playlistId) {
+          const next = remaining.find((p) => p.special_type === 5) ?? remaining[0];
+          if (next) await get().loadPlaylist(next.id);
+          else set({ activePlaylistId: 0, playlistTracks: [] });
+        }
+        return true;
+      }
+      if (s.authStatus !== "logged_in") {
+        set({ error: "请先扫码登录网易云音乐" });
+        return false;
+      }
+      try {
+        await deletePlaylistRemote(playlistId);
+      } catch (err) {
+        set({ error: `删除歌单失败：${safeUnrefError(err)}` });
+        return false;
+      }
+      const refreshed = await get().refreshPlaylists();
+      if (!refreshed) {
+        set((st) => ({
+          playlists: st.playlists.filter((p) => p.id !== playlistId),
+        }));
+      }
+      if (get().activePlaylistId === playlistId) {
+        const list = get().playlists;
+        const next = findLikedPlaylist(list) ?? list[0];
+        if (next) await get().loadPlaylist(next.id);
+        else set({ activePlaylistId: 0, playlistTracks: [] });
+      }
+      set({ error: null });
+      return true;
+    },
+
+    refreshPlaylists: async () => {
+      if (!isTauri()) return true;
+      try {
+        const list = await listPlaylists();
+        set({ playlists: list, error: null });
+        return true;
+      } catch (err) {
+        set({ error: `同步歌单列表失败：${safeUnrefError(err)}` });
+        return false;
+      }
+    },
+
+    addToPlaylist: async (playlistId, trackIds) =>
+      applyPlaylistTrackWrite("add", playlistId, trackIds),
+
+    removeFromPlaylist: async (playlistId, trackIds) =>
+      applyPlaylistTrackWrite("del", playlistId, trackIds),
+
+    togglePlaylistSubscribe: async (playlistId) => {
+      if (!Number.isInteger(playlistId) || playlistId <= 0) {
+        set({ error: "歌单 ID 无效：需要正整数" });
+        return false;
+      }
+      const s = get();
+      if (isTauri() && s.authStatus !== "logged_in") {
+        set({ error: "请先扫码登录网易云音乐以收藏歌单" });
+        return false;
+      }
+      const target = s.playlists.find((p) => p.id === playlistId);
+      if (!target) {
+        set({ error: "歌单不存在，无法收藏" });
+        return false;
+      }
+      const key = `playlist:${playlistId}`;
+      if (isSubscriptionInFlight(key)) {
+        set({ error: "该歌单的收藏操作进行中，请稍后再试" });
+        return false;
+      }
+      const next = !target.subscribed;
+      const seqKey = `subscribe:${key}`;
+      const seq = nextWriteSeq(seqKey);
+      setSubscriptionPending(key, true);
+      set((st) => ({
+        playlists: st.playlists.map((p) =>
+          p.id === playlistId ? { ...p, subscribed: next } : p
+        ),
+        error: null,
+      }));
+      try {
+        if (isTauri()) await setPlaylistSubscribed(playlistId, next);
+        if (isWriteSeqStale(seqKey, seq)) return false;
+        return true;
+      } catch (err) {
+        if (isWriteSeqStale(seqKey, seq)) return false;
+        set((st) => ({
+          playlists: st.playlists.map((p) =>
+            p.id === playlistId ? { ...p, subscribed: target.subscribed } : p
+          ),
+          error: `收藏歌单失败：${safeUnrefError(err)}`,
+        }));
+        return false;
+      } finally {
+        setSubscriptionPending(key, false);
+      }
+    },
+
+    toggleAlbumSubscribe: async (albumId) => {
+      if (!Number.isInteger(albumId) || albumId <= 0) {
+        set({ error: "专辑 ID 无效：需要正整数" });
+        return false;
+      }
+      const s = get();
+      if (isTauri() && s.authStatus !== "logged_in") {
+        set({ error: "请先扫码登录网易云音乐以收藏专辑" });
+        return false;
+      }
+      const key = `album:${albumId}`;
+      if (isSubscriptionInFlight(key)) {
+        set({ error: "该专辑的收藏操作进行中，请稍后再试" });
+        return false;
+      }
+      const wasSubscribed = s.albumSubscribedIds.includes(albumId);
+      const next = !wasSubscribed;
+      const seqKey = `subscribe:${key}`;
+      const seq = nextWriteSeq(seqKey);
+      setSubscriptionPending(key, true);
+      set((st) => ({
+        albumSubscribedIds: next
+          ? [...st.albumSubscribedIds.filter((id) => id !== albumId), albumId]
+          : st.albumSubscribedIds.filter((id) => id !== albumId),
+        error: null,
+      }));
+      try {
+        if (isTauri()) await setAlbumSubscribed(albumId, next);
+        if (isWriteSeqStale(seqKey, seq)) return false;
+        return true;
+      } catch (err) {
+        if (isWriteSeqStale(seqKey, seq)) return false;
+        set((st) => ({
+          albumSubscribedIds: wasSubscribed
+            ? [...st.albumSubscribedIds.filter((id) => id !== albumId), albumId]
+            : st.albumSubscribedIds.filter((id) => id !== albumId),
+          error: `收藏专辑失败：${safeUnrefError(err)}`,
+        }));
+        return false;
+      } finally {
+        setSubscriptionPending(key, false);
+      }
+    },
+
+    loadAlbumSubscriptions: async () => {
+      if (!isTauri()) return;
+      if (get().authStatus !== "logged_in") {
+        set({ error: "请先扫码登录网易云音乐以同步收藏专辑" });
+        return;
+      }
+      try {
+        const albums = await loadAlbumSubscriptionsRemote();
+        set({
+          albumSubscribedIds: albums.map((a) => a.id),
+          error: null,
+        });
+      } catch (err) {
+        set({ error: `同步收藏专辑失败：${safeUnrefError(err)}` });
+      }
+    },
+
+    isPlaylistSubscribed: (playlistId) =>
+      get().playlists.find((p) => p.id === playlistId)?.subscribed === true,
+
+    isAlbumSubscribed: (albumId) => get().albumSubscribedIds.includes(albumId),
+
     logout: async () => {
       if (isTauri()) {
         try {
@@ -693,6 +1339,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
           qr: null,
           qrStatus: null,
           loginOpen: false,
+          playlistWritePending: {},
+          albumSubscribedIds: [],
+          subscriptionPending: {},
           error: null,
         });
         usePlayerStore.getState().setLikedIds(get().likedIds);
@@ -712,6 +1361,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
         lyric: lyricForDemoTrack(usePlayerStore.getState().currentTrack.id),
         lyricTrackId: usePlayerStore.getState().currentTrack.id,
         loginOpen: false,
+        playlistWritePending: {},
+        albumSubscribedIds: [],
+        subscriptionPending: {},
       });
       usePlayerStore.getState().setLikedIds(get().likedIds);
     },

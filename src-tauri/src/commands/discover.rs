@@ -8,11 +8,14 @@
 use tauri::State;
 
 use crate::api::models::{
-    AlbumDetail, AlbumPage, ArtistDetail, ArtistSongsPage, ArtistSummary, FollowedUser,
-    SearchResult, SuggestItem, Track,
+    AlbumDetail, AlbumPage, ArtistDetail, ArtistSongsPage, ArtistSummary, FollowedUser, Playlist,
+    SearchResult, SuggestItem, ToplistDetail, ToplistEntry, Track,
 };
 use crate::api::music;
 use crate::state::AppState;
+
+/// Default page size for `simi_songs`.
+const SIMI_SONGS_LIMIT: u32 = 30;
 
 fn require_login(state: &AppState) -> Result<(), String> {
     if state.api.is_logged_in() {
@@ -153,4 +156,54 @@ pub async fn daily_dislike(state: State<'_, AppState>, track_id: u64) -> Result<
         }
     }
     Ok(true)
+}
+
+// ---------------------------------------------------------------------------
+// Discovery: daily recommended playlists, toplists, similar songs (P0)
+// ---------------------------------------------------------------------------
+
+/// `POST /weapi/v1/discovery/recommend/resource` — the 30 daily recommended
+/// playlists (server-side fixed count, no limit / offset). Requires login: an
+/// anonymous call returns `301` or an empty `data`.
+#[tauri::command]
+pub async fn daily_recommend_resource(
+    state: State<'_, AppState>,
+) -> Result<Vec<Playlist>, String> {
+    require_login(&state)?;
+    music::daily_recommend_resource(&state.api).await
+}
+
+/// `POST /weapi/toplist` — the public toplist directory.
+///
+/// Deliberately **not** login-gated: toplists are anonymous-readable, and the
+/// user has to be able to open them before logging in. Toplist ids are never
+/// hardcoded — they are fetched at runtime every call.
+#[tauri::command]
+pub async fn toplists(state: State<'_, AppState>) -> Result<Vec<ToplistEntry>, String> {
+    music::toplists(&state.api).await
+}
+
+/// `POST /weapi/toplist/detail` — metadata plus preview tracks of one toplist.
+///
+/// Returns metadata + the server preview only (`first` / `second`). The complete
+/// track list is **not** expanded here: a toplist is a playlist, so the frontend
+/// reuses `library_playlist_detail(id)` for the full list.
+#[tauri::command]
+pub async fn toplist_detail(
+    state: State<'_, AppState>,
+    id: u64,
+) -> Result<ToplistDetail, String> {
+    music::toplist_detail(&state.api, id).await
+}
+
+/// `POST /weapi/v1/discovery/simiSong` — similar songs for a track. `limit`
+/// defaults to 30 and is clamped to `1..=50` by the API layer (an id of `0`
+/// yields an empty list rather than an error, matching the API contract).
+#[tauri::command]
+pub async fn simi_songs(
+    state: State<'_, AppState>,
+    song_id: u64,
+    limit: Option<u32>,
+) -> Result<Vec<Track>, String> {
+    music::simi_songs(&state.api, song_id, limit.unwrap_or(SIMI_SONGS_LIMIT)).await
 }

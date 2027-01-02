@@ -2,6 +2,7 @@ pub mod devices;
 pub mod diagnostics;
 pub mod engine;
 pub mod eq;
+pub mod fade;
 pub mod mpv_ffi;
 pub mod queue;
 pub mod signal_path;

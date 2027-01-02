@@ -14,6 +14,8 @@ import {
   type TrackSummary,
 } from "../lib/models";
 import { interpolatePositionMs } from "../lib/lyric";
+import { stepLyricOffset, loadLyricOffset, saveLyricOffset, type LyricOffsetStep } from "../lib/lyricOffset";
+import { clampSeekTarget } from "../lib/queueShortcuts";
 import { clampPlaybackSpeed } from "../lib/settings";
 import {
   clampSleepMinutes,
@@ -22,6 +24,14 @@ import {
   SLEEP_TIMER_MAX_MINUTES,
 } from "../lib/sleepTimer";
 import { webAudioFallback } from "../lib/webAudio";
+import {
+  clearQueue as clearQueueService,
+  insertNext as insertNextService,
+  removeFromQueue as removeFromQueueService,
+  seekBy as seekByService,
+  setLyricOffset as setLyricOffsetService,
+  setStopAfterCurrent as setStopAfterCurrentService,
+} from "../services/player";
 
 export type { TrackSummary };
 export type PlayMode = "sequential" | "single" | "shuffle";
@@ -92,6 +102,12 @@ interface PlayerState {
   quality: QualityLevel;
   sleepTimer: SleepTimerSnapshot;
   sleepTimerSyncedAtMs: number;
+  /** 「播完当前曲目后停止」：以后端快照的 `stop_after_current` 为真值。 */
+  stopAfterCurrent: boolean;
+  /** 全局歌词偏移（ms）：只影响歌词行匹配时间，不影响真实播放进度与进度条。 */
+  lyricOffsetMs: number;
+  /** 队列写操作（插入下一首 / 移除单曲 / 清空）进行中。 */
+  queueBusy: boolean;
   hydrateFromCore: () => Promise<void>;
   syncQueueFromCore: () => Promise<void>;
   syncSleepTimerFromCore: () => Promise<void>;
@@ -99,6 +115,14 @@ interface PlayerState {
   selectTrack: (track: Track) => Promise<void>;
   playQueue: (tracks: Track[], startIndex?: number, kind?: QueueKind) => Promise<void>;
   appendToQueue: (tracks: Track[]) => Promise<number>;
+  insertNext: (tracks: Track[]) => Promise<boolean>;
+  removeQueueItem: (trackId: number) => Promise<boolean>;
+  clearQueue: () => Promise<boolean>;
+  toggleStopAfterCurrent: () => Promise<boolean>;
+  seekBy: (deltaSec: number) => Promise<void>;
+  setLyricOffset: (offsetMs: number) => void;
+  nudgeLyricOffset: (step: LyricOffsetStep) => void;
+  resetLyricOffset: () => void;
   playHeart: (tracks: Track[], currentTrackId?: number, sourceNote?: string) => Promise<void>;
   nextTrack: () => Promise<void>;
   prevTrack: () => Promise<void>;
@@ -208,6 +232,26 @@ function demoNextTrack(state: Pick<PlayerState, "queue" | "currentTrack" | "mode
 
 let fallbackResolveSeq = 0;
 let demoSleepTimeout: ReturnType<typeof setTimeout> | null = null;
+
+/** 预览模式：挑出真正要进队列的曲目（id 合法且与当前队列不重复）。 */
+function pickQueueInsertions(tracks: Track[], incoming: Track[]): Track[] {
+  const seen = new Set(tracks.map((t) => t.id));
+  const fresh: Track[] = [];
+  for (const track of incoming) {
+    if (!track || track.id <= 0 || seen.has(track.id)) continue;
+    seen.add(track.id);
+    fresh.push(track);
+  }
+  return fresh;
+}
+
+/** 预览模式：把曲目插到当前曲目之后（找不到当前曲目则追加到末尾）。 */
+function insertAfterCurrentIndex(tracks: Track[], currentId: number, fresh: Track[]): Track[] {
+  if (fresh.length === 0) return tracks;
+  const idx = tracks.findIndex((t) => t.id === currentId);
+  const at = idx >= 0 ? idx + 1 : tracks.length;
+  return [...tracks.slice(0, at), ...fresh, ...tracks.slice(at)];
+}
 
 function clearDemoSleepTimeout() {
   if (demoSleepTimeout !== null) {
@@ -336,6 +380,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     sleepTimer: { ...DEFAULT_SLEEP_TIMER },
     sleepTimerSyncedAtMs: Date.now(),
 
+    stopAfterCurrent: false,
+    lyricOffsetMs: loadLyricOffset(),
+    queueBusy: false,
+
     clearStreamError: () => set({ streamError: null }),
 
     applySnapshot: (snap) => {
@@ -409,6 +457,12 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
               : prev.playbackRate,
           mode: snap.mode ?? prev.mode,
           queueKind: snap.queue_kind ?? prev.queueKind,
+          // 后端在一次性停止后会复位 stop_after_current：快照带该字段就以它为准，
+          // 缺省（老快照）时保留本地值，保证 UI 不会一直停在「播完停止」高亮态。
+          stopAfterCurrent:
+            typeof snap.stop_after_current === "boolean"
+              ? snap.stop_after_current
+              : prev.stopAfterCurrent,
           currentTrack: nextTrack,
           sleepTimer: sameTimer ? prevTimer : incTimer,
           sleepTimerSyncedAtMs: !sameTimer ? receivedAt : prev.sleepTimerSyncedAtMs,
@@ -681,6 +735,159 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         originalQueue: [...prev.originalQueue, ...fresh],
       }));
       return fresh.length;
+    },
+
+    insertNext: async (tracks) => {
+      const valid = (Array.isArray(tracks) ? tracks : []).filter((t) => t && t.id > 0);
+      if (valid.length === 0) return false;
+
+      if (!isTauri()) {
+        // 预览模式没有 Rust 队列：本地近似（插到当前曲目之后，按 id 去重）。
+        const prev = get();
+        const fresh = pickQueueInsertions(prev.queue, valid);
+        if (fresh.length === 0) return false;
+        const freshOriginal = pickQueueInsertions(prev.originalQueue, valid);
+        set({
+          queue: insertAfterCurrentIndex(
+            prev.queue,
+            prev.currentTrack.id,
+            overlayLikedTracks(fresh, prev.likedIds)
+          ),
+          originalQueue: insertAfterCurrentIndex(
+            prev.originalQueue,
+            prev.currentTrack.id,
+            overlayLikedTracks(freshOriginal, prev.likedIds)
+          ),
+        });
+        return true;
+      }
+
+      set({ queueBusy: true });
+      try {
+        const queueSnap = await insertNextService(overlayLikedTracks(valid, get().likedIds));
+        get().applyQueueSnapshot(queueSnap);
+        return true;
+      } catch {
+        return false;
+      } finally {
+        set({ queueBusy: false });
+      }
+    },
+
+    removeQueueItem: async (trackId) => {
+      if (!Number.isFinite(trackId) || trackId <= 0) return false;
+
+      if (!isTauri()) {
+        const prev = get();
+        if (!prev.queue.some((t) => t.id === trackId)) return false;
+        set({
+          queue: prev.queue.filter((t) => t.id !== trackId),
+          originalQueue: prev.originalQueue.filter((t) => t.id !== trackId),
+        });
+        return true;
+      }
+
+      set({ queueBusy: true });
+      try {
+        const queueSnap = await removeFromQueueService(trackId);
+        get().applyQueueSnapshot(queueSnap);
+        return true;
+      } catch {
+        return false;
+      } finally {
+        set({ queueBusy: false });
+      }
+    },
+
+    clearQueue: async () => {
+      if (!isTauri()) {
+        set({ queue: [], originalQueue: [] });
+        return true;
+      }
+
+      set({ queueBusy: true });
+      try {
+        const queueSnap = await clearQueueService();
+        get().applyQueueSnapshot(queueSnap);
+        return true;
+      } catch {
+        return false;
+      } finally {
+        set({ queueBusy: false });
+      }
+    },
+
+    toggleStopAfterCurrent: async () => {
+      const previous = get().stopAfterCurrent;
+      const next = !previous;
+
+      if (!isTauri()) {
+        set({ stopAfterCurrent: next });
+        return true;
+      }
+
+      // 乐观置位，失败再回滚；成功时以后端快照里的 stop_after_current 为真值。
+      set({ stopAfterCurrent: next });
+      try {
+        const snap = await setStopAfterCurrentService(next);
+        get().applySnapshot(snap);
+        return true;
+      } catch {
+        set({ stopAfterCurrent: previous });
+        return false;
+      }
+    },
+
+    seekBy: async (deltaSec) => {
+      const state = get();
+      if (state.currentTrack.id <= 0) return;
+      const delta = Number.isFinite(deltaSec) ? deltaSec : 0;
+      const now = Date.now();
+      const rawPosition = interpolatePositionMs(
+        {
+          playing: state.playing,
+          positionMs: state.positionMs,
+          hostTimestampMs: state.hostTimestampMs,
+          durationMs: state.durationMs,
+          playbackRate: state.playbackRate,
+          loading: state.loading,
+        },
+        now
+      );
+      const hasDuration = Number.isFinite(state.durationMs) && state.durationMs > 0;
+      // 时长未知时不猜目标（clampSeekTarget 会归 0），交给后端算真实进度。
+      if (hasDuration) {
+        const target = clampSeekTarget(rawPosition, state.durationMs, delta);
+        set({ positionMs: target, hostTimestampMs: now });
+        if (!state.mpvLoaded && isTauri()) {
+          webAudioFallback.seekMs(target);
+        }
+      }
+      if (!isTauri()) return;
+      try {
+        const snap = await seekByService(delta);
+        get().applySnapshot(snap);
+      } catch {
+        // 瞬时 IPC 失败：保留本地乐观进度
+      }
+    },
+
+    setLyricOffset: (offsetMs) => {
+      // saveLyricOffset 内部已 clamp；localStorage 写失败不影响内存值。
+      const value = saveLyricOffset(offsetMs);
+      set({ lyricOffsetMs: value });
+      if (isTauri()) {
+        // 后端同步是可选的：失败只影响 SMTC / LumenBar 侧的歌词相位，不影响本地值。
+        void setLyricOffsetService(value).catch(() => {});
+      }
+    },
+
+    nudgeLyricOffset: (step) => {
+      get().setLyricOffset(stepLyricOffset(get().lyricOffsetMs, step));
+    },
+
+    resetLyricOffset: () => {
+      get().setLyricOffset(0);
     },
 
     playHeart: async (tracks, currentTrackId, sourceNote) => {

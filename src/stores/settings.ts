@@ -9,13 +9,16 @@ import {
   type AudioDeviceInfo,
   type AudioDeviceListSnapshot,
   type EqConfig,
+  type FadeConfig,
   type HotkeySettings,
 } from "../lib/models";
 import { parseEqualizerApoPreset, sanitizeEqConfig } from "../lib/eq";
 import {
   applyAppearanceToDocument,
+  clampFadeMs,
   effectiveTheme,
   effectiveTimeOfDay,
+  extractFadeConfig,
   extractSpectrumParams,
   normalizeAudioDeviceId,
   sanitizeSettings,
@@ -96,6 +99,17 @@ interface SettingsState extends AppSettings {
   updateEq: (next: EqConfig, opts?: { immediate?: boolean }) => void;
   importEqApoFile: () => Promise<void>;
   importEqApoText: (raw: string, name?: string) => Promise<boolean>;
+  setFadeConfig: (
+    patch: Partial<
+      Pick<
+        AppSettings,
+        | "fade_play_pause_enabled"
+        | "fade_play_pause_ms"
+        | "fade_track_switch_enabled"
+        | "fade_track_switch_ms"
+      >
+    >
+  ) => Promise<void>;
 }
 
 function settingsPayload(state: SettingsState): AppSettings {
@@ -122,6 +136,10 @@ function settingsPayload(state: SettingsState): AppSettings {
     playback_speed: state.playback_speed,
     keep_speed_on_track_change: state.keep_speed_on_track_change,
     continuous_play: state.continuous_play,
+    fade_play_pause_enabled: state.fade_play_pause_enabled,
+    fade_play_pause_ms: state.fade_play_pause_ms,
+    fade_track_switch_enabled: state.fade_track_switch_enabled,
+    fade_track_switch_ms: state.fade_track_switch_ms,
     lyric_phonetic_mode: state.lyric_phonetic_mode,
     download_dir: state.download_dir,
     hotkeys: { ...state.hotkeys },
@@ -457,6 +475,45 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
           eqPushTimer = null;
           void push();
         }, 90);
+      }
+    },
+
+    setFadeConfig: async (patch) => {
+      const prev = get();
+      const next = sanitizeSettings({ ...settingsPayload(prev), ...patch });
+      set({ ...next, error: null });
+      if (!isTauri()) {
+        set({ savedAt: Date.now() });
+        return;
+      }
+      const epoch = settingsEpoch;
+      const fade = extractFadeConfig(next);
+      try {
+        const applied = await invoke<FadeConfig>("set_fade_config", {
+          playPauseEnabled: fade.play_pause_enabled,
+          playPauseMs: fade.play_pause_ms,
+          trackSwitchEnabled: fade.track_switch_enabled,
+          trackSwitchMs: fade.track_switch_ms,
+        });
+        if (epoch !== settingsEpoch) return;
+        if (applied && typeof applied === "object") {
+          set({
+            fade_play_pause_enabled: Boolean(applied.play_pause_enabled),
+            fade_play_pause_ms: clampFadeMs(applied.play_pause_ms, fade.play_pause_ms),
+            fade_track_switch_enabled: Boolean(applied.track_switch_enabled),
+            fade_track_switch_ms: clampFadeMs(applied.track_switch_ms, fade.track_switch_ms),
+            savedAt: Date.now(),
+          });
+        }
+      } catch (err) {
+        if (epoch !== settingsEpoch) return;
+        const message =
+          typeof err === "string"
+            ? err
+            : err instanceof Error
+              ? err.message
+              : "应用淡入淡出配置失败";
+        set({ error: message });
       }
     },
 

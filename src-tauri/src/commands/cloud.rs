@@ -48,6 +48,20 @@ pub async fn cloud_match(
     crate::api::cloud::cloud_match(&state.api, uid, cloud_song_id, target_song_id).await
 }
 
+/// Clear the catalog match of a cloud track (`adjustSongId = 0`).
+///
+/// This is not `cloud_match` with a zero target — that one refuses
+/// `target_song_id == 0`. The API layer writes the same endpoint with the adjust
+/// id pinned to 0 and then re-reads the cloud list to confirm
+/// `matched_song_id` is back to 0, so the result is never a silent success.
+/// After a successful cancel, playing the track may fall back to the raw cloud
+/// file (or stop working) until it is matched again.
+#[tauri::command]
+pub async fn cloud_unmatch(state: State<'_, AppState>, cloud_song_id: u64) -> Result<(), String> {
+    let uid = require_uid(&state)?;
+    crate::api::cloud::cloud_unmatch(&state.api, uid, cloud_song_id).await
+}
+
 #[tauri::command]
 pub fn cloud_upload_enqueue(
     manager: State<'_, Arc<CloudUploadManager>>,

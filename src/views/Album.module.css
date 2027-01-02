@@ -269,6 +269,12 @@
   background: var(--accent-soft);
 }
 
+.ghostBtn[data-active="true"] {
+  color: var(--accent);
+  border-color: var(--gold-border);
+  background: var(--accent-soft);
+}
+
 .ghostBtn:disabled {
   opacity: 0.55;
   cursor: default;
@@ -300,7 +306,7 @@
 .listHead,
 .row {
   display: grid;
-  grid-template-columns: 30px minmax(0, 1fr) 74px 42px 24px 26px;
+  grid-template-columns: 30px minmax(0, 1fr) 74px 42px 106px;
   column-gap: 8px;
   align-items: center;
 }
@@ -448,6 +454,41 @@
   font-size: 11px;
   color: var(--text-muted);
   text-align: right;
+}
+
+.rowOps {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px;
+}
+
+.opBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: color 130ms ease, background 130ms ease, border-color 130ms ease;
+}
+
+.opBtn:hover:not(:disabled) {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--gold-border);
+}
+
+.opBtn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
 }
 
 .dlBtn,

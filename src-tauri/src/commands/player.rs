@@ -647,6 +647,93 @@ pub fn player_seek(
     save_player_memory(&app, &engine);
     snap
 }
+
+/// Insert tracks right after the currently playing one ("下一首播放").
+/// Deduplicates by track ID and never interrupts playback.
+#[tauri::command]
+pub fn player_insert_next(
+    app: AppHandle,
+    engine: State<'_, Arc<PlayerEngine>>,
+    tracks: Vec<Track>,
+) -> PlayerQueueSnapshot {
+    let (queue_snap, inserted) = engine.play_next(tracks);
+    if inserted > 0 {
+        save_player_memory(&app, &engine);
+    }
+    queue_snap
+}
+
+/// Remove a single track from the active queue.
+#[tauri::command]
+pub fn player_remove_from_queue(
+    app: AppHandle,
+    engine: State<'_, Arc<PlayerEngine>>,
+    track_id: u64,
+) -> PlayerQueueSnapshot {
+    let queue_snap = engine.remove_from_queue(track_id);
+    save_player_memory(&app, &engine);
+    queue_snap
+}
+
+/// Drop every track from the active queue.
+#[tauri::command]
+pub fn player_clear_queue(
+    app: AppHandle,
+    engine: State<'_, Arc<PlayerEngine>>,
+) -> PlayerQueueSnapshot {
+    let queue_snap = engine.clear_queue();
+    save_player_memory(&app, &engine);
+    queue_snap
+}
+
+/// Arm / disarm "stop after the current track" (one-shot, engine-reset on natural finish).
+#[tauri::command]
+pub fn player_set_stop_after_current(
+    app: AppHandle,
+    engine: State<'_, Arc<PlayerEngine>>,
+    on: bool,
+) -> PlayerSnapshot {
+    let snap = engine.set_stop_after_current(on);
+    emit_player_state(&app, &snap);
+    save_player_memory(&app, &engine);
+    snap
+}
+
+/// Relative seek (fast-forward / rewind), clamped to the track bounds.
+#[tauri::command]
+pub fn player_seek_by(
+    app: AppHandle,
+    engine: State<'_, Arc<PlayerEngine>>,
+    state: State<'_, AppState>,
+    delta_sec: f64,
+) -> PlayerSnapshot {
+    // A manual seek supersedes any pending resume target / in-flight resolve.
+    state.cancel_pending_resolve();
+    let snap = engine.seek_by(delta_sec);
+    if let Some(smtc) = app.try_state::<Arc<crate::system::smtc::HiddenSmtcHost>>() {
+        smtc.sync_timeline(crate::system::smtc::SmtcTimeline {
+            position_ms: snap.position_ms,
+            duration_ms: snap.duration_ms,
+            playing: snap.playing && snap.current_track.is_some(),
+        });
+    }
+    sync_lumen_feed(&app, &snap);
+    save_player_memory(&app, &engine);
+    snap
+}
+
+/// Set the global lyric offset (±10s, runtime-only; the frontend persists its own copy).
+/// Returns the clamped value that was actually stored.
+#[tauri::command]
+pub fn player_set_lyric_offset(state: State<'_, AppState>, offset_ms: i64) -> i64 {
+    state.set_lyric_offset_ms(offset_ms)
+}
+
+#[tauri::command]
+pub fn player_get_lyric_offset(state: State<'_, AppState>) -> i64 {
+    state.lyric_offset_ms()
+}
+
 #[cfg(test)]
 mod volume_gate_tests {
     use super::*;

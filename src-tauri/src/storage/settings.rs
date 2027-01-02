@@ -45,6 +45,10 @@ pub const SETTING_KEYS: &[&str] = &[
     "spectrum_gain",
     "spectrum_smooth3tap",
     "fps_cap_30",
+    "fade_play_pause_enabled",
+    "fade_play_pause_ms",
+    "fade_track_switch_enabled",
+    "fade_track_switch_ms",
 ];
 
 /// Schema marker for `sidebar_modules`:
@@ -151,6 +155,19 @@ pub fn settings_to_kv(settings: &AppSettings) -> Vec<(String, String)> {
             Value::from(settings.spectrum_smooth3tap),
         ),
         ("fps_cap_30", Value::from(settings.fps_cap_30)),
+        (
+            "fade_play_pause_enabled",
+            Value::from(settings.fade_play_pause_enabled),
+        ),
+        ("fade_play_pause_ms", Value::from(settings.fade_play_pause_ms)),
+        (
+            "fade_track_switch_enabled",
+            Value::from(settings.fade_track_switch_enabled),
+        ),
+        (
+            "fade_track_switch_ms",
+            Value::from(settings.fade_track_switch_ms),
+        ),
     ];
     pairs
         .into_iter()
@@ -340,6 +357,30 @@ pub fn apply_settings_kv(base: &mut AppSettings, rows: &[(String, String)]) {
                     base.fps_cap_30 = b;
                 }
             }
+            "fade_play_pause_enabled" => {
+                if let Some(b) = value.as_bool() {
+                    base.fade_play_pause_enabled = b;
+                }
+            }
+            "fade_play_pause_ms" => {
+                if let Some(n) = value.as_u64() {
+                    base.fade_play_pause_ms = crate::audio::fade::clamp_fade_ms(
+                        n.min(u32::MAX as u64) as u32,
+                    );
+                }
+            }
+            "fade_track_switch_enabled" => {
+                if let Some(b) = value.as_bool() {
+                    base.fade_track_switch_enabled = b;
+                }
+            }
+            "fade_track_switch_ms" => {
+                if let Some(n) = value.as_u64() {
+                    base.fade_track_switch_ms = crate::audio::fade::clamp_fade_ms(
+                        n.min(u32::MAX as u64) as u32,
+                    );
+                }
+            }
             _ => {}
         }
     }
@@ -486,6 +527,10 @@ mod tests {
             spectrum_gain: 1.6,
             spectrum_smooth3tap: true,
             fps_cap_30: true,
+            fade_play_pause_enabled: false,
+            fade_play_pause_ms: 120,
+            fade_track_switch_enabled: true,
+            fade_track_switch_ms: 650,
         };
 
         let db = Db::open_in_memory().unwrap();
@@ -535,6 +580,10 @@ mod tests {
         assert!((loaded.spectrum_gain - 1.6).abs() < 1e-9);
         assert!(loaded.spectrum_smooth3tap);
         assert!(loaded.fps_cap_30);
+        assert!(!loaded.fade_play_pause_enabled);
+        assert_eq!(loaded.fade_play_pause_ms, 120);
+        assert!(loaded.fade_track_switch_enabled);
+        assert_eq!(loaded.fade_track_switch_ms, 650);
     }
 
     #[test]

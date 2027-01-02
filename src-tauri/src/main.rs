@@ -23,14 +23,14 @@ use audio::engine::{EngineEvents, PlayerEngine};
 use audio::spectrum::AudioSpectrumHost;
 use commands::auth::{auth_logout, auth_profile, auth_qr_check, auth_qr_create};
 use commands::cloud::{
-    cloud_delete, cloud_list, cloud_match, cloud_pick_audio_files, cloud_upload_cancel,
-    cloud_upload_enqueue, cloud_upload_list, cloud_upload_retry,
+    cloud_delete, cloud_list, cloud_match, cloud_pick_audio_files, cloud_unmatch,
+    cloud_upload_cancel, cloud_upload_enqueue, cloud_upload_list, cloud_upload_retry,
 };
 use commands::comment::{comment_floor, comment_list};
 use commands::discover::{
     artist_albums, artist_detail, artist_songs, artist_sublist, artist_top_songs, daily_dislike,
-    get_album_detail, intelligence_list, search_cloud, search_hot, search_suggest, toggle_follow,
-    user_follows,
+    daily_recommend_resource, get_album_detail, intelligence_list, search_cloud, search_hot,
+    search_suggest, simi_songs, toggle_follow, toplist_detail, toplists, user_follows,
 };
 use commands::downloads::{
     download_cancel, download_enqueue, download_list, download_remove, download_remove_many,
@@ -47,14 +47,21 @@ use commands::library::{
 };
 use commands::player::{
     get_audio_signal_path, get_player_queue, get_player_snapshot, player_append_to_queue,
-    player_get_sleep_timer, player_next_track, player_play_heart, player_play_tracks,
-    player_prev_track, player_seek, player_select_track, player_set_active_queue, player_set_mode,
-    player_set_quality, player_set_sleep_timer, player_set_speed, player_set_volume,
+    player_clear_queue, player_get_lyric_offset, player_get_sleep_timer, player_insert_next,
+    player_next_track, player_play_heart, player_play_tracks, player_prev_track,
+    player_remove_from_queue, player_seek, player_seek_by, player_select_track,
+    player_set_active_queue, player_set_lyric_offset, player_set_mode, player_set_quality,
+    player_set_sleep_timer, player_set_speed, player_set_stop_after_current, player_set_volume,
     player_toggle_play,
 };
+use commands::playlist::{
+    album_sub, album_sublist, playlist_create, playlist_delete, playlist_list_created,
+    playlist_subscribe, playlist_tracks_add, playlist_tracks_del, playlist_update,
+};
 use commands::settings::{
-    apply_audio_diagnostic_fix, export_audio_diagnostics_file, get_audio_diagnostics, get_settings,
-    import_eq_apo_file, import_eq_apo_text, list_audio_devices, reset_settings, save_settings,
+    apply_audio_diagnostic_fix, export_audio_diagnostics_file, get_audio_diagnostics,
+    get_fade_config, get_settings, import_eq_apo_file, import_eq_apo_text, list_audio_devices,
+    reset_settings, save_settings, set_fade_config,
     get_hotkey_status,
     set_audio_device, set_eq_config, set_spectrum_params, set_spectrum_visible,
     validate_hotkey_input, validate_hotkeys,
@@ -274,6 +281,12 @@ fn handle_smtc_button(app: &AppHandle, button: SmtcButton) {
             crate::commands::player::save_player_memory(app, &engine);
         }
         SmtcButton::Seek(pos_ms) => {
+            // SMTC 会把请求位置钳到「最后一次发布的时长」内。首帧 sync_timeline 之前
+            // 时长未知（上限 0），任何 seek 都会被钳成 0，直接忽略，避免把正在播放的
+            // 曲目打回开头。
+            if pos_ms == 0 && engine.snapshot().duration_ms == 0 {
+                return;
+            }
             if let Some(state) = app.try_state::<AppState>() {
                 state.cancel_pending_resolve();
             }
@@ -608,10 +621,16 @@ fn main() {
                             || snap.playing != last_meta_playing;
                         let need_lyric = meta_trigger || snap.playing;
                         let lyric_line = if need_lyric {
+                            // 歌词行匹配用「播放位置 + 全局歌词偏移」，真实播放进度与
+                            // 进度条不受影响（§5.4：偏移只作用于时间轴消费点）。
                             match snap.current_track.as_ref() {
                                 Some(t) if t.id > 0 => tick_app
                                     .try_state::<AppState>()
-                                    .and_then(|st| st.active_lyric_line(t.id, snap.position_ms)),
+                                    .and_then(|st| {
+                                        let offset = st.lyric_offset_ms();
+                                        let lyric_pos = snap.position_ms.saturating_add_signed(offset);
+                                        st.active_lyric_line(t.id, lyric_pos)
+                                    }),
                                 _ => None,
                             }
                         } else {
@@ -752,6 +771,8 @@ fn main() {
             get_settings,
             save_settings,
             reset_settings,
+            get_fade_config,
+            set_fade_config,
             set_spectrum_visible,
             set_spectrum_params,
             get_hotkey_status,
@@ -783,6 +804,27 @@ fn main() {
             player_set_sleep_timer,
             player_set_volume,
             player_seek,
+            player_seek_by,
+            player_insert_next,
+            player_remove_from_queue,
+            player_clear_queue,
+            player_set_stop_after_current,
+            player_set_lyric_offset,
+            player_get_lyric_offset,
+            playlist_create,
+            playlist_list_created,
+            playlist_update,
+            playlist_delete,
+            playlist_tracks_add,
+            playlist_tracks_del,
+            playlist_subscribe,
+            album_sub,
+            album_sublist,
+            daily_recommend_resource,
+            toplists,
+            toplist_detail,
+            simi_songs,
+            cloud_unmatch,
         ])
         .build(tauri::generate_context!())
         .expect("error while building FurinaNCM");

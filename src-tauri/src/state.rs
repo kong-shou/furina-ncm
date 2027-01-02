@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::api::client::ApiClient;
@@ -53,7 +53,13 @@ pub struct AppState {
     pub applied_settings: Mutex<Option<crate::api::models::AppSettings>>,
     /// Throttle gate for volume persistence triggered by the slider IPC.
     pub volume_save_gate: Mutex<crate::commands::player::VolumeSaveGate>,
+    /// Global lyric timing offset in milliseconds (positive = show lyrics later).
+    /// Runtime-only: the frontend owns persistence, so this never touches `settings.json`.
+    pub lyric_offset_ms: AtomicI64,
 }
+
+/// Hard bound for the global lyric offset (±10s).
+pub const LYRIC_OFFSET_LIMIT_MS: i64 = 10_000;
 
 impl AppState {
     /// Build shared app state using a caller-provided singleton `CoverCache`
@@ -85,7 +91,19 @@ impl AppState {
             lyric_inflight: Mutex::new(HashMap::new()),
             applied_settings: Mutex::new(None),
             volume_save_gate: Mutex::new(crate::commands::player::VolumeSaveGate::default()),
+            lyric_offset_ms: AtomicI64::new(0),
         })
+    }
+
+    /// Clamp and store the global lyric offset; returns the value actually stored.
+    pub fn set_lyric_offset_ms(&self, offset_ms: i64) -> i64 {
+        let clamped = offset_ms.clamp(-LYRIC_OFFSET_LIMIT_MS, LYRIC_OFFSET_LIMIT_MS);
+        self.lyric_offset_ms.store(clamped, Ordering::SeqCst);
+        clamped
+    }
+
+    pub fn lyric_offset_ms(&self) -> i64 {
+        self.lyric_offset_ms.load(Ordering::SeqCst)
     }
 
     pub fn set_active_lyric(&self, track_id: u64, data: LyricData) -> (u64, Arc<LyricData>) {
@@ -289,6 +307,7 @@ mod tests {
             lyric_inflight: Mutex::new(HashMap::new()),
             applied_settings: Mutex::new(None),
             volume_save_gate: Mutex::new(crate::commands::player::VolumeSaveGate::default()),
+            lyric_offset_ms: AtomicI64::new(0),
         };
         (state, dir)
     }
@@ -401,6 +420,23 @@ mod tests {
                 path: file.to_string_lossy().into_owned()
             })
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lyric_offset_is_clamped_and_never_persisted_into_settings() {
+        let (state, dir) = temp_state("lyric-offset");
+        assert_eq!(state.lyric_offset_ms(), 0);
+        assert_eq!(state.set_lyric_offset_ms(2_500), 2_500);
+        assert_eq!(state.lyric_offset_ms(), 2_500);
+        // Both directions clamp at ±10s and report the stored value.
+        assert_eq!(state.set_lyric_offset_ms(-99_999), -LYRIC_OFFSET_LIMIT_MS);
+        assert_eq!(state.lyric_offset_ms(), -LYRIC_OFFSET_LIMIT_MS);
+        assert_eq!(state.set_lyric_offset_ms(99_999), LYRIC_OFFSET_LIMIT_MS);
+        assert_eq!(state.lyric_offset_ms(), LYRIC_OFFSET_LIMIT_MS);
+        // Runtime-only: the settings row is untouched, so a fresh load sees defaults.
+        let settings = state.try_settings().unwrap();
+        assert_eq!(settings, crate::api::models::AppSettings::default());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

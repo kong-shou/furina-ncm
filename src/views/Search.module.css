@@ -431,7 +431,7 @@
 .songHead,
 .songRow {
   display: grid;
-  grid-template-columns: 24px minmax(0, 1fr) 96px 68px 36px 20px 22px;
+  grid-template-columns: 24px minmax(0, 1fr) 96px 68px 36px 20px 22px 22px;
   column-gap: 6px;
   align-items: center;
 }
@@ -591,6 +591,30 @@
 
 .iconBtn:active {
   transform: translateY(1px) scale(0.88);
+}
+
+.moreBtn {
+  justify-self: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 130ms ease, background 130ms ease, border-color 130ms ease;
+}
+
+.moreBtn:hover {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--gold-border);
 }
 
 .heartBtn {

@@ -28,6 +28,8 @@ import {
 } from "../lib/models";
 import {
   ACCENT_PRESETS,
+  FADE_MS_MAX,
+  FADE_MS_MIN,
   HOTKEY_FIELDS,
   PLAYBACK_SPEED_PRESETS,
   formatPlaybackSpeed,
@@ -121,6 +123,16 @@ const PHONETIC_OPTIONS: { id: LyricPhoneticMode; label: string }[] = [
 ];
 
 const QUALITY_DISPLAY: QualityLevel[] = [...QUALITY_CYCLE].reverse();
+
+type SettingsCategory = "appearance" | "audio" | "lyrics" | "downloads" | "about";
+
+const CATEGORY_OPTIONS: { id: SettingsCategory; label: string }[] = [
+  { id: "appearance", label: "外观与动效" },
+  { id: "audio", label: "播放与音频" },
+  { id: "lyrics", label: "歌词与显示" },
+  { id: "downloads", label: "下载与快捷键" },
+  { id: "about", label: "关于与状态" },
+];
 
 function Switch({
   checked,
@@ -259,6 +271,7 @@ export function Settings() {
   const audioDevice = useSettingsStore((s) => s.audio_device);
   const audioDevices = useSettingsStore((s) => s.audioDevices);
   const activeAudioDevice = useSettingsStore((s) => s.activeAudioDevice);
+  const activeAudioDeviceLabel = useSettingsStore((s) => s.activeAudioDeviceLabel);
   const audioFallbackNotice = useSettingsStore((s) => s.audioFallbackNotice);
   const audioDevicesLoading = useSettingsStore((s) => s.audioDevicesLoading);
   const refreshAudioDevices = useSettingsStore((s) => s.refreshAudioDevices);
@@ -276,6 +289,11 @@ export function Settings() {
   const playbackSpeed = useSettingsStore((s) => s.playback_speed);
   const keepSpeedOnTrackChange = useSettingsStore((s) => s.keep_speed_on_track_change);
   const continuousPlay = useSettingsStore((s) => s.continuous_play);
+  const fadePlayPauseEnabled = useSettingsStore((s) => s.fade_play_pause_enabled);
+  const fadePlayPauseMs = useSettingsStore((s) => s.fade_play_pause_ms);
+  const fadeTrackSwitchEnabled = useSettingsStore((s) => s.fade_track_switch_enabled);
+  const fadeTrackSwitchMs = useSettingsStore((s) => s.fade_track_switch_ms);
+  const setFadeConfig = useSettingsStore((s) => s.setFadeConfig);
   const lyricPhoneticMode = useSettingsStore((s) => s.lyric_phonetic_mode);
   const livePlaybackRate = usePlayerStore((s) => s.playbackRate);
   const downloadDir = useSettingsStore((s) => s.download_dir);
@@ -291,6 +309,12 @@ export function Settings() {
   const [hotkeyDraft, setHotkeyDraft] = useState<HotkeySettings>(hotkeys);
   const [dirDraft, setDirDraft] = useState(downloadDir);
   const [diagOpen, setDiagOpen] = useState(false);
+  const [category, setCategory] = useState<SettingsCategory>("appearance");
+  const catTabsRef = useRef<HTMLDivElement | null>(null);
+  const catIndicator = useSlidingIndicator(catTabsRef, category, {
+    orientation: "horizontal",
+    deps: [CATEGORY_OPTIONS.length],
+  });
   const diagPresence = useAnimatedPresence(diagOpen, {
     exitMs: MOTION_DURATIONS.modalExitMs,
   });
@@ -426,8 +450,39 @@ export function Settings() {
         </div>
       </section>
 
+      <div className={styles.catTabsWrap}>
+        <div ref={catTabsRef} className={styles.catTabs} role="tablist" aria-label="设置分类">
+          <span
+            className={styles.catIndicator}
+            data-sliding-indicator="true"
+            data-ready={catIndicator.ready ? "true" : "false"}
+            style={catIndicator.style}
+            aria-hidden="true"
+          />
+          {CATEGORY_OPTIONS.map((opt) => {
+            const active = opt.id === category;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className={styles.catTab}
+                data-indicator-key={opt.id}
+                data-active={active ? "true" : "false"}
+                onClick={() => setCategory(opt.id)}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       <div className={styles.body}>
         <div className={styles.col}>
+          {category === "appearance" ? (
+            <div className={styles.catGroup}>
           <Section title="外观 · 主题与主色" note="切换即预览">
             <div className={styles.row}>
               <span className={styles.label}>
@@ -779,7 +834,11 @@ export function Settings() {
               />
             </div>
           </Section>
+            </div>
+          ) : null}
 
+          {category === "audio" ? (
+            <div className={`${styles.catGroup} ${styles.orderAudioSub}`}>
           <Section title="参数均衡器 · AutoEQ" note="10 段 / APO 耳机补偿">
             <EqEditor
               eq={eq}
@@ -791,10 +850,14 @@ export function Settings() {
               onImportApoText={importEqApoText}
             />
           </Section>
+            </div>
+          ) : null}
 
         </div>
 
         <div className={styles.col}>
+          {category === "audio" ? (
+            <div className={`${styles.catGroup} ${styles.orderAudioMain}`}>
           <Section title="音质与播放" note="WASAPI 独占 · 设备热切换">
             <div className={styles.qualityRow}>
               {QUALITY_DISPLAY.map((q) => {
@@ -991,19 +1054,109 @@ export function Settings() {
                   onChange={(v) => update({ continuous_play: v }, { skipRuntime: true })}
                 />
               </div>
-              <div className={styles.row}>
-                <span className={styles.label}>
-                  日语歌词注音
-                  <span className={styles.hint}>
-                    自动识别日文歌词并补充假名注音 / 罗马音，同时通过本机管道同步推送至 LumenBar
-                  </span>
+            </div>
+
+            <div className={styles.subDivider} />
+            <div className={styles.fadeBlock} data-setting="fade">
+              <div className={styles.fadeHead}>
+                <span className={styles.fadeTitle}>音频淡入淡出</span>
+                <span className={styles.fadeBadge}>
+                  即时生效 · {FADE_MS_MIN}–{FADE_MS_MAX} ms
                 </span>
-                <Seg
-                  label="日语歌词注音"
-                  value={lyricPhoneticMode}
-                  options={PHONETIC_OPTIONS}
-                  onChange={(v) => update({ lyric_phonetic_mode: v }, { skipRuntime: true })}
-                />
+              </div>
+
+              <div className={styles.fadeItem}>
+                <div className={styles.fadeItemHead}>
+                  <span className={styles.label}>
+                    播放 / 暂停淡变
+                    <span className={styles.hint}>
+                      播放与恢复时平滑淡入，暂停时平滑淡出（默认 250 ms）
+                    </span>
+                  </span>
+                  <Switch
+                    label="播放/暂停淡入淡出"
+                    checked={fadePlayPauseEnabled}
+                    onChange={(v) => void setFadeConfig({ fade_play_pause_enabled: v })}
+                  />
+                </div>
+                <div className={styles.fadeControlRow} data-disabled={!fadePlayPauseEnabled ? "true" : "false"}>
+                  <input
+                    type="range"
+                    className={styles.fadeRange}
+                    min={FADE_MS_MIN}
+                    max={FADE_MS_MAX}
+                    step={10}
+                    value={fadePlayPauseMs}
+                    disabled={!fadePlayPauseEnabled}
+                    aria-label="播放/暂停淡变时长"
+                    onChange={(event) =>
+                      void setFadeConfig({ fade_play_pause_ms: Number(event.target.value) })
+                    }
+                  />
+                  <input
+                    type="number"
+                    className={styles.fadeNumber}
+                    min={FADE_MS_MIN}
+                    max={FADE_MS_MAX}
+                    step={10}
+                    value={fadePlayPauseMs}
+                    disabled={!fadePlayPauseEnabled}
+                    aria-label="播放/暂停淡变时长（毫秒）"
+                    onChange={(event) => {
+                      const n = Number(event.target.value);
+                      if (Number.isFinite(n)) void setFadeConfig({ fade_play_pause_ms: n });
+                    }}
+                  />
+                  <span className={styles.fadeUnit}>ms</span>
+                </div>
+              </div>
+
+              <div className={styles.fadeDivider} />
+
+              <div className={styles.fadeItem}>
+                <div className={styles.fadeItemHead}>
+                  <span className={styles.label}>
+                    切歌淡变
+                    <span className={styles.hint}>
+                      切歌 / 上下一首 / 自然播完切换时旧曲淡出、新曲淡入（默认 400 ms）
+                    </span>
+                  </span>
+                  <Switch
+                    label="切歌淡入淡出"
+                    checked={fadeTrackSwitchEnabled}
+                    onChange={(v) => void setFadeConfig({ fade_track_switch_enabled: v })}
+                  />
+                </div>
+                <div className={styles.fadeControlRow} data-disabled={!fadeTrackSwitchEnabled ? "true" : "false"}>
+                  <input
+                    type="range"
+                    className={styles.fadeRange}
+                    min={FADE_MS_MIN}
+                    max={FADE_MS_MAX}
+                    step={10}
+                    value={fadeTrackSwitchMs}
+                    disabled={!fadeTrackSwitchEnabled}
+                    aria-label="切歌淡变时长"
+                    onChange={(event) =>
+                      void setFadeConfig({ fade_track_switch_ms: Number(event.target.value) })
+                    }
+                  />
+                  <input
+                    type="number"
+                    className={styles.fadeNumber}
+                    min={FADE_MS_MIN}
+                    max={FADE_MS_MAX}
+                    step={10}
+                    value={fadeTrackSwitchMs}
+                    disabled={!fadeTrackSwitchEnabled}
+                    aria-label="切歌淡变时长（毫秒）"
+                    onChange={(event) => {
+                      const n = Number(event.target.value);
+                      if (Number.isFinite(n)) void setFadeConfig({ fade_track_switch_ms: n });
+                    }}
+                  />
+                  <span className={styles.fadeUnit}>ms</span>
+                </div>
               </div>
             </div>
 
@@ -1022,6 +1175,27 @@ export function Settings() {
               >
                 打开排查向导
               </button>
+            </div>
+          </Section>
+            </div>
+          ) : null}
+
+          {category === "lyrics" ? (
+            <div className={`${styles.catGroup} ${styles.orderLyrics}`}>
+          <Section title="歌词 · 注音与显示" note="日语歌词注音">
+            <div className={styles.row}>
+              <span className={styles.label}>
+                日语歌词注音
+                <span className={styles.hint}>
+                  自动识别日文歌词并补充假名注音 / 罗马音，同时通过本机管道同步推送至 LumenBar
+                </span>
+              </span>
+              <Seg
+                label="日语歌词注音"
+                value={lyricPhoneticMode}
+                options={PHONETIC_OPTIONS}
+                onChange={(v) => update({ lyric_phonetic_mode: v }, { skipRuntime: true })}
+              />
             </div>
           </Section>
 
@@ -1051,7 +1225,11 @@ export function Settings() {
             </div>
             <p className={styles.smallNote}>关闭的模块会从左侧导航隐藏；若当前正在查看被隐藏的页面会自动返回可用模块。</p>
           </Section>
+            </div>
+          ) : null}
 
+          {category === "downloads" ? (
+            <div className={styles.catGroup}>
           <Section title="下载目录" note="离线缓存根目录">
             <div className={styles.dirRow}>
               <input
@@ -1138,6 +1316,76 @@ export function Settings() {
               </p>
             ) : null}
           </Section>
+            </div>
+          ) : null}
+
+          {category === "about" ? (
+            <div className={styles.catGroup}>
+          <Section title="关于 FurinaNCM" note="v0.1.6 · 音频与主题设置">
+            <div className={styles.aboutGrid}>
+              <div className={styles.aboutItem}>
+                <span className={styles.aboutLabel}>运行模式</span>
+                <span className={styles.aboutValue}>
+                  {demoMode ? "演示模式（会话内生效）" : "桌面端 · SQLite settings 持久化"}
+                </span>
+              </div>
+              <div className={styles.aboutItem}>
+                <span className={styles.aboutLabel}>保存状态</span>
+                <span className={styles.aboutValue}>
+                  {storeError ? `未保存：${storeError}` : savedLabel}
+                </span>
+              </div>
+              <div className={styles.aboutItem}>
+                <span className={styles.aboutLabel}>全局快捷键</span>
+                <span className={styles.aboutValue}>
+                  {hotkeys.enabled
+                    ? hotkeyStatus
+                      ? hotkeyStatus.conflicts.length > 0
+                        ? `${hotkeyStatus.registered}/${hotkeyStatus.requested} 组生效 · 有冲突`
+                        : `${hotkeyStatus.registered} 组已生效`
+                      : "已启用"
+                    : "已关闭"}
+                </span>
+              </div>
+              <div className={styles.aboutItem}>
+                <span className={styles.aboutLabel}>音频输出设备</span>
+                <span className={styles.aboutValue}>{activeAudioDeviceLabel}</span>
+              </div>
+              <div className={styles.aboutItem}>
+                <span className={styles.aboutLabel}>当前音质档位</span>
+                <span className={styles.aboutValue}>{QUALITY_LABEL[quality]}</span>
+              </div>
+              <div className={styles.aboutItem}>
+                <span className={styles.aboutLabel}>ReplayGain / 均衡器</span>
+                <span className={styles.aboutValue}>
+                  {REPLAYGAIN_OPTIONS.find((o) => o.id === replaygainMode)?.label ?? "关闭"}
+                  {" · "}
+                  {eq.enabled ? eq.preset_name || "已启用" : "均衡器关闭"}
+                </span>
+              </div>
+            </div>
+            <div className={styles.subDivider} />
+            <div className={styles.row}>
+              <span className={styles.label}>
+                音频诊断与故障排查
+                <span className={styles.hint}>
+                  检查静音、WASAPI 独占冲突、设备状态与 libmpv，支持脱敏导出
+                </span>
+              </span>
+              <button
+                type="button"
+                className={styles.miniGhost}
+                onClick={() => setDiagOpen(true)}
+              >
+                打开排查向导
+              </button>
+            </div>
+            <p className={styles.smallNote}>
+              设置修改后自动保存到本地；点击底栏「保存设置」可立即落盘并应用。音频淡入淡出与歌单管理接口详见 IPC_CONTRACT_016。
+            </p>
+          </Section>
+            </div>
+          ) : null}
         </div>
       </div>
 

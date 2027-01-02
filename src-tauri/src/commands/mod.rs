@@ -5,4 +5,5 @@ pub mod discover;
 pub mod downloads;
 pub mod library;
 pub mod player;
+pub mod playlist;
 pub mod settings;

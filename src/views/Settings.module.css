@@ -58,15 +58,87 @@
   white-space: nowrap;
 }
 
+.catTabsWrap {
+  flex-shrink: 0;
+  display: flex;
+  justify-content: center;
+  padding: 2px 4px 4px;
+}
+
+.catTabs {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--shadow-subtle);
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.catIndicator {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  pointer-events: none;
+  z-index: 1;
+  will-change: transform;
+}
+
+.catIndicator[data-ready="true"] {
+  transition:
+    transform var(--dur-indicator) var(--ease-water-spring),
+    width var(--dur-indicator) var(--ease-water-glide),
+    opacity var(--dur-micro) ease;
+}
+
+.catTab {
+  position: relative;
+  z-index: 2;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  padding: 7px 16px;
+  border-radius: var(--radius-pill);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color var(--dur-micro) ease,
+    transform var(--dur-instant) var(--ease-water-flow);
+}
+
+.catTab:hover:not([data-active="true"]) {
+  color: var(--text-primary);
+}
+
+.catTab:active {
+  transform: scale(var(--motion-press, 0.97));
+}
+
+.catTab[data-active="true"] {
+  color: var(--pill-active-fg);
+  font-weight: 700;
+}
+
 .body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  display: grid;
-  grid-template-columns: minmax(0, 1.06fr) minmax(0, 1fr);
-  gap: 9px;
-  align-items: start;
-  padding-right: 3px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 14px;
+  padding: 4px 6px 16px;
+  overscroll-behavior: contain;
 }
 
 .body::-webkit-scrollbar {
@@ -80,17 +152,36 @@
 
 .col {
   min-width: 0;
+  display: contents;
+}
+
+.catGroup {
+  width: 100%;
+  max-width: 900px;
+  margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 14px;
+}
+
+.orderAudioMain {
+  order: 1;
+}
+
+.orderAudioSub {
+  order: 2;
+}
+
+.orderLyrics {
+  order: 1;
 }
 
 .card {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  padding: 10px 12px 9px;
+  gap: 2px;
+  padding: 16px 20px 14px;
   border-radius: var(--radius-lg);
   background: var(--bg-surface);
   border: none;
@@ -112,19 +203,22 @@
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 8px;
-  padding-bottom: 3px;
+  gap: 10px;
+  padding-bottom: 10px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border-subtle) 70%, transparent);
 }
 
 .cardTitle {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 15px;
   font-weight: 700;
   color: var(--text-primary);
+  letter-spacing: 0.2px;
 }
 
 .cardNote {
-  font-size: 9.5px;
+  font-size: 11px;
   color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -137,9 +231,9 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  min-height: 29px;
-  padding: 2px 0;
+  gap: 18px;
+  min-height: 44px;
+  padding: 7px 0;
 }
 
 .row + .row {
@@ -163,25 +257,26 @@
 .label {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 3px;
   min-width: 0;
-  font-size: 11.5px;
-  font-weight: 500;
+  font-size: 13px;
+  font-weight: 600;
   color: var(--text-primary);
-  line-height: 1.35;
+  line-height: 1.4;
 }
 
 .hint {
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 400;
   color: var(--text-muted);
-  line-height: 1.35;
+  line-height: 1.45;
 }
 
 .value {
-  margin-left: 3px;
+  margin-left: 6px;
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12px;
+  font-weight: 500;
   color: var(--text-secondary);
 }
 
@@ -223,10 +318,11 @@
   border: none;
   background: transparent;
   color: var(--text-secondary);
-  padding: 2px 7px;
+  padding: 5px 11px;
   border-radius: var(--radius-pill);
-  font-size: 10.5px;
-  line-height: 1.45;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.4;
   white-space: nowrap;
   cursor: pointer;
   transition:
@@ -250,8 +346,8 @@
 .switch {
   position: relative;
   flex-shrink: 0;
-  width: 34px;
-  height: 18px;
+  width: 40px;
+  height: 22px;
   padding: 0;
   border-radius: var(--radius-pill);
   border: 1px solid var(--border-subtle);
@@ -263,9 +359,9 @@
 .switchKnob {
   position: absolute;
   top: 50%;
-  left: 2px;
-  width: 12px;
-  height: 12px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
   border-radius: 50%;
   background: var(--text-muted);
   transform: translate3d(0, -50%, 0);
@@ -285,11 +381,11 @@
 
 .switch[data-on="true"] .switchKnob {
   background: #ffffff;
-  transform: translate3d(16px, -50%, 0);
+  transform: translate3d(18px, -50%, 0);
 }
 
 .switch[data-on="true"]:active .switchKnob {
-  transform: translate3d(14px, -50%, 0) scaleX(1.16);
+  transform: translate3d(16px, -50%, 0) scaleX(1.16);
 }
 
 /* ---------- 主色 ---------- */
@@ -347,12 +443,13 @@
 
 .miniGhost {
   flex-shrink: 0;
-  padding: 2px 8px;
+  padding: 5px 12px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--border-subtle);
   background: var(--pill-bg);
   color: var(--text-secondary);
-  font-size: 10px;
+  font-family: inherit;
+  font-size: 11.5px;
   white-space: nowrap;
   cursor: pointer;
   transition:
@@ -376,7 +473,7 @@
 }
 
 .range {
-  width: 128px;
+  width: 170px;
   flex-shrink: 0;
   accent-color: var(--accent);
   cursor: pointer;
@@ -961,5 +1058,160 @@
 @media (max-width: 960px) {
   .spectrumGrid {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+/* ---------- 音频淡入淡出设置区 ---------- */
+
+.fadeBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 6px 0 4px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-row-glass);
+  border: 1px solid var(--border-subtle);
+}
+
+.fadeHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.fadeTitle {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+  letter-spacing: 0.2px;
+}
+
+.fadeBadge {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-panel-glass);
+  white-space: nowrap;
+}
+
+.fadeItem {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fadeItemHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.fadeControlRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-left: 2px;
+  transition: opacity var(--dur-micro) ease;
+}
+
+.fadeControlRow[data-disabled="true"] {
+  opacity: 0.45;
+}
+
+.fadeRange {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.fadeRange:disabled {
+  cursor: default;
+}
+
+.fadeNumber {
+  width: 76px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-panel-glass);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-align: right;
+  outline: none;
+  user-select: text;
+  transition: border-color var(--dur-micro) ease;
+}
+
+.fadeNumber:focus {
+  border-color: var(--accent);
+}
+
+.fadeNumber:disabled {
+  opacity: 0.6;
+}
+
+.fadeUnit {
+  font-size: 11px;
+  color: var(--text-muted);
+  width: 20px;
+}
+
+.fadeDivider {
+  height: 1px;
+  background: color-mix(in srgb, var(--border-subtle) 65%, transparent);
+}
+
+/* ---------- 关于与状态 ---------- */
+
+.aboutGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 10px 18px;
+  padding: 4px 0 2px;
+}
+
+.aboutItem {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-row-glass);
+  border: 1px solid color-mix(in srgb, var(--border-subtle) 75%, transparent);
+  min-width: 0;
+}
+
+.aboutLabel {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.aboutValue {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 720px) {
+  .card {
+    padding: 14px 14px 12px;
+  }
+
+  .row {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  .fadeItemHead {
+    flex-wrap: wrap;
   }
 }

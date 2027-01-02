@@ -14,6 +14,7 @@
 //!   Play / Pause / Next / Previous / Stop hardware & flyout media buttons.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -105,6 +106,27 @@ pub enum SmtcButton {
     Previous,
     Stop,
     Seek(u64),
+}
+
+/// SMTC / WinRT duration ticks are 100ns units, i.e. 10_000 ticks per millisecond.
+const TICKS_PER_MS: i64 = 10_000;
+
+/// Convert an SMTC-requested position (100ns ticks) into milliseconds.
+/// Negative requests should never happen; they collapse to `0` instead of wrapping.
+pub fn seek_ticks_to_ms(ticks: i64) -> u64 {
+    (ticks.max(0) / TICKS_PER_MS) as u64
+}
+
+/// Clamp a seek target into `0..=max_ms` (max_ms 0 = unknown duration pins to 0) so an
+/// out-of-range request from the OS flyout can never reach the engine.
+pub fn clamp_seek_position_ms(requested_ms: u64, max_ms: u64) -> u64 {
+    requested_ms.min(max_ms)
+}
+
+/// Map a `PlaybackPositionChangeRequested` tick value into the engine-facing button event,
+/// with the seek target already clamped against the last published timeline length.
+pub fn map_seek_request(ticks: i64, max_ms: u64) -> SmtcButton {
+    SmtcButton::Seek(clamp_seek_position_ms(seek_ticks_to_ms(ticks), max_ms))
 }
 
 /// Deduplicates repeated metadata pushes so the host thread only applies changes.
@@ -208,7 +230,6 @@ mod imp {
     };
 
     const WM_SMTC_SYNC: u32 = WM_APP + 1;
-    const TICKS_PER_MS: i64 = 10_000;
 
     thread_local! {
         static RUNTIME: RefCell<Option<SmtcRuntime>> = const { RefCell::new(None) };
@@ -219,6 +240,9 @@ mod imp {
         tracker: SmtcTracker,
         last_thumb_key: Option<String>,
         cached_thumb: Option<RandomAccessStreamReference>,
+        /// Longest seekable position from the last published timeline; seek requests from
+        /// the OS flyout are clamped to it.
+        max_seek_ms: Arc<AtomicU64>,
     }
 
     fn build_thumbnail(
@@ -265,6 +289,7 @@ mod imp {
         unsafe fn attach(
             hwnd: HWND,
             on_button: Arc<dyn Fn(SmtcButton) + Send + Sync>,
+            max_seek_ms: Arc<AtomicU64>,
         ) -> Result<Self, String> {
             let class = HSTRING::from("Windows.Media.SystemMediaTransportControls");
             let interop: ISystemMediaTransportControlsInterop = RoGetActivationFactory(&class)
@@ -305,6 +330,7 @@ mod imp {
             }
 
             let on_seek = on_button;
+            let seek_bound = max_seek_ms.clone();
             let seek_handler = TypedEventHandler::<
                 SystemMediaTransportControls,
                 PlaybackPositionChangeRequestedEventArgs,
@@ -313,8 +339,10 @@ mod imp {
                     return Ok(());
                 };
                 if let Ok(ts) = args.RequestedPlaybackPosition() {
-                    let pos_ms = (ts.Duration.max(0) / TICKS_PER_MS) as u64;
-                    on_seek(SmtcButton::Seek(pos_ms));
+                    // Clamp against the last published MaxSeekTime so the flyout can never
+                    // push an out-of-range position into the engine.
+                    let max_ms = seek_bound.load(Ordering::Relaxed);
+                    on_seek(map_seek_request(ts.Duration, max_ms));
                 }
                 Ok(())
             });
@@ -333,6 +361,7 @@ mod imp {
                 tracker: SmtcTracker::default(),
                 last_thumb_key: None,
                 cached_thumb: None,
+                max_seek_ms,
             })
         }
 
@@ -386,6 +415,8 @@ mod imp {
             let dur_ms = tl.duration_ms.max(tl.position_ms);
             let pos_ticks = (tl.position_ms.min(dur_ms) as i64).saturating_mul(TICKS_PER_MS);
             let end_ticks = (dur_ms as i64).saturating_mul(TICKS_PER_MS);
+            // Remember the published seek ceiling so flyout seek requests can be clamped.
+            self.max_seek_ms.store(dur_ms, Ordering::Relaxed);
             let _ = props.SetStartTime(TimeSpan { Duration: 0 });
             let _ = props.SetMinSeekTime(TimeSpan { Duration: 0 });
             let _ = props.SetEndTime(TimeSpan { Duration: end_ticks });
@@ -440,14 +471,18 @@ mod imp {
         queue: Arc<Mutex<VecDeque<SmtcRequest>>>,
         tracker: Mutex<SmtcTracker>,
         timeline_tracker: Mutex<SmtcTimelineTracker>,
+        /// Seek ceiling mirrored into the host thread for clamping OS seek requests.
+        max_seek_ms: Arc<AtomicU64>,
     }
 
     impl HiddenSmtcHost {
         pub fn create(on_button: Arc<dyn Fn(SmtcButton) + Send + Sync>) -> Self {
             let queue = Arc::new(Mutex::new(VecDeque::new()));
             let _ = QUEUE.set(queue.clone());
+            let max_seek_ms = Arc::new(AtomicU64::new(0));
             let (tx, rx) = mpsc::channel::<isize>();
             let thread_queue = queue.clone();
+            let thread_max_seek = max_seek_ms.clone();
 
             let handle = thread::Builder::new()
                 .name("furina-smtc-host".into())
@@ -463,7 +498,7 @@ mod imp {
                     }
                     let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
                     // Attach SMTC before entering the loop; failures degrade to a plain host.
-                    match unsafe { SmtcRuntime::attach(hwnd, on_button) } {
+                    match unsafe { SmtcRuntime::attach(hwnd, on_button, thread_max_seek) } {
                         Ok(rt) => {
                             eprintln!("[smtc] SystemMediaTransportControls attached to hidden host (lyrics + timeline + thumbnail)");
                             RUNTIME.with(|cell| *cell.borrow_mut() = Some(rt));
@@ -504,6 +539,7 @@ mod imp {
                         queue,
                         tracker: Mutex::new(SmtcTracker::default()),
                         timeline_tracker: Mutex::new(SmtcTimelineTracker::default()),
+                        max_seek_ms,
                     };
                 }
             };
@@ -520,6 +556,7 @@ mod imp {
                 queue,
                 tracker: Mutex::new(SmtcTracker::default()),
                 timeline_tracker: Mutex::new(SmtcTimelineTracker::default()),
+                max_seek_ms,
             }
         }
 
@@ -562,6 +599,12 @@ mod imp {
 
         /// Push live timeline progress to SMTC (throttled & seek-aware, non-blocking).
         pub fn sync_timeline(&self, timeline: SmtcTimeline) -> bool {
+            // Publish the seek ceiling immediately so a flyout seek arriving before the
+            // host thread drains the queue is still clamped correctly.
+            self.max_seek_ms.store(
+                timeline.duration_ms.max(timeline.position_ms),
+                Ordering::Relaxed,
+            );
             let should = self
                 .timeline_tracker
                 .lock()
@@ -664,6 +707,7 @@ mod imp {
     pub struct HiddenSmtcHost {
         tracker: Mutex<SmtcTracker>,
         timeline_tracker: Mutex<SmtcTimelineTracker>,
+        max_seek_ms: Arc<AtomicU64>,
     }
 
     impl HiddenSmtcHost {
@@ -671,6 +715,7 @@ mod imp {
             Self {
                 tracker: Mutex::new(SmtcTracker::default()),
                 timeline_tracker: Mutex::new(SmtcTimelineTracker::default()),
+                max_seek_ms: Arc::new(AtomicU64::new(0)),
             }
         }
 
@@ -686,6 +731,10 @@ mod imp {
         }
 
         pub fn sync_timeline(&self, timeline: SmtcTimeline) -> bool {
+            self.max_seek_ms.store(
+                timeline.duration_ms.max(timeline.position_ms),
+                Ordering::Relaxed,
+            );
             self.timeline_tracker
                 .lock()
                 .map(|mut t| t.should_emit(timeline, now_ms()))
@@ -810,5 +859,52 @@ mod tests {
             playing: true,
         }));
         drop(host);
+    }
+
+    #[test]
+    fn seek_ticks_convert_to_ms_and_never_go_negative() {
+        assert_eq!(seek_ticks_to_ms(0), 0);
+        assert_eq!(seek_ticks_to_ms(TICKS_PER_MS), 1);
+        assert_eq!(seek_ticks_to_ms(42_500 * TICKS_PER_MS), 42_500);
+        // A request below zero (or a torn value) must not wrap into a huge position.
+        assert_eq!(seek_ticks_to_ms(-1), 0);
+        assert_eq!(seek_ticks_to_ms(i64::MIN), 0);
+    }
+
+    #[test]
+    fn seek_position_is_clamped_to_the_published_duration() {
+        // In range: untouched.
+        assert_eq!(clamp_seek_position_ms(42_500, 180_000), 42_500);
+        // Past the end: pinned to the duration, never beyond.
+        assert_eq!(clamp_seek_position_ms(999_999, 180_000), 180_000);
+        assert_eq!(clamp_seek_position_ms(u64::MAX, 180_000), 180_000);
+        // Unknown duration (no timeline published yet): pinned to 0 so libmpv never gets
+        // an out-of-range position.
+        assert_eq!(clamp_seek_position_ms(5_000, 0), 0);
+        assert_eq!(clamp_seek_position_ms(0, 0), 0);
+        // 0 is always a legal seek target.
+        assert_eq!(clamp_seek_position_ms(0, 180_000), 0);
+    }
+
+    #[test]
+    fn position_change_request_maps_to_clamped_seek_button() {
+        // PlaybackPositionChangeRequested -> SmtcButton::Seek(ms) with clamping applied.
+        assert_eq!(map_seek_request(0, 180_000), SmtcButton::Seek(0));
+        assert_eq!(
+            map_seek_request(90_000 * TICKS_PER_MS, 180_000),
+            SmtcButton::Seek(90_000)
+        );
+        // Out-of-range request is clamped to the known duration.
+        assert_eq!(
+            map_seek_request(500_000 * TICKS_PER_MS, 180_000),
+            SmtcButton::Seek(180_000)
+        );
+        // Negative tick value collapses to 0 rather than wrapping.
+        assert_eq!(
+            map_seek_request(-5_000 * TICKS_PER_MS, 180_000),
+            SmtcButton::Seek(0)
+        );
+        // No timeline known yet: seek to 0 instead of an arbitrary position.
+        assert_eq!(map_seek_request(30_000 * TICKS_PER_MS, 0), SmtcButton::Seek(0));
     }
 }

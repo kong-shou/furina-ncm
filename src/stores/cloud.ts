@@ -21,6 +21,7 @@ import type {
   CloudTrack,
   CloudUploadTask,
 } from "../lib/models";
+import { unmatchCloudSong as unmatchCloudSongRemote } from "../services/cloud";
 import { useLibraryStore } from "./library";
 import { usePlayerStore } from "./player";
 
@@ -54,6 +55,7 @@ export interface CloudState {
   cancelUpload: (taskId: string) => Promise<void>;
   retryUpload: (taskId: string) => Promise<void>;
   matchCloudTrack: (songId: number, targetSongId: number) => Promise<CloudMatchResult>;
+  unmatchCloudSong: (cloudSongId: number) => Promise<boolean>;
   deleteCloudTrack: (songId: number) => Promise<boolean>;
   playCloudTrack: (songId: number) => Promise<void>;
   tickDemo: () => void;
@@ -549,6 +551,59 @@ export const useCloudStore = create<CloudState>((set, get) => ({
       }));
     }
     return result;
+  },
+
+  unmatchCloudSong: async (cloudSongId) => {
+    if (!Number.isInteger(cloudSongId) || cloudSongId <= 0) {
+      set({ error: "云盘曲目 ID 无效：需要正整数" });
+      return false;
+    }
+    const s = get();
+    const track = s.tracks.find((t) => t.song_id === cloudSongId);
+    if (!track) {
+      set({ error: "云盘曲目不存在或已被删除" });
+      return false;
+    }
+    if (isTauri() && !isDesktopLoggedIn()) {
+      set({ error: "请先扫码登录网易云音乐" });
+      return false;
+    }
+    if (track.matched_song_id === 0) {
+      // 已经是未匹配状态：不发请求，直接算成功。
+      set({ error: null });
+      return true;
+    }
+    // 取消匹配 = 以 adjustSongId 0 打同一条匹配接口；本地先把两个 id 字段一起置 0。
+    const snapshot: Pick<CloudTrack, "matched_song_id" | "simple_song_id"> = {
+      matched_song_id: track.matched_song_id,
+      simple_song_id: track.simple_song_id,
+    };
+    const seq = get().requestSeq;
+    const applyIds = (ids: Pick<CloudTrack, "matched_song_id" | "simple_song_id">) => {
+      set((st) => ({
+        tracks: st.tracks.map((t) =>
+          t.song_id === cloudSongId
+            ? { ...t, matched_song_id: ids.matched_song_id, simple_song_id: ids.simple_song_id }
+            : t
+        ),
+      }));
+    };
+    applyIds({ matched_song_id: 0, simple_song_id: 0 });
+    if (!isTauri()) return true;
+    try {
+      await unmatchCloudSongRemote(cloudSongId);
+      // 列表已换代（登出/重置/刷新）时不再写旧列表，但仍如实返回成功。
+      if (get().requestSeq === seq) {
+        set({ error: null });
+        void get().refresh();
+      }
+      return true;
+    } catch (err) {
+      if (get().requestSeq !== seq) return false;
+      applyIds(snapshot);
+      set({ error: errorText(err, "取消匹配失败") });
+      return false;
+    }
   },
 
   deleteCloudTrack: async (songId) => {

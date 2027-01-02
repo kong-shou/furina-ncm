@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type WheelEvent } from "react";
 import { AlbumLink } from "../components/AlbumLink";
 import { ArtistLinks } from "../components/ArtistLinks";
 import { BannerCaustics } from "../components/BannerCaustics";
 import { FurinaEmptyState } from "../components/FurinaEmptyState";
 import { InlineCollapse } from "../components/InlineCollapse";
 import { PlayingBars } from "../components/PlayingBars";
+import { LongPressHeartButton } from "../components/LongPressHeartButton";
+import { openTrackMenuFromEvent } from "../components/TrackMenu";
 import { isTauri } from "../lib/env";
 import {
   FLAT_ASSETS,
@@ -14,13 +16,14 @@ import {
   spawnFlatSparkles,
 } from "../lib/furinaFlat";
 import { HEART_MODE_INFO, launchHeartMode } from "../lib/heartMode";
-import { formatDuration, isLosslessGrade, type Track } from "../lib/models";
+import { formatDuration, isLosslessGrade, type PlaylistSummary, type Track } from "../lib/models";
 import {
   buildDownloadStatusMap,
   filterDownloadableTracks,
   getTrackDownloadStatus,
   toggleIdInSet,
 } from "../lib/trackActions";
+import { useDiscoverStore } from "../stores/discover";
 import { useDownloadsStore } from "../stores/downloads";
 import { useLibraryStore } from "../stores/library";
 import { usePlayerStore } from "../stores/player";
@@ -44,17 +47,26 @@ export function DailyRec() {
   const libraryError = useLibraryStore((s) => s.error);
   const openLoginModal = useLibraryStore((s) => s.openLoginModal);
   const loadDaily = useLibraryStore((s) => s.loadDaily);
+  const loadPlaylist = useLibraryStore((s) => s.loadPlaylist);
   const dislikeDaily = useLibraryStore((s) => s.dislikeDaily);
   const toggleLike = useLibraryStore((s) => s.toggleLike);
 
+  const dailyPlaylists = useDiscoverStore((s) => s.dailyPlaylists);
+  const dailyPlaylistsLoading = useDiscoverStore((s) => s.dailyLoading);
+  const dailyPlaylistsError = useDiscoverStore((s) => s.dailyError);
+  const loadDailyPlaylists = useDiscoverStore((s) => s.loadDailyPlaylists);
+
   const currentTrackId = usePlayerStore((s) => s.currentTrack.id);
   const playing = usePlayerStore((s) => s.playing);
+  const queueBusy = usePlayerStore((s) => s.queueBusy);
   const playQueue = usePlayerStore((s) => s.playQueue);
+  const insertNext = usePlayerStore((s) => s.insertNext);
 
   const downloadTasks = useDownloadsStore((s) => s.tasks);
   const enqueueDownloads = useDownloadsStore((s) => s.enqueue);
 
   const navigate = useUiStore((s) => s.navigate);
+  const setPlaylistView = useUiStore((s) => s.setPlaylistView);
   const visualStyle = useUiStore((s) => s.visualStyle);
   const theme = useUiStore((s) => s.theme);
   const isFlat = visualStyle === "flat";
@@ -72,8 +84,13 @@ export function DailyRec() {
   const [heroQuote, setHeroQuote] = useState<string>(HERO_QUOTES_DAYLIGHT[0]!);
   const [quoteVisible, setQuoteVisible] = useState(false);
   const portraitRef = useRef<HTMLDivElement | null>(null);
+  const recRailRef = useRef<HTMLDivElement | null>(null);
   const quoteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    void loadDailyPlaylists();
+  }, [loadDailyPlaylists, authStatus]);
 
   useEffect(() => {
     setHeroQuote(isMidnight ? HERO_QUOTES_MIDNIGHT[0]! : HERO_QUOTES_DAYLIGHT[0]!);
@@ -151,6 +168,25 @@ export function DailyRec() {
     }
     void enqueueDownloads([track]);
     flashNotice(`已加入下载队列：《${track.title}》`);
+  };
+
+  const handlePlayNext = async (track: Track) => {
+    const ok = await insertNext([track]);
+    flashNotice(ok ? `已加入下一首播放：《${track.title}》` : "播放队列操作繁忙，请稍后重试");
+  };
+
+  const openRecPlaylist = async (pl: PlaylistSummary) => {
+    await loadPlaylist(pl.id);
+    setPlaylistView("detail");
+    navigate("playlists");
+  };
+
+  const handleRecRailWheel = (event: WheelEvent<HTMLDivElement>) => {
+    const el = recRailRef.current;
+    if (!el || el.scrollWidth <= el.clientWidth) return;
+    if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
+      el.scrollLeft += event.deltaY;
+    }
   };
 
   const handleBatchDownloadAll = () => {
@@ -266,7 +302,10 @@ export function DailyRec() {
               className={styles.refreshBtn}
               title={!isTauri() && demoMode ? "换一批预览" : "刷新每日推荐"}
               aria-label={!isTauri() && demoMode ? "换一批预览" : "刷新每日推荐"}
-              onClick={() => void loadDaily(true)}
+              onClick={() => {
+                void loadDaily(true);
+                void loadDailyPlaylists(true);
+              }}
             >
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M20 11a8 8 0 1 0-2.3 6.3M20 5v6h-6" />
@@ -391,6 +430,84 @@ export function DailyRec() {
         })()}
       </InlineCollapse>
 
+      <section
+        className={styles.recPlaylistSection}
+        data-flat={isFlat ? "true" : "false"}
+        aria-label="每日推荐歌单"
+      >
+        <div className={styles.recPlaylistHead}>
+          <div className={styles.recPlaylistTitleWrap}>
+            <span className={styles.recPlaylistTitle}>每日推荐歌单</span>
+            {dailyPlaylists.length > 0 ? (
+              <span className={styles.recPlaylistCount}>{dailyPlaylists.length} 张</span>
+            ) : null}
+          </div>
+          <div className={styles.recPlaylistHeadActions}>
+            {dailyPlaylistsError ? (
+              <span className={styles.recPlaylistError}>{dailyPlaylistsError}</span>
+            ) : null}
+            <button
+              type="button"
+              className={styles.recPlaylistRefresh}
+              disabled={dailyPlaylistsLoading}
+              onClick={() => void loadDailyPlaylists(true)}
+            >
+              {dailyPlaylistsLoading ? "加载中…" : "换一批"}
+            </button>
+          </div>
+        </div>
+        {dailyPlaylistsLoading && dailyPlaylists.length === 0 ? (
+          <div className={styles.recPlaylistRail} aria-busy="true">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <div key={i} className={styles.recPlaylistSkeleton} />
+            ))}
+          </div>
+        ) : dailyPlaylists.length === 0 ? (
+          <div className={styles.recPlaylistEmpty}>
+            <span>
+              {isTauri() && authStatus !== "logged_in"
+                ? "登录后查看每日推荐歌单"
+                : dailyPlaylistsError || "暂无每日推荐歌单"}
+            </span>
+            {isTauri() && authStatus !== "logged_in" ? (
+              <button type="button" className={styles.recPlaylistLoginBtn} onClick={openLoginModal}>
+                扫码登录
+              </button>
+            ) : null}
+          </div>
+        ) : (
+          <div
+            ref={recRailRef}
+            className={styles.recPlaylistRail}
+            onWheel={handleRecRailWheel}
+          >
+            {dailyPlaylists.map((pl) => (
+              <button
+                key={pl.id}
+                type="button"
+                className={styles.recPlaylistCard}
+                title={pl.name}
+                onClick={() => void openRecPlaylist(pl)}
+              >
+                <div className={styles.recPlaylistCoverWrap}>
+                  <img
+                    className={styles.recPlaylistCover}
+                    src={pl.cover_url || "/assets/default_cover.webp"}
+                    alt=""
+                    loading="lazy"
+                    draggable={false}
+                  />
+                  {pl.track_count > 0 ? (
+                    <span className={styles.recPlaylistBadge}>{pl.track_count} 首</span>
+                  ) : null}
+                </div>
+                <span className={styles.recPlaylistName}>{pl.name}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
+
       <div className={styles.tableCard} data-flat={isFlat ? "true" : "false"}>
         <div className={styles.tableHead} role="row">
           <span>{batchMode ? "选" : "#"}</span>
@@ -454,6 +571,13 @@ export function DailyRec() {
                   onDoubleClick={() => {
                     if (!batchMode) void playQueue(dailyTracks, index, "normal");
                   }}
+                  onContextMenu={(event) => {
+                    openTrackMenuFromEvent(event, {
+                      track,
+                      source: "daily",
+                      onPlay: () => void playQueue(dailyTracks, index, "normal"),
+                    });
+                  }}
                   onKeyDown={(event) => {
                     if (event.key === "Enter") {
                       event.preventDefault();
@@ -489,6 +613,7 @@ export function DailyRec() {
                             e.stopPropagation();
                             void playQueue(dailyTracks, index, "normal");
                           }}
+                          onDoubleClick={(e) => e.stopPropagation()}
                         >
                           ▶
                         </button>
@@ -512,7 +637,25 @@ export function DailyRec() {
 
                   <span className={styles.duration}>{formatDuration(track.duration_ms)}</span>
 
-                  <span className={styles.rowActions}>
+                  <span
+                    className={styles.rowActions}
+                    onClick={(event) => event.stopPropagation()}
+                    onDoubleClick={(event) => event.stopPropagation()}
+                  >
+                    <button
+                      type="button"
+                      className={styles.nextBtn}
+                      disabled={queueBusy}
+                      aria-label={`下一首播放 ${track.title}`}
+                      title="下一首播放"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        void handlePlayNext(track);
+                      }}
+                      onDoubleClick={(event) => event.stopPropagation()}
+                    >
+                      +
+                    </button>
                     <button
                       type="button"
                       className={styles.dlBtn}
@@ -535,22 +678,16 @@ export function DailyRec() {
                         event.stopPropagation();
                         handleQuickDownload(track);
                       }}
+                      onDoubleClick={(event) => event.stopPropagation()}
                     >
                       {dlState === "done" ? "✓" : dlState === "active" ? "…" : "↓"}
                     </button>
-                    <button
-                      type="button"
+                    <LongPressHeartButton
+                      track={track}
+                      liked={liked}
                       className={styles.heartBtn}
-                      data-liked={liked ? "true" : "false"}
-                      aria-label={liked ? "取消喜欢" : "喜欢"}
-                      aria-pressed={liked}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        void toggleLike(track.id);
-                      }}
-                    >
-                      {liked ? "♥" : "♡"}
-                    </button>
+                      onToggle={(id) => void toggleLike(id)}
+                    />
                     <button
                       type="button"
                       className={styles.dislikeBtn}
@@ -560,8 +697,25 @@ export function DailyRec() {
                         event.stopPropagation();
                         void dislikeDaily(track.id);
                       }}
+                      onDoubleClick={(event) => event.stopPropagation()}
                     >
                       ⊘
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.moreBtn}
+                      aria-label={`更多操作 ${track.title}`}
+                      title="更多操作（右键菜单）"
+                      onClick={(event) => {
+                        openTrackMenuFromEvent(event, {
+                          track,
+                          source: "daily",
+                          onPlay: () => void playQueue(dailyTracks, index, "normal"),
+                        });
+                      }}
+                      onDoubleClick={(event) => event.stopPropagation()}
+                    >
+                      ⋯
                     </button>
                   </span>
 

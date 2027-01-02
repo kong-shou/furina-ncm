@@ -950,7 +950,7 @@
 
 .listHead {
   display: grid;
-  grid-template-columns: 32px minmax(0, 1fr) 82px 44px 58px;
+  grid-template-columns: 32px minmax(0, 1fr) 82px 44px 108px;
   column-gap: 8px;
   align-items: center;
   flex-shrink: 0;
@@ -1014,7 +1014,7 @@
   left: 0;
   width: 100%;
   display: grid;
-  grid-template-columns: 32px minmax(0, 1fr) 82px 44px 58px;
+  grid-template-columns: 32px minmax(0, 1fr) 82px 44px 108px;
   column-gap: 8px;
   align-items: center;
   padding: 0 12px;
@@ -1212,8 +1212,40 @@
 .rowOps {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
+  gap: 3px;
+}
+
+.nextBtn,
+.moreBtn {
+  width: 24px;
+  height: 24px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
   justify-content: center;
-  gap: 4px;
+  cursor: pointer;
+  transition:
+    color var(--dur-micro) ease,
+    background var(--dur-micro) ease,
+    border-color var(--dur-micro) ease;
+}
+
+.nextBtn:hover:not(:disabled),
+.moreBtn:hover {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--gold-border);
+}
+
+.nextBtn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
 }
 
 .dlBtn {
@@ -1333,4 +1365,249 @@
 .footerHint {
   color: var(--text-muted);
   white-space: nowrap;
+}
+
+/* ---------- 歌单管理：卡片管理按钮与对话框 ---------- */
+
+.cardManageBtn {
+  position: absolute;
+  right: 6px;
+  top: 34px;
+  z-index: 4;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 1px solid var(--gold-border);
+  background: color-mix(in srgb, var(--bg-modal) 82%, transparent);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--dur-micro) ease, background var(--dur-micro) ease, transform var(--dur-micro) var(--ease-water-spring);
+}
+
+.playlistCard:hover .cardManageBtn,
+.cardManageBtn:focus-visible {
+  opacity: 1;
+}
+
+.cardManageBtn:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.cardManageBtn:active {
+  transform: scale(0.94);
+}
+
+.plDialogOverlay {
+  position: fixed;
+  inset: 0;
+  z-index: 140;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(4, 12, 26, 0.56);
+  animation: plDialogFade var(--dur-modal, 220ms) ease both;
+}
+
+.plDialog {
+  width: min(420px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--glass-border);
+  background: var(--bg-modal);
+  box-shadow: 0 24px 64px rgba(2, 10, 24, 0.42);
+  color: var(--text-primary);
+  overflow: hidden;
+  animation: plDialogRise var(--dur-modal, 240ms) var(--ease-water-spring, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+
+.plDialogHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 16px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.plDialogTitle {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.plDialogClose {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--border-subtle);
+  background: var(--pill-bg);
+  color: var(--text-secondary);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.plDialogClose:hover:not(:disabled) {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.plDialogBody {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px 16px;
+}
+
+.plDialogField {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.plDialogLabel {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.plDialogCount {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.plDialogCount[data-over="true"] {
+  color: var(--heart-active);
+}
+
+.plDialogInput,
+.plDialogTextarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-panel-glass);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  outline: none;
+  user-select: text;
+  transition: border-color var(--dur-micro) ease;
+}
+
+.plDialogTextarea {
+  resize: vertical;
+  min-height: 84px;
+  line-height: 1.5;
+}
+
+.plDialogInput:focus,
+.plDialogTextarea:focus {
+  border-color: var(--accent);
+}
+
+.plDialogCheck {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.plDialogError {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--heart-active);
+  background: color-mix(in srgb, var(--heart-active) 10%, transparent);
+  color: var(--heart-active);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.plDialogDangerText {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+
+.plDialogActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.plDialogSpacer {
+  flex: 1;
+}
+
+.plDialogDanger,
+.plDialogDangerGhost {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: transform var(--dur-micro) var(--ease-water-spring), filter var(--dur-micro) ease, background var(--dur-micro) ease;
+}
+
+.plDialogDanger {
+  border: 1px solid var(--heart-active);
+  background: var(--heart-active);
+  color: #fff;
+}
+
+.plDialogDanger:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.plDialogDangerGhost {
+  border: 1px solid color-mix(in srgb, var(--heart-active) 55%, transparent);
+  background: transparent;
+  color: var(--heart-active);
+}
+
+.plDialogDangerGhost:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--heart-active) 12%, transparent);
+}
+
+.plDialogDanger:disabled,
+.plDialogDangerGhost:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+@keyframes plDialogFade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes plDialogRise {
+  from { opacity: 0; transform: translateY(10px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
 }

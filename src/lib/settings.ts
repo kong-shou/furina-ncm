@@ -1,12 +1,15 @@
 import type { MotionTier, TimeOfDay, WaterTheme, WeatherKind } from "../engine/OceanEngine";
 import { sanitizeEqConfig } from "./eq";
+import { clampLyricOffset } from "./lyricOffset";
 import {
+  DEFAULT_FADE_CONFIG,
   DEFAULT_SETTINGS,
   DEFAULT_SPECTRUM_PARAMS,
   QUALITY_CYCLE,
   SALON_MEMBER_IDS,
   SIDEBAR_MODULE_IDS,
   type AppSettings,
+  type FadeConfig,
   type HotkeySettings,
   type LyricPhoneticMode,
   type QualityLevel,
@@ -72,12 +75,61 @@ export function clampReplayGainPreamp(value: number): number {
   return Math.round(Math.min(12.0, Math.max(-12.0, value)) * 10) / 10;
 }
 
+export const FADE_MS_MIN = 0;
+export const FADE_MS_MAX = 3000;
+
+export function clampFadeMs(value: number, fallback: number): number {
+  if (!Number.isFinite(value)) return fallback;
+  return Math.round(Math.min(FADE_MS_MAX, Math.max(FADE_MS_MIN, value)));
+}
+
+export function extractFadeConfig(
+  settings: Pick<
+    AppSettings,
+    | "fade_play_pause_enabled"
+    | "fade_play_pause_ms"
+    | "fade_track_switch_enabled"
+    | "fade_track_switch_ms"
+  >
+): FadeConfig {
+  return {
+    play_pause_enabled: Boolean(settings.fade_play_pause_enabled),
+    play_pause_ms: clampFadeMs(settings.fade_play_pause_ms, DEFAULT_FADE_CONFIG.play_pause_ms),
+    track_switch_enabled: Boolean(settings.fade_track_switch_enabled),
+    track_switch_ms: clampFadeMs(
+      settings.fade_track_switch_ms,
+      DEFAULT_FADE_CONFIG.track_switch_ms
+    ),
+  };
+}
+
+export function fadeConfigEqual(a: FadeConfig, b: FadeConfig): boolean {
+  return (
+    a.play_pause_enabled === b.play_pause_enabled &&
+    a.play_pause_ms === b.play_pause_ms &&
+    a.track_switch_enabled === b.track_switch_enabled &&
+    a.track_switch_ms === b.track_switch_ms
+  );
+}
+
 export function formatPlaybackSpeed(rate: number): string {
   const clean = clampPlaybackSpeed(rate);
   if (Math.abs(clean - Math.round(clean * 10) / 10) < 0.001) {
     return `${clean.toFixed(1)}x`;
   }
   return `${clean.toFixed(2)}x`;
+}
+
+/**
+ * 歌词全局偏移归一化入口（复用 `clampLyricOffset`）。
+ *
+ * `lyricOffsetMs` **不进** `AppSettings` payload：后端 Settings 的归一化是显式字段白名单，
+ * `sanitizeSettings` 同样是白名单，任何混进 Settings 的 `lyricOffsetMs` 都会被丢弃。
+ * 真值存放在 player store + localStorage，这个函数只给需要防御性清洗的调用方复用。
+ */
+export function normalizeLyricOffsetMs(value: unknown): number {
+  const num = typeof value === "number" ? value : Number(value);
+  return clampLyricOffset(num);
 }
 
 /** Normalize untrusted audio output device ID (mirrors Rust `normalize_audio_device_id`). */
@@ -392,6 +444,13 @@ export function sanitizeSettings(input: Partial<AppSettings>): AppSettings {
     playback_speed: clampPlaybackSpeed(merged.playback_speed),
     keep_speed_on_track_change: Boolean(merged.keep_speed_on_track_change),
     continuous_play: Boolean(merged.continuous_play),
+    fade_play_pause_enabled: merged.fade_play_pause_enabled !== false,
+    fade_play_pause_ms: clampFadeMs(merged.fade_play_pause_ms, DEFAULT_FADE_CONFIG.play_pause_ms),
+    fade_track_switch_enabled: merged.fade_track_switch_enabled !== false,
+    fade_track_switch_ms: clampFadeMs(
+      merged.fade_track_switch_ms,
+      DEFAULT_FADE_CONFIG.track_switch_ms
+    ),
     lyric_phonetic_mode,
     download_dir: String(merged.download_dir ?? "").trim(),
     hotkeys: {

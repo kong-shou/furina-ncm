@@ -8,6 +8,7 @@ import {
   type FormEvent,
   type MouseEvent,
 } from "react";
+import { AddToPlaylistModal } from "./components/AddToPlaylistModal";
 import { AnchoredPopoverPortal } from "./components/AnchoredPopoverPortal";
 import { CommentsDrawer } from "./components/CommentsDrawer";
 import { OceanBackdrop } from "./components/OceanBackdrop";
@@ -15,14 +16,17 @@ import { ArkheCurtain } from "./components/ArkheCurtain";
 import { FurinaChibiDock } from "./components/FurinaChibiDock";
 import { PlayerBar } from "./components/PlayerBar";
 import { LyricPanel } from "./components/LyricPanel";
+import { TrackMenuHost } from "./components/TrackMenu";
 import { DailyRec } from "./views/DailyRec";
 import { isTauri } from "./lib/env";
 import {
   getWindowFullscreen,
+  isEditableTarget,
   resolveEscapeAction,
   setWindowFullscreen,
   shouldHandleF11Event,
 } from "./lib/immersive";
+import { resolveQueueShortcut, seekDeltaSeconds } from "./lib/queueShortcuts";
 import { extractSpectrumParams } from "./lib/settings";
 import { attachSpectrumBridge } from "./lib/spectrumBridge";
 import { MOTION_DURATIONS } from "./lib/motion";
@@ -52,6 +56,7 @@ import styles from "./App.module.css";
 // First-screen critical UI (DailyRec / PlayerBar / LyricPanel) stays synchronous
 // for zero-flash startup. Low-frequency views & heavy modals are code-split on demand.
 const Playlist = lazy(() => import("./views/Playlist").then((m) => ({ default: m.Playlist })));
+const Ranking = lazy(() => import("./views/Ranking").then((m) => ({ default: m.Ranking })));
 const History = lazy(() => import("./views/History").then((m) => ({ default: m.History })));
 const Search = lazy(() => import("./views/Search").then((m) => ({ default: m.Search })));
 const Artist = lazy(() => import("./views/Artist").then((m) => ({ default: m.Artist })));
@@ -65,12 +70,13 @@ const LoginModal = lazy(() =>
 );
 
 interface NavItemDef {
-  id: SidebarModuleId;
+  id: SidebarModuleId | "ranking";
   label: string;
 }
 
 const NAV_ITEMS: NavItemDef[] = [
   { id: "daily", label: "每日推荐" },
+  { id: "ranking", label: "排行榜" },
   { id: "liked", label: "我喜欢" },
   { id: "playlists", label: "收藏夹" },
   { id: "history", label: "最近播放" },
@@ -129,7 +135,7 @@ function MiniDroplet({ filled }: { filled?: boolean }) {
   );
 }
 
-function NavIcon({ id }: { id: SidebarModuleId }) {
+function NavIcon({ id }: { id: SidebarModuleId | "ranking" }) {
   const common = {
     width: 16,
     height: 16,
@@ -148,6 +154,13 @@ function NavIcon({ id }: { id: SidebarModuleId }) {
           <rect x="4" y="5" width="16" height="15" rx="2.5" />
           <path d="M8 3.2v3M16 3.2v3M4 9.5h16" />
           <circle cx="12" cy="14.6" r="1.6" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case "ranking":
+      return (
+        <svg {...common}>
+          <path d="M6 18.5v-6M12 18.5v-12M18 18.5v-9" />
+          <path d="M4 18.5h16" />
         </svg>
       );
     case "liked":
@@ -401,7 +414,8 @@ export function App() {
         atmosOpen ||
         ui.playerBarOverlayOpen ||
         useCommentsStore.getState().drawerOpen ||
-        Boolean(document.querySelector("[aria-modal='true']"));
+        Boolean(document.querySelector("[aria-modal='true']")) ||
+        Boolean(document.querySelector("[data-track-menu='true']"));
       const action = resolveEscapeAction({
         defaultPrevented: event.defaultPrevented,
         repeat: event.repeat,
@@ -426,6 +440,29 @@ export function App() {
       window.removeEventListener("keydown", onBubbleKeyDown, false);
     };
   }, [atmosOpen]);
+
+  // 应用内快进/快退与「播完当前曲目后停止」键盘热键（避开输入框与滑块）
+  useEffect(() => {
+    const onQueueShortcutKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      if (isEditableTarget(event.target)) return;
+      const targetEl = event.target as HTMLElement | null;
+      if (targetEl?.closest?.("[role='slider']")) return;
+      const action = resolveQueueShortcut(event);
+      if (!action) return;
+      event.preventDefault();
+      if (action === "toggle-stop-after-current") {
+        void usePlayerStore.getState().toggleStopAfterCurrent();
+        return;
+      }
+      const delta = seekDeltaSeconds(action);
+      if (delta !== null) {
+        void usePlayerStore.getState().seekBy(delta);
+      }
+    };
+    window.addEventListener("keydown", onQueueShortcutKeyDown);
+    return () => window.removeEventListener("keydown", onQueueShortcutKeyDown);
+  }, []);
 
   useEffect(() => {
     if (!atmosOpen) return;
@@ -495,6 +532,7 @@ export function App() {
     let unlistenHistory: (() => void) | undefined;
     let unlistenQueue: (() => void) | undefined;
     let unlistenLyric: (() => void) | undefined;
+    let unlistenSmtcSeek: (() => void) | undefined;
     let disposed = false;
     void import("@tauri-apps/api/event")
       .then(async ({ listen }) => {
@@ -509,6 +547,10 @@ export function App() {
             void usePlayerStore.getState().prevTrack();
           } else if (action === "next") {
             void usePlayerStore.getState().nextTrack();
+          } else if (action === "seek_forward") {
+            void usePlayerStore.getState().seekBy(5);
+          } else if (action === "seek_back") {
+            void usePlayerStore.getState().seekBy(-5);
           }
         });
         const offPlayer = await listen<PlayerSnapshot>("furina://player-state", (event) => {
@@ -533,18 +575,35 @@ export function App() {
               .applyLyricUpdate(event.payload.track_id, event.payload.lyric);
           }
         });
+        const offSmtcSeek = await listen<number | { position_ms?: number }>(
+          "furina://smtc-seek",
+          (event) => {
+            const payload = event.payload;
+            const targetMs =
+              typeof payload === "number"
+                ? payload
+                : typeof payload?.position_ms === "number"
+                  ? payload.position_ms
+                  : NaN;
+            if (Number.isFinite(targetMs) && targetMs >= 0) {
+              void usePlayerStore.getState().seekTo(Math.round(targetMs));
+            }
+          }
+        );
         if (disposed) {
           offHotkey();
           offPlayer();
           offHistory();
           offQueue();
           offLyric();
+          offSmtcSeek();
         } else {
           unlistenHotkey = offHotkey;
           unlistenPlayer = offPlayer;
           unlistenHistory = offHistory;
           unlistenQueue = offQueue;
           unlistenLyric = offLyric;
+          unlistenSmtcSeek = offSmtcSeek;
         }
       })
       .catch(() => {});
@@ -555,6 +614,7 @@ export function App() {
       unlistenHistory?.();
       unlistenQueue?.();
       unlistenLyric?.();
+      unlistenSmtcSeek?.();
     };
   }, []);
 
@@ -566,7 +626,7 @@ export function App() {
 
   // 侧边栏模块裁剪后，若当前页面已被隐藏则回到第一个可用模块
   useEffect(() => {
-    if (nav === "artist" || nav === "album") return;
+    if (nav === "artist" || nav === "album" || nav === "ranking") return;
     if (!(SIDEBAR_MODULE_IDS as readonly string[]).includes(nav) || !sidebarModules.includes(nav as SidebarModuleId)) {
       const first = sidebarModules[0];
       if (first) navigate(first);
@@ -574,7 +634,7 @@ export function App() {
   }, [nav, sidebarModules, navigate]);
 
   const visibleNavItems = useMemo(
-    () => NAV_ITEMS.filter((item) => sidebarModules.includes(item.id)),
+    () => NAV_ITEMS.filter((item) => item.id === "ranking" || sidebarModules.includes(item.id)),
     [sidebarModules]
   );
 
@@ -636,6 +696,8 @@ export function App() {
     switch (nav) {
       case "daily":
         return <DailyRec />;
+      case "ranking":
+        return <Ranking />;
       case "search":
         return <Search />;
       case "following":
@@ -1070,6 +1132,8 @@ export function App() {
       ) : null}
 
       <CommentsDrawer />
+      <TrackMenuHost />
+      <AddToPlaylistModal />
     </>
   );
 }

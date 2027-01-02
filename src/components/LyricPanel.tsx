@@ -1,10 +1,12 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
 import { AlbumLink } from "./AlbumLink";
+import { AnchoredPopoverPortal } from "./AnchoredPopoverPortal";
 import { ArtistLinks } from "./ArtistLinks";
 import { CoverSpectrumRing } from "./CoverSpectrumRing";
 import { CrossfadeCover } from "./CrossfadeCover";
 import { ImmersiveBackdrop } from "./ImmersiveBackdrop";
+import { useAnimatedPresence } from "../hooks/useAnimatedPresence";
 import { isTauri } from "../lib/env";
 import { FLAT_ASSETS, spawnFlatSparkles } from "../lib/furinaFlat";
 import {
@@ -15,8 +17,14 @@ import {
   resolveCollapseTarget,
   setWindowFullscreen,
 } from "../lib/immersive";
+import {
+  effectivePositionMs,
+  formatLyricOffset,
+  LYRIC_OFFSET_MAX,
+  LYRIC_OFFSET_MIN,
+} from "../lib/lyricOffset";
 import { isLosslessGrade, QUALITY_LABEL, type QualityLevel } from "../lib/models";
-import { isOsReducedMotion, isSpatialMotionDisabled } from "../lib/motion";
+import { isOsReducedMotion, isSpatialMotionDisabled, MOTION_DURATIONS } from "../lib/motion";
 import { registerRafTask } from "../lib/rafScheduler";
 import {
   computeCharFills,
@@ -70,6 +78,9 @@ export function LyricPanel() {
   const streamBr = usePlayerStore((s) => s.streamBr);
   const streamSampleRate = usePlayerStore((s) => s.streamSampleRate);
   const streamEncodeType = usePlayerStore((s) => s.streamEncodeType);
+  const lyricOffsetMs = usePlayerStore((s) => s.lyricOffsetMs);
+  const nudgeLyricOffset = usePlayerStore((s) => s.nudgeLyricOffset);
+  const resetLyricOffset = usePlayerStore((s) => s.resetLyricOffset);
   const immersiveOpen = useUiStore((s) => s.immersiveOpen);
   const immersivePhase = useUiStore((s) => s.immersivePhase);
   const immersiveOrigin = useUiStore((s) => s.immersiveOrigin);
@@ -118,7 +129,7 @@ export function LyricPanel() {
 
     const tick = () => {
       const s = usePlayerStore.getState();
-      const t = interpolatePositionMs(
+      const rawMs = interpolatePositionMs(
         {
           playing: s.playing,
           positionMs: s.positionMs,
@@ -128,6 +139,7 @@ export function LyricPanel() {
         },
         Date.now()
       );
+      const t = effectivePositionMs(rawMs, s.lyricOffsetMs);
 
       const active = findActiveLineIndex(lines, t);
 
@@ -189,6 +201,7 @@ export function LyricPanel() {
         state.hostTimestampMs !== prev.hostTimestampMs ||
         state.durationMs !== prev.durationMs ||
         state.playbackRate !== prev.playbackRate ||
+        state.lyricOffsetMs !== prev.lyricOffsetMs ||
         state.currentTrack.id !== prev.currentTrack.id
       ) {
         schedule();
@@ -286,7 +299,7 @@ export function LyricPanel() {
 
     const resolveActiveIndex = () => {
       const s = usePlayerStore.getState();
-      const t = interpolatePositionMs(
+      const rawMs = interpolatePositionMs(
         {
           playing: s.playing,
           positionMs: s.positionMs,
@@ -296,6 +309,7 @@ export function LyricPanel() {
         },
         Date.now()
       );
+      const t = effectivePositionMs(rawMs, s.lyricOffsetMs);
       const idx = findActiveLineIndex(lines, t);
       activeLineIndexRef.current = idx;
       return idx;
@@ -786,6 +800,137 @@ export function LyricPanel() {
         )
       : isLosslessGrade(actualLevelLabel);
   const peekRef = useRef<HTMLButtonElement | null>(null);
+  const [offsetOpen, setOffsetOpen] = useState(false);
+  const offsetAnchorRef = useRef<HTMLDivElement | null>(null);
+  const offsetPopoverRef = useRef<HTMLDivElement | null>(null);
+  const offsetPresence = useAnimatedPresence(offsetOpen, {
+    exitMs: MOTION_DURATIONS.popoverExitMs,
+  });
+
+  useEffect(() => {
+    setOffsetOpen(false);
+  }, [immersiveOpen, currentTrack.id]);
+
+  useEffect(() => {
+    if (!offsetOpen) return;
+    const onPointerDown = (event: globalThis.PointerEvent) => {
+      const target = event.target as Node;
+      if (
+        offsetAnchorRef.current &&
+        !offsetAnchorRef.current.contains(target) &&
+        !offsetPopoverRef.current?.contains(target)
+      ) {
+        setOffsetOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setOffsetOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [offsetOpen]);
+
+  const showOffsetControl = hasTrack && lines.length > 0;
+  const offsetAtMin = lyricOffsetMs <= LYRIC_OFFSET_MIN;
+  const offsetAtMax = lyricOffsetMs >= LYRIC_OFFSET_MAX;
+
+  const renderOffsetTrigger = () =>
+    showOffsetControl ? (
+      <div ref={offsetAnchorRef} className={styles.offsetAnchor}>
+        <button
+          type="button"
+          className={styles.offsetChip}
+          data-active={lyricOffsetMs !== 0 || offsetOpen ? "true" : "false"}
+          aria-expanded={offsetOpen}
+          aria-haspopup="dialog"
+          title={`歌词全局偏移：${formatLyricOffset(lyricOffsetMs)}（仅影响歌词行匹配，不影响进度条）`}
+          onClick={() => setOffsetOpen((v) => !v)}
+        >
+          {lyricOffsetMs !== 0 ? formatLyricOffset(lyricOffsetMs) : "偏移"}
+        </button>
+        {offsetPresence.mounted ? (
+          <AnchoredPopoverPortal
+            anchorRef={offsetAnchorRef}
+            popoverRef={offsetPopoverRef}
+            fallbackWidth={236}
+            placement="bottom"
+            align="right"
+            gap={6}
+            className={styles.offsetPopover}
+            presenceState={offsetPresence.state}
+            role="dialog"
+            ariaLabel="歌词时间偏移微调"
+            onTransitionEnd={offsetPresence.onExitTransitionEnd}
+          >
+            <div className={styles.offsetPopHead}>
+              <span className={styles.offsetPopTitle}>歌词偏移</span>
+              <span
+                className={styles.offsetPopVal}
+                data-active={lyricOffsetMs !== 0 ? "true" : "false"}
+              >
+                {formatLyricOffset(lyricOffsetMs)}
+              </span>
+            </div>
+            <div className={styles.offsetBtnRow} role="group" aria-label="快捷偏移步进">
+              <button
+                type="button"
+                className={styles.offsetBtn}
+                disabled={offsetAtMin}
+                title="歌词延后 500ms"
+                onClick={() => nudgeLyricOffset("large-down")}
+              >
+                -500
+              </button>
+              <button
+                type="button"
+                className={styles.offsetBtn}
+                disabled={offsetAtMin}
+                title="歌词延后 200ms"
+                onClick={() => nudgeLyricOffset("small-down")}
+              >
+                -200
+              </button>
+              <button
+                type="button"
+                className={styles.offsetBtn}
+                data-reset="true"
+                disabled={lyricOffsetMs === 0}
+                title="重置偏移为 0ms"
+                onClick={resetLyricOffset}
+              >
+                0
+              </button>
+              <button
+                type="button"
+                className={styles.offsetBtn}
+                disabled={offsetAtMax}
+                title="歌词提前 200ms"
+                onClick={() => nudgeLyricOffset("small-up")}
+              >
+                +200
+              </button>
+              <button
+                type="button"
+                className={styles.offsetBtn}
+                disabled={offsetAtMax}
+                title="歌词提前 500ms"
+                onClick={() => nudgeLyricOffset("large-up")}
+              >
+                +500
+              </button>
+            </div>
+          </AnchoredPopoverPortal>
+        ) : null}
+      </div>
+    ) : null;
 
   const handleToggleFullscreen = async () => {
     const next = await setWindowFullscreen(!isFullscreen);
@@ -961,6 +1106,7 @@ export function LyricPanel() {
               {sourceBadge ? <span className={styles.sourceBadge}>{sourceBadge}</span> : null}
             </div>
             <div ref={topControlsRef} className={styles.immersiveTopRight}>
+              {renderOffsetTrigger()}
               {hasPhonetics ? (
                 <button
                   type="button"
@@ -1013,6 +1159,7 @@ export function LyricPanel() {
               {sourceBadge ? <span className={styles.sourceBadge}>{sourceBadge}</span> : null}
             </div>
             <div className={styles.headRight}>
+              {renderOffsetTrigger()}
               {hasPhonetics ? (
                 <button
                   type="button"

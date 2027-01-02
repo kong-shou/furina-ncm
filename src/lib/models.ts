@@ -196,12 +196,16 @@ export interface PlayerSnapshot {
   mode?: "sequential" | "single" | "shuffle";
   queue_kind?: "normal" | "heart";
   sleep_timer?: SleepTimerSnapshot;
+  /** 「播完当前曲目后停止」是否开启；一次性停止后后端会复位为 false。 */
+  stop_after_current?: boolean;
 }
 
 export interface PlayerQueueSnapshot {
   queue: Track[];
   queue_kind: "normal" | "heart";
   mode: "sequential" | "single" | "shuffle";
+  /** 「播完当前曲目后停止」标记（队列级，正常/心动队列共用一个开关）。 */
+  stop_after_current?: boolean;
 }
 
 export type SignalTone = "lossless" | "enhanced" | "resampled" | "degraded";
@@ -663,6 +667,29 @@ export type ReplayGainMode = "no" | "track" | "album";
 
 export type LyricPhoneticMode = "off" | "auto" | "ruby" | "romaji";
 
+/** 音频淡入淡出配置（与 Rust `FadeConfig` 字段一致，snake_case）。 */
+export interface FadeConfig {
+  play_pause_enabled: boolean;
+  /** 0..=3000 ms */
+  play_pause_ms: number;
+  track_switch_enabled: boolean;
+  /** 0..=3000 ms */
+  track_switch_ms: number;
+}
+
+export const DEFAULT_FADE_CONFIG: FadeConfig = {
+  play_pause_enabled: true,
+  play_pause_ms: 250,
+  track_switch_enabled: true,
+  track_switch_ms: 400,
+};
+
+export interface PlaylistUpdateResult {
+  playlist_id: number;
+  name: string | null;
+  description: string | null;
+}
+
 /** Phase 25 audio-reactive visual mode: both / cover ring only / player-bar only / off. */
 export type SpectrumMode = "both" | "cover" | "bar" | "off";
 
@@ -724,6 +751,10 @@ export interface AppSettings {
   playback_speed: number;
   keep_speed_on_track_change: boolean;
   continuous_play: boolean;
+  fade_play_pause_enabled: boolean;
+  fade_play_pause_ms: number;
+  fade_track_switch_enabled: boolean;
+  fade_track_switch_ms: number;
   lyric_phonetic_mode: LyricPhoneticMode;
   download_dir: string;
   hotkeys: HotkeySettings;
@@ -788,6 +819,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   playback_speed: 1,
   keep_speed_on_track_change: false,
   continuous_play: false,
+  fade_play_pause_enabled: DEFAULT_FADE_CONFIG.play_pause_enabled,
+  fade_play_pause_ms: DEFAULT_FADE_CONFIG.play_pause_ms,
+  fade_track_switch_enabled: DEFAULT_FADE_CONFIG.track_switch_enabled,
+  fade_track_switch_ms: DEFAULT_FADE_CONFIG.track_switch_ms,
   lyric_phonetic_mode: "auto",
   download_dir: "",
   hotkeys: { ...DEFAULT_HOTKEYS },
@@ -884,4 +919,51 @@ export function formatBytes(bytes: number): string {
     idx += 1;
   }
   return `${value >= 100 ? value.toFixed(0) : value.toFixed(1)} ${units[idx]}`;
+}
+
+// ---------------------------------------------------------------------------
+// P0 playlist / discover contract (FurinaNCM v0.1.6-demo)
+// 字段名全部 snake_case，与 Rust 侧 serde 序列化一致。
+// ---------------------------------------------------------------------------
+
+/**
+ * 歌单可见性：`public` → wire `0`（普通），`private` → wire `10`（隐私）。
+ * 网易云不是 1/0，转换集中在 `services/playlist.ts` 的 `privacyToWire`。
+ */
+export type PlaylistPrivacy = "public" | "private";
+
+/** 歌单曲目写操作：`add` 加入 / `del` 移出（对应 `/playlist/manipulate/tracks` 的 `op`）。 */
+export type PlaylistTrackOp = "add" | "del";
+
+/** 歌单类型（网易云 `type` 字段，缺省 `NORMAL`）。 */
+export type PlaylistKind = "NORMAL" | "VIDEO" | "SHARED";
+
+/** P0 歌单行别名：与侧栏/网格里已有的 {@link PlaylistSummary} 是同一结构，仅为读起来更短。 */
+export type Playlist = PlaylistSummary;
+
+export interface ToplistEntry {
+  id: number;
+  name: string;
+  cover_url: string;
+  update_frequency: string;
+  track_count: number;
+  play_count: number;
+  preview_tracks: Track[];
+}
+
+export interface ToplistDetail {
+  id: number;
+  name: string;
+  cover_url: string;
+  update_frequency: string;
+  description: string;
+  track_count: number;
+  play_count: number;
+  tracks: Track[];
+}
+
+export interface PlaylistCreateInput {
+  name: string;
+  privacy: PlaylistPrivacy;
+  kind?: PlaylistKind;
 }

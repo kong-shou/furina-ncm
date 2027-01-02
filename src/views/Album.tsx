@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ArtistLinks } from "../components/ArtistLinks";
 import { PlayingBars } from "../components/PlayingBars";
+import { LongPressHeartButton } from "../components/LongPressHeartButton";
+import { openTrackMenuFromEvent } from "../components/TrackMenu";
 import { demoAlbumDetail } from "../lib/demoM2";
 import { isTauri } from "../lib/env";
 import {
@@ -133,8 +135,15 @@ export function Album({ id, seedName }: AlbumProps) {
 
   const currentTrackId = usePlayerStore((s) => s.currentTrack.id);
   const playing = usePlayerStore((s) => s.playing);
+  const queueBusy = usePlayerStore((s) => s.queueBusy);
   const playQueue = usePlayerStore((s) => s.playQueue);
+  const insertNext = usePlayerStore((s) => s.insertNext);
   const likedIds = useLibraryStore((s) => s.likedIds);
+  const authStatus = useLibraryStore((s) => s.authStatus);
+  const albumSubscribedIds = useLibraryStore((s) => s.albumSubscribedIds);
+  const subscriptionPending = useLibraryStore((s) => s.subscriptionPending);
+  const toggleAlbumSubscribe = useLibraryStore((s) => s.toggleAlbumSubscribe);
+  const loadAlbumSubscriptions = useLibraryStore((s) => s.loadAlbumSubscriptions);
   const toggleLike = useLibraryStore((s) => s.toggleLike);
   const downloadTasks = useDownloadsStore((s) => s.tasks);
   const enqueue = useDownloadsStore((s) => s.enqueue);
@@ -186,6 +195,13 @@ export function Album({ id, seedName }: AlbumProps) {
     void load();
   }, [load]);
 
+  useEffect(() => {
+    if (!isTauri() || authStatus !== "logged_in") return;
+    if (albumSubscribedIds.length === 0) {
+      void loadAlbumSubscriptions();
+    }
+  }, [authStatus, albumSubscribedIds.length, loadAlbumSubscriptions]);
+
   const tracks = useMemo(() => {
     const list = detail?.tracks ?? [];
     return list.map((t) => ({ ...t, liked: likedIds.has(t.id) }));
@@ -213,6 +229,26 @@ export function Album({ id, seedName }: AlbumProps) {
 
   const handlePlayAll = () => {
     if (tracks.length > 0) void playQueue(tracks, 0, "normal");
+  };
+
+  const targetAlbumId = detail?.id && detail.id > 0 ? detail.id : id;
+  const albumSubscribed = targetAlbumId > 0 && albumSubscribedIds.includes(targetAlbumId);
+  const albumSubPending = targetAlbumId > 0 && Boolean(subscriptionPending[`album:${targetAlbumId}`]);
+
+  const handleToggleAlbumSub = async () => {
+    if (targetAlbumId <= 0 || albumSubPending) return;
+    const prev = albumSubscribed;
+    const ok = await toggleAlbumSubscribe(targetAlbumId);
+    if (ok) {
+      setNotice(prev ? `已取消收藏专辑《${displayName}》` : `已收藏专辑《${displayName}》`);
+    } else {
+      setNotice(useLibraryStore.getState().error || "收藏专辑操作失败，请稍后重试");
+    }
+  };
+
+  const handlePlayNext = async (track: Track) => {
+    const ok = await insertNext([track]);
+    setNotice(ok ? `已加入下一首播放：《${track.title}》` : "播放队列操作繁忙，请稍后重试");
   };
 
   return (
@@ -284,6 +320,23 @@ export function Album({ id, seedName }: AlbumProps) {
           >
             ▶ 播放全部
           </button>
+          {targetAlbumId > 0 ? (
+            <button
+              type="button"
+              className={styles.ghostBtn}
+              data-active={albumSubscribed ? "true" : "false"}
+              aria-pressed={albumSubscribed}
+              disabled={albumSubPending}
+              title={albumSubscribed ? "取消收藏此专辑" : "收藏此专辑"}
+              onClick={() => void handleToggleAlbumSub()}
+            >
+              {albumSubPending
+                ? "处理中…"
+                : albumSubscribed
+                  ? "♥ 已收藏专辑"
+                  : "♡ 收藏专辑"}
+            </button>
+          ) : null}
           <button
             type="button"
             className={styles.ghostBtn}
@@ -321,8 +374,7 @@ export function Album({ id, seedName }: AlbumProps) {
               <span>曲目 / 歌手</span>
               <span className={styles.right}>音质</span>
               <span className={styles.right}>时长</span>
-              <span />
-              <span />
+              <span className={styles.right}>操作</span>
             </div>
             <div className={styles.list}>
               {tracks.map((track, index) => {
@@ -339,6 +391,13 @@ export function Album({ id, seedName }: AlbumProps) {
                     tabIndex={0}
                     onClick={() => setSelectedTrackId(track.id)}
                     onDoubleClick={() => void playQueue(tracks, index, "normal")}
+                    onContextMenu={(event) => {
+                      openTrackMenuFromEvent(event, {
+                        track,
+                        source: "album",
+                        onPlay: () => void playQueue(tracks, index, "normal"),
+                      });
+                    }}
                     onKeyDown={(event) => {
                       if (event.target !== event.currentTarget) return;
                       if (event.key === "Enter") {
@@ -364,6 +423,7 @@ export function Album({ id, seedName }: AlbumProps) {
                           event.stopPropagation();
                           void playQueue(tracks, index, "normal");
                         }}
+                        onDoubleClick={(event) => event.stopPropagation()}
                       >
                         ▶
                       </button>
@@ -380,44 +440,74 @@ export function Album({ id, seedName }: AlbumProps) {
                       {track.quality_label}
                     </span>
                     <span className={styles.dur}>{formatDuration(track.duration_ms)}</span>
-                    <button
-                      type="button"
-                      className={styles.dlBtn}
-                      data-state={dlState}
-                      aria-label={
-                        dlState === "done"
-                          ? `已缓存 ${track.title}`
-                          : dlState === "active"
-                            ? `正在下载 ${track.title}`
-                            : `下载 ${track.title}`
-                      }
-                      title={
-                        dlState === "done"
-                          ? "已缓存离线（本地优先）"
-                          : dlState === "active"
-                            ? "下载队列进行中…"
-                            : "加入离线下载队列（本地优先）"
-                      }
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        if (dlState === "idle") void enqueue([track]);
-                      }}
+                    <span
+                      className={styles.rowOps}
+                      onClick={(event) => event.stopPropagation()}
+                      onDoubleClick={(event) => event.stopPropagation()}
                     >
-                      {dlState === "done" ? "✓" : dlState === "active" ? "…" : "↓"}
-                    </button>
-                    <button
-                      type="button"
-                      className={styles.heartBtn}
-                      data-liked={track.liked ? "true" : "false"}
-                      aria-label={track.liked ? "取消喜欢" : "喜欢"}
-                      aria-pressed={track.liked}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        void toggleLike(track.id);
-                      }}
-                    >
-                      {track.liked ? "♥" : "♡"}
-                    </button>
+                      <button
+                        type="button"
+                        className={styles.opBtn}
+                        disabled={queueBusy}
+                        aria-label={`下一首播放 ${track.title}`}
+                        title="下一首播放"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          void handlePlayNext(track);
+                        }}
+                        onDoubleClick={(event) => event.stopPropagation()}
+                      >
+                        +
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.dlBtn}
+                        data-state={dlState}
+                        aria-label={
+                          dlState === "done"
+                            ? `已缓存 ${track.title}`
+                            : dlState === "active"
+                              ? `正在下载 ${track.title}`
+                              : `下载 ${track.title}`
+                        }
+                        title={
+                          dlState === "done"
+                            ? "已缓存离线（本地优先）"
+                            : dlState === "active"
+                              ? "下载队列进行中…"
+                              : "加入离线下载队列（本地优先）"
+                        }
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          if (dlState === "idle") void enqueue([track]);
+                        }}
+                        onDoubleClick={(event) => event.stopPropagation()}
+                      >
+                        {dlState === "done" ? "✓" : dlState === "active" ? "…" : "↓"}
+                      </button>
+                      <LongPressHeartButton
+                        track={track}
+                        liked={track.liked}
+                        className={styles.heartBtn}
+                        onToggle={(id) => void toggleLike(id)}
+                      />
+                      <button
+                        type="button"
+                        className={styles.opBtn}
+                        aria-label={`更多操作 ${track.title}`}
+                        title="更多操作（右键菜单）"
+                        onClick={(event) => {
+                          openTrackMenuFromEvent(event, {
+                            track,
+                            source: "album",
+                            onPlay: () => void playQueue(tracks, index, "normal"),
+                          });
+                        }}
+                        onDoubleClick={(event) => event.stopPropagation()}
+                      >
+                        ⋯
+                      </button>
+                    </span>
                   </div>
                 );
               })}

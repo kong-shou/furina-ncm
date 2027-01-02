@@ -59,6 +59,8 @@ import { ArtistLinks } from "./ArtistLinks";
 import { CrossfadeCover } from "./CrossfadeCover";
 import { BeatRipple, PlayerBarSpectrum, PlayerBarWave } from "./PlayerBarSpectrum";
 import { PlayingBars } from "./PlayingBars";
+import { LongPressHeartButton } from "./LongPressHeartButton";
+import { openTrackMenu } from "./TrackMenu";
 const AudioDiagnosticsModal = lazy(() =>
   import("./AudioDiagnosticsModal").then((m) => ({ default: m.AudioDiagnosticsModal }))
 );
@@ -367,6 +369,11 @@ export function PlayerBar() {
   const selectTrack = usePlayerStore((s) => s.selectTrack);
   const syncQueueFromCore = usePlayerStore((s) => s.syncQueueFromCore);
   const heartSourceNote = usePlayerStore((s) => s.heartSourceNote);
+  const stopAfterCurrent = usePlayerStore((s) => s.stopAfterCurrent);
+  const queueBusy = usePlayerStore((s) => s.queueBusy);
+  const removeQueueItem = usePlayerStore((s) => s.removeQueueItem);
+  const clearQueue = usePlayerStore((s) => s.clearQueue);
+  const toggleStopAfterCurrent = usePlayerStore((s) => s.toggleStopAfterCurrent);
 
   const toggleLike = useLibraryStore((s) => s.toggleLike);
   const likedIds = useLibraryStore((s) => s.likedIds);
@@ -417,6 +424,8 @@ export function PlayerBar() {
   };
 
   const [queueOpen, setQueueOpen] = useState(false);
+  const [clearQueueConfirm, setClearQueueConfirm] = useState(false);
+  const clearConfirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [qualityOpen, setQualityOpen] = useState(false);
   const [speedOpen, setSpeedOpen] = useState(false);
   const [sleepOpen, setSleepOpen] = useState(false);
@@ -489,7 +498,7 @@ export function PlayerBar() {
   const queueAnchorRef = useRef<HTMLDivElement | null>(null);
   const queuePopoverRef = useRef<HTMLDivElement | null>(null);
   const queueListRef = useRef<HTMLDivElement | null>(null);
-  const queueActiveRowRef = useRef<HTMLButtonElement | null>(null);
+  const queueActiveRowRef = useRef<HTMLDivElement | null>(null);
   const queueLastCenteredKeyRef = useRef<string | null>(null);
   const qualityAnchorRef = useRef<HTMLDivElement | null>(null);
   const qualityPopoverRef = useRef<HTMLDivElement | null>(null);
@@ -759,6 +768,22 @@ export function PlayerBar() {
     setPlayerBarOverlayOpen(anyOverlayOpen);
     return () => setPlayerBarOverlayOpen(false);
   }, [anyOverlayOpen, setPlayerBarOverlayOpen]);
+
+  useEffect(() => {
+    if (!queueOpen && clearQueueConfirm) {
+      setClearQueueConfirm(false);
+      if (clearConfirmTimerRef.current) {
+        clearTimeout(clearConfirmTimerRef.current);
+        clearConfirmTimerRef.current = null;
+      }
+    }
+  }, [queueOpen, clearQueueConfirm]);
+
+  useEffect(() => {
+    return () => {
+      if (clearConfirmTimerRef.current) clearTimeout(clearConfirmTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (immersiveOpen) setSignalOpen(false);
@@ -1676,18 +1701,16 @@ export function PlayerBar() {
             )}
           </div>
         </div>
-        <button
-          type="button"
+        <LongPressHeartButton
+          track={hasTrack ? currentTrack : null}
+          liked={currentLiked}
           className={styles.heartBtn}
           disabled={!hasTrack}
-          data-liked={currentLiked ? "true" : "false"}
-          aria-label={currentLiked ? "取消喜欢" : "喜欢"}
-          aria-pressed={currentLiked}
-          title={currentLiked ? "取消喜欢" : "喜欢当前曲目"}
-          onClick={() => hasTrack && void toggleLike(currentTrack.id)}
+          title={currentLiked ? "取消喜欢（长按可添加到歌单）" : "喜欢当前曲目（长按可添加到歌单）"}
+          onToggle={(id) => void toggleLike(id)}
         >
           <IconHeart filled={currentLiked} />
-        </button>
+        </LongPressHeartButton>
       </div>
 
       <div ref={barTransportRef} className={styles.transport}>
@@ -1747,18 +1770,16 @@ export function PlayerBar() {
           </button>
 
           {immersiveLayout ? (
-            <button
-              type="button"
+            <LongPressHeartButton
+              track={hasTrack ? currentTrack : null}
+              liked={currentLiked}
               className={styles.heartBtn}
               disabled={!hasTrack}
-              data-liked={currentLiked ? "true" : "false"}
-              aria-label={currentLiked ? "取消喜欢" : "喜欢"}
-              aria-pressed={currentLiked}
-              title={currentLiked ? "取消喜欢" : "喜欢当前曲目"}
-              onClick={() => hasTrack && void toggleLike(currentTrack.id)}
+              title={currentLiked ? "取消喜欢（长按可添加到歌单）" : "喜欢当前曲目（长按可添加到歌单）"}
+              onToggle={(id) => void toggleLike(id)}
             >
               <IconHeart filled={currentLiked} />
-            </button>
+            </LongPressHeartButton>
           ) : (
             <button
               type="button"
@@ -2359,9 +2380,10 @@ export function PlayerBar() {
             type="button"
             className={styles.queueBtn}
             data-active={queueOpen ? "true" : "false"}
+            data-stop-after={stopAfterCurrent ? "true" : "false"}
             aria-label="播放列表"
             aria-expanded={queueOpen}
-            title={`当前播放队列（${queue.length} 首${mode === "shuffle" ? " · 已随机打乱" : ""}）`}
+            title={`当前播放队列（${queue.length} 首${mode === "shuffle" ? " · 已随机打乱" : ""}${stopAfterCurrent ? " · 播完当前曲目后停止" : ""}）`}
             onClick={() => {
               setQualityOpen(false);
               setSignalOpen(false);
@@ -2380,7 +2402,7 @@ export function PlayerBar() {
             <AnchoredPopoverPortal
               anchorRef={queueAnchorRef}
               popoverRef={queuePopoverRef}
-              fallbackWidth={300}
+              fallbackWidth={316}
               className={styles.queuePopover}
               presenceState={queuePresence.state}
               role="region"
@@ -2414,6 +2436,50 @@ export function PlayerBar() {
                   <span className={styles.queueEngine}>{engineLabel}</span>
                 </span>
               </div>
+              <div className={styles.queueCtrlBar}>
+                <button
+                  type="button"
+                  className={styles.queueStopBtn}
+                  data-active={stopAfterCurrent ? "true" : "false"}
+                  aria-pressed={stopAfterCurrent}
+                  title="播完当前曲目后自动停止播放（快捷键 Alt+S）"
+                  onClick={() => void toggleStopAfterCurrent()}
+                >
+                  <span className={styles.queueStopDot} aria-hidden="true" />
+                  <span>{stopAfterCurrent ? "播完本首后停止 · 开" : "播完当前曲目后停止"}</span>
+                </button>
+                <button
+                  type="button"
+                  className={styles.queueClearBtn}
+                  data-confirm={clearQueueConfirm ? "true" : "false"}
+                  disabled={queueBusy || queue.length === 0}
+                  title={
+                    clearQueueConfirm
+                      ? "再次点击确认清空队列（不中断当前播放）"
+                      : "清空待播队列（不中断当前播放）"
+                  }
+                  onClick={() => {
+                    if (queueBusy || queue.length === 0) return;
+                    if (!clearQueueConfirm) {
+                      setClearQueueConfirm(true);
+                      if (clearConfirmTimerRef.current) clearTimeout(clearConfirmTimerRef.current);
+                      clearConfirmTimerRef.current = setTimeout(() => {
+                        setClearQueueConfirm(false);
+                        clearConfirmTimerRef.current = null;
+                      }, 3200);
+                      return;
+                    }
+                    setClearQueueConfirm(false);
+                    if (clearConfirmTimerRef.current) {
+                      clearTimeout(clearConfirmTimerRef.current);
+                      clearConfirmTimerRef.current = null;
+                    }
+                    void clearQueue();
+                  }}
+                >
+                  {clearQueueConfirm ? "确认清空" : "清空队列"}
+                </button>
+              </div>
               {queueKind === "heart" ? (
                 <div className={styles.heartSourceBanner} title={HEART_MODE_INFO.detail}>
                   <span className={styles.heartSourceTag}>心动来源</span>
@@ -2423,28 +2489,71 @@ export function PlayerBar() {
                 </div>
               ) : null}
               <div ref={queueListRef} className={styles.queueList}>
-                {queue.map((t, idx) => {
-                  const active = idx === activeQueueIndex;
-                  return (
-                    <button
-                      key={`${t.id}-${idx}`}
-                      ref={active ? queueActiveRowRef : undefined}
-                      type="button"
-                      className={styles.queueRow}
-                      data-active={active ? "true" : "false"}
-                      onClick={() => {
-                        void selectTrack(t);
-                        setQueueOpen(false);
-                      }}
-                    >
-                      <span className={styles.queueIdx}>
-                        {active ? <PlayingBars playing={playing} /> : String(idx + 1).padStart(2, "0")}
-                      </span>
-                      <span className={styles.queueName}>{t.title}</span>
-                      <span className={styles.queueArtist}>{t.artist}</span>
-                    </button>
-                  );
-                })}
+                {queue.length === 0 ? (
+                  <div className={styles.queueEmpty}>当前播放队列为空</div>
+                ) : (
+                  queue.map((t, idx) => {
+                    const active = idx === activeQueueIndex;
+                    return (
+                      <div
+                        key={`${t.id}-${idx}`}
+                        ref={active ? queueActiveRowRef : undefined}
+                        role="button"
+                        tabIndex={0}
+                        className={styles.queueRow}
+                        data-active={active ? "true" : "false"}
+                        onClick={() => {
+                          void selectTrack(t);
+                          setQueueOpen(false);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            void selectTrack(t);
+                            setQueueOpen(false);
+                          }
+                        }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          openTrackMenu({
+                            track: t,
+                            x: e.clientX,
+                            y: e.clientY,
+                            source: "queue",
+                            inQueue: true,
+                          });
+                        }}
+                      >
+                        <span className={styles.queueIdx}>
+                          {active ? <PlayingBars playing={playing} /> : String(idx + 1).padStart(2, "0")}
+                        </span>
+                        <span className={styles.queueName}>{t.title}</span>
+                        <span className={styles.queueArtist}>{t.artist}</span>
+                        <button
+                          type="button"
+                          className={styles.queueRemoveBtn}
+                          disabled={queueBusy}
+                          aria-label={`从队列移除 ${t.title}`}
+                          title="从队列移除"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void removeQueueItem(t.id);
+                          }}
+                        >
+                          <svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
+                            <path
+                              d="m4.5 4.5 7 7M11.5 4.5l-7 7"
+                              stroke="currentColor"
+                              strokeWidth="1.5"
+                              strokeLinecap="round"
+                            />
+                          </svg>
+                        </button>
+                      </div>
+                    );
+                  })
+                )}
               </div>
             </AnchoredPopoverPortal>
           ) : null}

@@ -81,35 +81,34 @@ pub async fn library_playlist_detail(
     force: Option<bool>,
 ) -> Result<PlaylistDetail, String> {
     let force = force.unwrap_or(false);
-    let cached = cached_playlist_detail(&state, id)?;
     if !force {
-        if let Some(detail) = cached {
+        if let Some(detail) = cached_playlist_detail(&state, id)? {
             return Ok(detail);
         }
     }
-    if state.api.is_logged_in() {
-        match music::playlist_detail(&state.api, id).await {
-            Ok(detail) => {
-                // One atomic transaction: metadata + track payloads + ordered
-                // playlist_tracks mapping (delete old rows, rewrite positions
-                // in the exact cloud `trackIds` order).
-                if let Err(err) = state
-                    .db
-                    .save_playlist_snapshot(&detail.playlist, &detail.tracks)
-                {
-                    eprintln!("[library] save_playlist_snapshot({id}) failed: {err}");
-                }
+    // Public playlists — and toplists, which *are* playlists — are readable
+    // without a login session, so the network attempt is deliberately not gated
+    // on `is_logged_in()`. Order stays: cache → network → cache → error.
+    match music::playlist_detail(&state.api, id).await {
+        Ok(detail) => {
+            // One atomic transaction: metadata + track payloads + ordered
+            // playlist_tracks mapping (delete old rows, rewrite positions
+            // in the exact cloud `trackIds` order).
+            if let Err(err) = state
+                .db
+                .save_playlist_snapshot(&detail.playlist, &detail.tracks)
+            {
+                eprintln!("[library] save_playlist_snapshot({id}) failed: {err}");
+            }
+            Ok(detail)
+        }
+        Err(err) => {
+            if let Some(detail) = cached_playlist_detail(&state, id)? {
                 return Ok(detail);
             }
-            Err(err) => {
-                if let Some(detail) = cached_playlist_detail(&state, id)? {
-                    return Ok(detail);
-                }
-                return Err(err);
-            }
+            Err(err)
         }
     }
-    Err("未登录且没有该歌单的本地缓存".to_string())
 }
 
 #[tauri::command]
